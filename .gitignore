@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+*.egg-info/
+
+# Node / Web
+web/node_modules/
+web/dist/
+.vite/
+
+# Raw downloaded archives & local DBs (reproducible via `uv run python -m pipeline.ingest`)
+data/raw/
+data/unified/*.duckdb
+data/unified/*.duckdb.wal
+data/unified/*.parquet
+data/unified/player_stats/*.parquet
+data/unified/player_stats/*.csv
+data/models/*.joblib
+data/models/*.pkl
+
+# Keep small metadata/manifests if needed
+!data/unified/manifest.json
+!data/models/metrics.json
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+*.log

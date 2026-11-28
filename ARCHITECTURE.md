@@ -1,0 +1,275 @@
+# CreaseCheck — Architecture & Interface Contract
+
+**CreaseCheck** is a unified IPL ball-by-ball analytics directory, search tool, statistical/ML modeling engine, and commentator claim fact-checker built on Cricsheet ball-by-ball IPL data (2008–present).
+
+---
+
+## 1. Repository Layout & Ownership
+
+- `pipeline/` — ETL ingestion, cleaning, bowling-style enrichment, venue/team canonicalization, DuckDB + Parquet/CSV unified directory export.
+- `data/`
+  - `data/raw/` — Downloaded Cricsheet `ipl_json.zip`, `people.csv`, `player_meta.csv`.
+  - `data/unified/` — Cleaned unified directory:
+    - `ipl.duckdb` — Master DuckDB database containing `matches`, `players`, `deliveries`, and pre-aggregated views/tables.
+    - `deliveries.parquet`, `matches.parquet`, `players.parquet`
+    - `player_stats/` — Unified player stat splits exported as both `.parquet` and `.csv`:
+      - `by_ground.parquet` / `by_ground.csv`
+      - `by_bowling_type.parquet` / `by_bowling_type.csv`
+      - `by_innings.parquet` / `by_innings.csv`
+      - `by_phase.parquet` / `by_phase.csv`
+      - `batter_vs_bowler.parquet` / `batter_vs_bowler.csv`
+    - `manifest.json` — Dataset coverage & quality summary.
+  - `data/models/` — Serialized trained ML models + `metrics.json`.
+- `models/` — Statistical & ML models (`win_probability.py`, `matchup_model.py`, `claim_verifier.py`, `train_all.py`).
+- `api/` — FastAPI backend (`main.py`, `db.py`, `schemas.py`) serving `http://127.0.0.1:8000`.
+- `web/` — React + Vite + TypeScript + Tailwind + Recharts frontend serving `http://127.0.0.1:5173` (proxying `/api` to `:8000`).
+- `tests/` — `test_pipeline.py`, `test_models.py`, `test_api.py`.
+
+---
+
+## 2. Unified Data Schema (`data/unified/ipl.duckdb` & Parquets)
+
+### Table: `matches`
+- `match_id` (VARCHAR, PK) — Cricsheet match ID (filename stem)
+- `season` (INTEGER) — e.g. 2008..2026 (normalized from "2007/08" -> 2008, "2020/21" -> 2020, etc.)
+- `date` (DATE)
+- `venue_raw` (VARCHAR)
+- `venue_canonical` (VARCHAR) — Canonicalized ground name (e.g., `"M. Chinnaswamy Stadium, Bengaluru"`, `"Wankhede Stadium, Mumbai"`, `"Eden Gardens, Kolkata"`, `"M. A. Chidambaram Stadium, Chennai"`, `"Arun Jaitley Stadium, Delhi"`, `"Narendra Modi Stadium, Ahmedabad"`, `"Rajiv Gandhi International Stadium, Hyderabad"`, `"Sawai Mansingh Stadium, Jaipur"`, `"Punjab Cricket Association IS Bindra Stadium, Mohali"`, `"BRSABV Ekana Cricket Stadium, Lucknow"`, `"Maharaja Yadavindra Singh International Cricket Stadium, Mullanpur"`, etc.)
+- `city` (VARCHAR)
+- `team1` (VARCHAR) — Canonical team name
+- `team2` (VARCHAR) — Canonical team name
+- `toss_winner` (VARCHAR)
+- `toss_decision` (VARCHAR) — `"bat"` or `"field"`
+- `winner` (VARCHAR, nullable for no-result)
+- `result_type` (VARCHAR) — `"runs"`, `"wickets"`, `"tie"`, `"no result"`
+- `result_margin` (INTEGER, nullable)
+- `player_of_match` (VARCHAR, nullable)
+- `innings1_team` (VARCHAR)
+- `innings1_runs` (INTEGER)
+- `innings1_wickets` (INTEGER)
+- `innings2_team` (VARCHAR, nullable)
+- `innings2_runs` (INTEGER, nullable)
+- `innings2_wickets` (INTEGER, nullable)
+- `is_super_over` (BOOLEAN)
+
+### Table: `players`
+- `player_id` (VARCHAR, PK) — Cricsheet `identifier`
+- `name` (VARCHAR) — Cricsheet display name used in matches (e.g. `"V Kohli"`)
+- `full_name` (VARCHAR) — Full name from `player_meta.csv` / `people.csv` (e.g. `"Virat Kohli"`), falls back to `name`
+- `unique_name` (VARCHAR)
+- `cricinfo_id` (VARCHAR, nullable)
+- `country` (VARCHAR, nullable)
+- `playing_role` (VARCHAR, nullable)
+- `batting_hand` (VARCHAR) — `"Right-hand"`, `"Left-hand"`, `"Unknown"`
+- `bowling_style_raw` (VARCHAR, nullable)
+- `bowling_category` (VARCHAR) — `"Pace"`, `"Spin"`, `"Unknown"`
+- `bowling_type` (VARCHAR) — One of:
+  - `"Right-arm Pace"`
+  - `"Left-arm Pace"`
+  - `"Off-spin"`
+  - `"Leg-spin"`
+  - `"Left-arm Orthodox"`
+  - `"Left-arm Wrist-spin"`
+  - `"Unknown"`
+- `first_season` (INTEGER)
+- `last_season` (INTEGER)
+- `matches_played` (INTEGER)
+- `total_runs` (INTEGER)
+- `total_balls_faced` (INTEGER)
+- `total_wickets` (INTEGER)
+- `total_balls_bowled` (INTEGER)
+
+### Table: `deliveries`
+Every ball bowled in IPL (excluding Super Overs from standard innings 1/2 by flagging `is_super_over = true` and `innings` in {1, 2, 3, 4}):
+- `match_id` (VARCHAR)
+- `season` (INTEGER)
+- `date` (DATE)
+- `venue_canonical` (VARCHAR)
+- `innings` (INTEGER) — 1 or 2 (3+ for super overs)
+- `is_super_over` (BOOLEAN)
+- `over_num` (INTEGER) — 0-indexed (0..19)
+- `ball_in_over` (INTEGER) — 1-indexed sequential delivery in over
+- `legal_ball_num` (INTEGER) — 1..120 cumulative legal ball in innings
+- `phase` (VARCHAR) — `"Powerplay"` (overs 0-5), `"Middle"` (overs 6-14), `"Death"` (overs 15-19)
+- `batting_team` (VARCHAR) — Canonical team name
+- `bowling_team` (VARCHAR) — Canonical team name
+- `batter` (VARCHAR) — Cricsheet match name
+- `batter_id` (VARCHAR) — Cricsheet identifier
+- `batter_hand` (VARCHAR) — `"Right-hand"`, `"Left-hand"`, `"Unknown"`
+- `non_striker` (VARCHAR)
+- `non_striker_id` (VARCHAR)
+- `bowler` (VARCHAR)
+- `bowler_id` (VARCHAR)
+- `bowling_category` (VARCHAR) — `"Pace"`, `"Spin"`, `"Unknown"`
+- `bowling_type` (VARCHAR) — Canonical 7-way enum above
+- `runs_batter` (INTEGER)
+- `runs_extras` (INTEGER)
+- `runs_total` (INTEGER)
+- `extras_type` (VARCHAR, nullable) — `"wides"`, `"noballs"`, `"byes"`, `"legbyes"`, `"penalty"`, or NULL
+- `is_wide` (BOOLEAN)
+- `is_noball` (BOOLEAN)
+- `is_legal_ball` (BOOLEAN) — NOT is_wide AND NOT is_noball
+- `is_batter_ball` (BOOLEAN) — NOT is_wide (balls faced by batter)
+- `is_four` (BOOLEAN) — runs_batter == 4
+- `is_six` (BOOLEAN) — runs_batter == 6
+- `is_dot` (BOOLEAN) — is_legal_ball AND runs_total == 0
+- `is_wicket` (BOOLEAN)
+- `is_bowler_wicket` (BOOLEAN) — wicket excluding run out, retired hurt, retired out, obstructing the field
+- `wicket_kind` (VARCHAR, nullable)
+- `player_out` (VARCHAR, nullable)
+- `player_out_id` (VARCHAR, nullable)
+- `team_runs_before` (INTEGER) — Score before this delivery
+- `team_wickets_before` (INTEGER) — Wickets fallen before this delivery
+- `target_runs` (INTEGER, nullable) — For innings 2, innings1_runs + 1 (or Duckworth-Lewis target from Cricsheet `target.runs`)
+- `runs_required_before` (INTEGER, nullable) — For innings 2
+- `balls_remaining_before` (INTEGER) — 120 - legal_balls_bowled_before
+- `batting_team_won` (BOOLEAN, nullable) — True if batting_team == winner (NULL if no result / tie)
+
+### Pre-Aggregated Tables in `ipl.duckdb` & `data/unified/player_stats/`
+All exclude Super Overs (`is_super_over = FALSE` and `innings IN (1, 2)`):
+1. `player_stats_by_ground` (`by_ground.parquet` / `.csv`):
+   Columns: `player_id`, `full_name`, `name`, `role` (`"batting"` | `"bowling"`), `venue_canonical`, `matches`, `innings`, `runs`, `balls`, `dismissals_or_wickets`, `fours`, `sixes`, `dots`, `average`, `strike_rate`, `economy`, `boundary_pct`, `dot_pct`
+2. `player_stats_by_bowling_type` (`by_bowling_type.parquet` / `.csv`):
+   Batter splits vs each `bowling_category` & `bowling_type`:
+   Columns: `player_id`, `full_name`, `name`, `bowling_category`, `bowling_type`, `innings`, `runs`, `balls`, `dismissals`, `fours`, `sixes`, `dots`, `average`, `strike_rate`, `boundary_pct`, `dot_pct`, `balls_per_dismissal`
+3. `player_stats_by_innings` (`by_innings.parquet` / `.csv`):
+   Columns: `player_id`, `full_name`, `name`, `role` (`"batting"` | `"bowling"`), `innings_num` (1 or 2), `matches`, `runs`, `balls`, `dismissals_or_wickets`, `fours`, `sixes`, `dots`, `average`, `strike_rate`, `economy`, `boundary_pct`, `dot_pct`
+4. `player_stats_by_phase` (`by_phase.parquet` / `.csv`):
+   Columns: `player_id`, `full_name`, `name`, `role` (`"batting"` | `"bowling"`), `phase`, `innings`, `runs`, `balls`, `dismissals_or_wickets`, `fours`, `sixes`, `dots`, `average`, `strike_rate`, `economy`, `boundary_pct`, `dot_pct`
+5. `batter_vs_bowler` (`batter_vs_bowler.parquet` / `.csv`):
+   Columns: `batter_id`, `batter_name`, `bowler_id`, `bowler_name`, `bowling_type`, `bowling_category`, `innings`, `runs`, `balls`, `dismissals`, `fours`, `sixes`, `dots`, `average`, `strike_rate`, `dot_pct`, `boundary_pct`
+
+### `data/unified/manifest.json`
+```json
+{
+  "generated_at": "ISO-8601",
+  "total_matches": 1169,
+  "total_deliveries": 278000,
+  "seasons": [2008, ..., 2026],
+  "total_players": 750,
+  "total_grounds": 35,
+  "bowling_style_delivery_coverage_pct": 98.5,
+  "bowling_style_bowler_coverage_pct": 95.0,
+  "batting_hand_delivery_coverage_pct": 98.5
+}
+```
+
+---
+
+## 3. Models Module Contract (`models/`)
+
+All models load from `data/models/` (trained by `uv run python -m models.train_all`) and query `data/unified/ipl.duckdb`.
+
+1. `models/win_probability.py`:
+   - `class WinProbabilityModel`
+   - `train(db_path: str, out_dir: str) -> dict` (returns evaluation metrics dict: `train_seasons`, `test_seasons`, `innings1_auc`, `innings1_brier`, `innings2_auc`, `innings2_brier`, `calibration_bins`)
+   - `load(model_dir: str) -> WinProbabilityModel`
+   - `predict_state(innings: int, over: float, runs: int, wickets: int, venue_canonical: str, target: int | None = None) -> dict`:
+     Returns `{ "batting_win_prob": float, "bowling_win_prob": float, "venue_par_score": float, "expected_final_score": float | None, "required_run_rate": float | None, "current_run_rate": float }`
+   - `predict_match_curve(db_path: str, match_id: str) -> dict`:
+     Returns match metadata + list of over-by-over points `[{ "innings": 1|2, "over": int, "team": str, "runs": int, "wickets": int, "team1_win_prob": float, "key_events": [str] }]`.
+
+2. `models/matchup_model.py`:
+   - `class MatchupPredictor`
+   - `train(db_path: str, out_dir: str) -> dict` (trains Empirical Bayes + calibrated ML ball-outcome predictor for expected runs/ball, boundary prob, dot prob, dismissal prob; returns evaluation metrics)
+   - `load(model_dir: str) -> MatchupPredictor`
+   - `predict_matchup(batter_id: str, bowler_id: str | None = None, bowling_type: str | None = None, venue_canonical: str | None = None, phase: str = "Middle", innings: int = 1) -> dict`:
+     Returns:
+     ```json
+     {
+       "batter": { "player_id": "...", "full_name": "...", "batting_hand": "..." },
+       "opponent": { "type": "bowler" | "bowling_type", "id": "...", "label": "...", "bowling_type": "..." },
+       "context": { "venue_canonical": "...", "phase": "...", "innings": 1 },
+       "historical": { "balls": 45, "runs": 62, "dismissals": 2, "strike_rate": 137.8, "average": 31.0, "dot_pct": 33.3, "boundary_pct": 17.8 },
+       "predicted": {
+         "expected_runs_per_ball": 1.34,
+         "expected_strike_rate": 134.0,
+         "expected_strike_rate_ci": [118.2, 149.8],
+         "dismissal_prob_per_ball": 0.048,
+         "expected_balls_per_dismissal": 20.8,
+         "boundary_prob": 0.172,
+         "dot_prob": 0.341,
+         "advantage_label": "Slight Batter Edge" | "Strong Batter Edge" | "Even Contest" | "Slight Bowler Edge" | "Strong Bowler Edge",
+         "advantage_score": 0.24,
+         "sample_reliability": "High" | "Medium" | "Low" | "Prior Only",
+         "shrinkage_weight": 0.62
+       },
+       "league_baseline": { "strike_rate": 129.5, "dismissal_prob": 0.051, "boundary_pct": 16.4, "dot_pct": 36.2 }
+     }
+     ```
+
+3. `models/claim_verifier.py`:
+   - `class ClaimVerifier`
+   - `verify_claim(claim_text: str) -> dict`
+   - `get_featured_claims() -> list[dict]` (returns 8–10 iconic, freshly verified IPL commentator claims evaluated directly on the live dataset!)
+   - Response schema for `verify_claim`:
+     ```json
+     {
+       "claim": "Virat Kohli struggles against left-arm spin in the middle overs",
+       "parsed_intent": {
+         "claim_type": "player_vs_bowling_type" | "player_at_ground" | "player_in_phase" | "player_innings_split" | "ground_chasing_bias" | "ground_toss_impact" | "ground_pace_vs_spin" | "batting_hand_vs_bowling_type" | "bowler_in_phase" | "batter_vs_bowler",
+         "entities": { "player": "...", "bowling_type": "...", "ground": "...", "phase": "...", "innings": null },
+         "hypothesis": "negative" | "positive" | "comparison"
+       },
+       "verdict": "CONFIRMED" | "PARTIALLY TRUE" | "BUSTED" | "SMALL SAMPLE",
+       "confidence": "High" | "Medium" | "Low",
+       "headline": "Short 1-sentence verdict summary backed by key numbers",
+       "explanation": "2-3 sentence analytical breakdown citing exact stats, baseline, sample size, and p-value/z-score.",
+       "primary_metric": { "label": "Strike Rate", "actual": 118.4, "baseline": 131.2, "delta": -12.8, "unit": "" },
+       "secondary_metrics": [
+         { "label": "Average", "actual": 34.5, "baseline": 28.4, "delta": 6.1, "unit": "" },
+         { "label": "Dot Ball %", "actual": 39.2, "baseline": 34.8, "delta": 4.4, "unit": "%" },
+         { "label": "Boundary %", "actual": 9.8, "baseline": 14.5, "delta": -4.7, "unit": "%" }
+       ],
+       "statistics": { "sample_size": 412, "sample_unit": "balls", "p_value": 0.004, "z_score": -2.85, "ci_low": 110.1, "ci_high": 126.7 },
+       "comparison_chart": [
+         { "label": "vs Left-arm Orthodox", "value": 118.4, "baseline": 131.2, "sample": 412, "highlight": true },
+         { "label": "vs Leg-spin", "value": 134.2, "baseline": 131.2, "sample": 510, "highlight": false }
+       ],
+       "chart_metric_label": "Strike Rate"
+     }
+     ```
+
+---
+
+## 4. REST API Contract (`api/main.py` on `127.0.0.1:8000`)
+
+All endpoints return JSON. CORS enabled for `http://localhost:5173` and `http://127.0.0.1:5173`.
+
+- `GET /api/health` — `{ "status": "ok", "manifest": <manifest.json> }`
+- `GET /api/meta/filters` — `{ "grounds": [str], "bowling_types": [str], "bowling_categories": [str], "phases": ["Powerplay","Middle","Death"], "seasons": [int], "teams": [str] }`
+- `GET /api/search?q=<query>&limit=15` — Unified fuzzy search returning:
+  `{ "players": [{ "player_id", "full_name", "name", "batting_hand", "bowling_type", "bowling_category", "total_runs", "total_wickets", "matches_played" }], "grounds": [{ "venue_canonical", "city", "matches" }], "teams": [str] }`
+- `GET /api/players?role=batting|bowling&sort=runs|wickets|strike_rate|economy&min_balls=100&ground=&bowling_type=&bowling_category=&innings=&phase=&season_from=&season_to=&limit=50` — Leaderboard / filtered player directory
+- `GET /api/players/{player_id}?ground=&bowling_type=&bowling_category=&innings=&phase=&season_from=&season_to=` — Full player profile:
+  - `player` (metadata from `players` table)
+  - `batting_summary` (overall + filtered stats: innings, runs, balls, dismissals, average, strike_rate, fours, sixes, boundary_pct, dot_pct)
+  - `bowling_summary` (overall + filtered stats: innings, overs, runs_conceded, wickets, average, economy, strike_rate, dot_pct, boundary_pct)
+  - `splits`:
+    - `by_ground`: list of batting & bowling rows per ground
+    - `by_bowling_type`: list of batter splits per `bowling_type` (with `bowling_category`)
+    - `by_innings`: 1st vs 2nd innings (batting & bowling)
+    - `by_phase`: Powerplay / Middle / Death (batting & bowling)
+    - `by_season`: season-by-season trend (`season`, `runs`, `strike_rate`, `wickets`, `economy`)
+    - `top_matchups`: top bowlers faced / top batters bowled to
+- `GET /api/grounds` — List of all canonical grounds with matches, avg 1st-innings score, chase win %, toss-field %, pace economy/SR vs spin economy/SR
+- `GET /api/grounds/{venue_canonical}` — Detailed venue profile + season scoring trend + phase scoring + pace vs spin breakdown + top batters & bowlers at the ground
+- `GET /api/matchups?batter_id=&bowler_id=&bowling_type=&venue_canonical=&phase=&innings=` — Returns historical head-to-head + ML `predict_matchup` result + phase/ground breakdown
+- `POST /api/fact-check` — Body: `{ "claim": str }` -> returns `ClaimVerifier.verify_claim(claim)`
+- `GET /api/fact-check/featured` — Returns `ClaimVerifier.get_featured_claims()`
+- `GET /api/matches/recent?limit=30&season=` — List of matches (prioritizing close thrillers / finals / recent seasons) for win-prob replay
+- `GET /api/matches/{match_id}/win-curve` — Returns `WinProbabilityModel.predict_match_curve`
+- `POST /api/models/win-prob` — Body: `{ "innings": 1|2, "over": float, "runs": int, "wickets": int, "venue_canonical": str, "target": int | null }` -> returns `WinProbabilityModel.predict_state`
+- `GET /api/models/metrics` — Returns `data/models/metrics.json` (real out-of-sample AUC, Brier scores, calibration bins, matchup log-loss/RMSE)
+
+---
+
+## 5. Frontend Design & UX Direction (`web/`)
+
+- **Aesthetic**: Sharp, editorial sports-analytics workstation (**CreaseCheck**). Warm off-white / stadium-chalk canvas (`#FAF9F5`) with deep pitch-slate typography (`#0F172A`), turf-emerald (`#0F766E`) for confirmed/batter-edge accents, crimson (`#DC2626`) for busted/wicket accents, amber (`#D97706`) for nuanced/small-sample states, subtle hairline borders (`#E2E8F0`), crisp tabular numerals (`font-variant-numeric: tabular-nums`), generous whitespace, and clear Recharts visualizations.
+- **Navigation**: Clean top header with brand mark, global instant search bar (⌘K / live dropdown jumping straight to any player or ground), and 5 tabs:
+  1. **Fact-Checker** (Hero claim input + featured clickable commentator myths + verdict card + baseline comparison bar chart)
+  2. **Player Explorer** (Filterable unified directory + rich player drilldown showing splits by **Ground**, **Bowling Type**, **Innings**, **Phase**, and **Season**)
+  3. **Matchup Lab** (Interactive Batter × Bowler / Bowling Type × Ground × Phase × Innings simulator showing Historical vs Empirical-Bayes ML predictions + confidence interval)
+  4. **Grounds** (Sortable venue table + detailed ground intelligence modal/drawer with Pace vs Spin and Chasing Bias visuals)
+  5. **Win Probability** (Interactive custom match-state calculator + historical IPL match win-probability worm chart + transparent ML model evaluation metrics)
