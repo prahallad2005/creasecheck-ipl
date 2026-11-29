@@ -206,6 +206,27 @@ class TestImpact:
         econ = im.get_leaderboard("bowling", "true_econ_delta", limit=5)
         assert econ[0]["true_econ_delta"] <= econ[-1]["true_econ_delta"]
 
+    def test_expected_runs_are_per_legal_ball(self, im):
+        # Two bowlers in the same context each bowl an over for 6; y also bowls three wides. Both are
+        # expected to concede the league's runs per legal ball (15 off 12, so 7.5 an over): the wides are
+        # three runs y gave away, not three more balls he is allowed runs for.
+        from models.impact_model import _expected
+        ctx = dict(era_bucket="2023-26", venue_canonical="g", innings=1, phase="Death", wb=0)
+        d = pd.DataFrame([dict(ctx, bowler="x", runs=1.0, legal=1.0)] * 6
+                         + [dict(ctx, bowler="y", runs=1.0, legal=1.0)] * 6
+                         + [dict(ctx, bowler="y", runs=1.0, legal=0.0)] * 3)
+        d["xr"] = _expected(d, d.runs.to_numpy(), d.legal.to_numpy())
+        g = d.groupby("bowler")[["runs", "xr"]].sum()
+        assert g.xr.tolist() == pytest.approx([7.5, 7.5])
+        assert (g.runs - g.xr).tolist() == pytest.approx([-1.5, 1.5])
+        assert d.loc[d.legal == 0, "xr"].eq(0).all()
+
+        bowl = im.t["impact_bowling"]
+        assert bowl.xr.sum() == pytest.approx(bowl.runs_conceded.sum(), rel=0.005)   # the league is average
+        q = bowl[bowl.balls >= 250]
+        assert np.allclose(q.expected_econ, 6 * q.xr / q.balls)
+        assert np.allclose(q.extras_per_ball, q.extras / q.balls)
+
     def test_impact_rating_range(self, im):
         rows = im.get_leaderboard("batting", "impact_rating", limit=50)
         vals = [r["impact_rating"] for r in rows]

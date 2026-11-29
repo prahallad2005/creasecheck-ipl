@@ -48,19 +48,25 @@ def _wickets_bucket(w: pd.Series) -> np.ndarray:
     return np.select([w <= 1, w <= 3, w <= 5], [0, 1, 2], 3)
 
 
-def _expected(df: pd.DataFrame, mask: np.ndarray, value: np.ndarray) -> np.ndarray:
-    """Hierarchically smoothed cell mean of `value` over rows in `mask`, mapped to every row."""
+def _expected(df: pd.DataFrame, value: np.ndarray, balls: np.ndarray) -> np.ndarray:
+    """What an average player would have produced on each row: the smoothed rate of `value` per ball in
+    the row's context, times the row's own `balls` (1 if the row counts as a ball, else 0).
+
+    `balls` says what the rate is per: balls faced for a batter, legal balls for a bowler. A wide costs
+    the bowler runs but is not a ball, so it adds to `value` and nothing to `balls`. Counting it as a
+    ball would hand a bowler an average ball's worth of expected runs for every wide he bowls, and
+    make wide-prone bowlers look better than their economy rate.
+    """
     fine = ["era_bucket", "venue_canonical", "innings", "phase", "wb"]
     coarse = ["era_bucket", "innings", "phase", "wb"]
-    sub = df.loc[mask, fine].copy()
-    sub["v"] = value[mask]
-    par = sub.groupby(coarse)["v"].mean()
-    cell = sub.groupby(fine)["v"].agg(["sum", "count"])
-    parent_for_cell = par.reindex(pd.MultiIndex.from_frame(cell.index.to_frame(index=False)[coarse])).to_numpy()
-    cell["rate"] = (cell["sum"] + XR_SMOOTHING_BALLS * parent_for_cell) / (cell["count"] + XR_SMOOTHING_BALLS)
-    out = cell["rate"].reindex(pd.MultiIndex.from_frame(df[fine])).to_numpy()
-    fallback = par.reindex(pd.MultiIndex.from_frame(df[coarse])).to_numpy()
-    return np.where(np.isnan(out), fallback, out)
+    sub = df[fine].copy()
+    sub["v"], sub["b"] = value, balls
+    par = sub.groupby(coarse)[["v", "b"]].sum()
+    par_rate = par.v / par.b.clip(lower=1)
+    cell = sub.groupby(fine)[["v", "b"]].sum()
+    parent_for_cell = par_rate.reindex(pd.MultiIndex.from_frame(cell.index.to_frame(index=False)[coarse])).to_numpy()
+    rate = (cell.v + XR_SMOOTHING_BALLS * parent_for_cell) / (cell.b + XR_SMOOTHING_BALLS)
+    return rate.reindex(pd.MultiIndex.from_frame(df[fine])).to_numpy() * balls
 
 
 def _rating(df: pd.DataFrame, cols_weights: list[tuple[str, float]]) -> np.ndarray:
@@ -111,11 +117,12 @@ class ImpactModel:
 
         # --- expected runs / wickets per ball
         bat_ball = d["is_batter_ball"].to_numpy()
-        allb = np.ones(len(d), dtype=bool)
-        d["xr_bat"] = _expected(d, bat_ball, d["runs_batter"].to_numpy(float))
-        d["xw_bat"] = _expected(d, bat_ball, d["batter_out"].to_numpy(float))
-        d["xr_bowl"] = _expected(d, allb, d["bowler_runs"].to_numpy(float))
-        d["xw_bowl"] = _expected(d, allb, d["is_bowler_wicket"].to_numpy(float))
+        faced = bat_ball.astype(float)
+        legal = d["is_legal_ball"].to_numpy(float)
+        d["xr_bat"] = _expected(d, d["runs_batter"].to_numpy(float) * faced, faced)
+        d["xw_bat"] = _expected(d, d["batter_out"].to_numpy(float) * faced, faced)
+        d["xr_bowl"] = _expected(d, d["bowler_runs"].to_numpy(float), legal)
+        d["xw_bowl"] = _expected(d, d["is_bowler_wicket"].to_numpy(float), legal)
 
         # --- win probability before / after every ball, one batched call per innings
         ctx = wp.match_context.set_index("match_id")
@@ -338,7 +345,7 @@ class ImpactModel:
         t["wpa_per_match"] = t.total_wpa / t.matches
         t["raa_per_100"] = 100 * t.bowling_raa / balls
         t["clutch_per_match"] = t.clutch_wpa / t.matches
-        t["extras_per_ball"] = t.extras / t.deliveries.clip(lower=1)
+        t["extras_per_ball"] = t.extras / balls
         return t
 
     # -------------------------------------------------------------- persistence
