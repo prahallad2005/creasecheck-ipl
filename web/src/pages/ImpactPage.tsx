@@ -89,7 +89,7 @@ export default function ImpactPage() {
         <SectionTitle
           icon={<Trophy size={16} />}
           title="Impact leaderboard"
-          subtitle="WPA (win probability added) is in wins: +1.00 means the player's balls added up to one whole extra win. Clutch WPA counts only the tight, high-leverage moments."
+          subtitle="WPA (win probability added) is in wins: +1.00 means the player's balls added up to one whole extra win. Clutch WPA counts only the tight, high-leverage moments. Rain-shortened and abandoned matches get no WPA; a tie counts as half a win each."
         />
         <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:flex lg:flex-wrap lg:items-end">
           <Field label="Role" className="col-span-2 sm:col-span-1">

@@ -422,7 +422,7 @@ function ModelEvaluation() {
   const metrics = useAsync((s) => api.modelMetrics(s), "metrics");
   return (
     <Card>
-      <SectionTitle icon={<ShieldCheck size={16} />} title="Model evaluation" subtitle="Scored on seasons the model never saw in training." />
+      <SectionTitle icon={<ShieldCheck size={16} />} title="Model evaluation" subtitle="Scores from a copy trained on 2008–2023 and tested on 2024 onward, seasons it never saw. The model running here has since been refitted on every season." />
       <AsyncBlock
         state={metrics}
         skeleton={

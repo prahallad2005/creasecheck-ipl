@@ -284,8 +284,9 @@ Computes delivery-level Expected Runs (`xR`) and Expected Wickets (`xW`) conditi
 
 - `class ImpactModel`
 - `train(db_path: str, win_prob_model: WinProbabilityModel, out_dir: str) -> dict`
-  - Computes and persists precomputed Parquet/DuckDB artifacts inside `data/models/` (e.g. `impact_batting.parquet`, `impact_bowling.parquet`, `impact_match_performances.parquet`, `impact_eras.parquet`) so API queries are instant (<50ms).
-  - Returns summary metrics dict (`players_scored`, `top_batting_wpa_player`, `top_bowling_wpa_player`, `era_2023_2026_rpo`, `era_2008_2012_rpo`).
+  - Computes and persists precomputed Parquet/DuckDB artifacts inside `data/models/` (e.g. `impact_batting.parquet`, `impact_bowling.parquet`, `impact_match_performances.parquet`, `impact_match_ledger.parquet`, `impact_eras.parquet`) so API queries are instant (<50ms).
+  - WPA is scored only for matches the win-probability model can read (`clean_match_ids` with a result or a tie; a tie settles at 0.5). `impact_match_ledger` has one row per scored match: `start_first`, `result_first`, `players_first`, `players_second`, `wides_first`, `wides_second`, `handover`, with `players_first + wides_first - handover = result_first - start_first` and `players_second + wides_second + handover = start_first - result_first`. `wpa_matches` in the player tables is the number of scored matches a player appeared in and is the denominator of `wpa_per_match`.
+  - Returns summary metrics dict (`players_scored`, `top_batting_wpa_player`, `top_bowling_wpa_player`, `era_2023_2026_rpo`, `era_2008_2012_rpo`, `wpa_matches_scored`, `wpa_matches_not_scored`, `wpa_conservation_check`, `wpa_unassigned_wides_per_match`, `wpa_handover_mean`, `wpa_handover_mean_abs`).
 - `load(model_dir: str) -> ImpactModel`
 - `get_leaderboard(role: str = "batting", sort: str = "total_wpa", min_balls: int = 250, season_from: int | None = None, season_to: int | None = None, limit: int = 50) -> list[dict]`:
   - Each row for batting:

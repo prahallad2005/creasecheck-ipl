@@ -4,8 +4,10 @@
 
 Order matters: the impact model scores every ball with the trained win
 probability model, and the claim verifier reads the impact tables, so they run
-in that sequence. metrics.json is what GET /api/models/metrics serves, so it
-holds only out-of-sample numbers (trained on <=2023, scored on 2024+).
+in that sequence. metrics.json is what GET /api/models/metrics serves, so its
+accuracy numbers are out-of-sample ones: each model scores them with a copy
+fitted on <=2023 and tested on 2024+, then refits on every season before it is
+saved. The scores describe the method, not the saved model.
 """
 
 from __future__ import annotations
@@ -59,7 +61,8 @@ def main(db_path: str | Path = DEFAULT_DB, out_dir: str | Path = DEFAULT_MODEL_D
 
     metrics = {
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
-        "evaluation": "chronological holdout: fit on seasons <= 2023, scored on 2024 onward",
+        "evaluation": "chronological holdout: a copy fitted on seasons <= 2023 is scored on 2024 onward; "
+                      "the saved models are then refitted on every season",
         "win_probability": wp_metrics,
         "matchup": mu_metrics,
         "impact": im_metrics,

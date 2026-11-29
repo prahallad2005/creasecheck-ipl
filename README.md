@@ -23,7 +23,7 @@ Type a claim in plain English. Nicknames work (*VK*, *MSD*, *SKY*, *Chepauk*, *K
 | Suryakumar Yadav dominates spin | **Busted** | Strike rate 134.1 against spin vs 159.3 against other bowling in the same phases |
 | Rohit Sharma is weak against left-arm pace | **Unproven** | 131.7 vs 137.9 over 605 balls: a gap that size shows up by chance too often to call |
 | Winning the toss is a big advantage at the Wankhede | **Unproven** | Toss winners won 68 of 131 (51.9%): cannot be told apart from a coin flip |
-| MS Dhoni is the most clutch finisher | **Unproven** | +0.20 wins added in high-pressure moments, #70 of 208 batters, but the error bar is wide enough to reach the top tenth |
+| MS Dhoni is the most clutch finisher | **Unproven** | +0.10 wins added in high-pressure moments, #81 of 208 batters, but the error bar is wide enough to reach the top tenth |
 
 ### The five verdicts
 
@@ -61,8 +61,8 @@ Baselines are matched, not raw. "Struggles against spin" is compared within the 
 
 ### The models
 
-- **Win probability** (`models/win_probability.py`): the chance each side wins from any match state. Trained on 2008-2023 and scored on 2024-2026, which it never saw.
-- **Impact and clutch** (`models/impact_model.py`): credits every ball with the change in win probability it caused (Win Probability Added, WPA), and adjusts strike rates and economy rates for era, ground, phase and wickets in hand. Clutch WPA counts only the balls where the match was in the balance.
+- **Win probability** (`models/win_probability.py`): the chance each side wins from any match state. It is tested by training a copy on 2008-2023 and scoring that copy on 2024-2026, which it never saw; the model the app uses is then refitted on every season.
+- **Impact and clutch** (`models/impact_model.py`): credits every ball with the change in win probability it caused (Win Probability Added, WPA), and adjusts strike rates and economy rates for era, ground, phase and wickets in hand. Clutch WPA counts only the balls where the match was in the balance. A per-match ledger (`impact_match_ledger`) shows where each match's win went: the players' credits plus two small parts credited to nobody add up exactly to the result, and the test suite checks it.
 - **Matchups** (`models/matchup_model.py`): expected runs and dismissal chance for a batter against a bowler or bowling style.
 - **War Room** (`recommend_bowlers` in `models/impact_model.py`): given the two batters, the score and the bowlers available, ranks who should bowl the next over.
 - **Fact-checker** (`models/claim_verifier.py`): parses a claim into one of 13 patterns and tests it.
@@ -103,7 +103,7 @@ cd web && npm run build
 
 ## How good are the models, honestly
 
-Measured on 2024-2026, seasons the models were not trained on.
+Each model is tested by training a copy on 2008-2023 and scoring it on 2024-2026, seasons that copy never saw. The models the app actually uses are then refitted on every season, those three included. So the scores below say how well the method predicts seasons it has not seen; they are not a test of the exact models you are running, which have no unseen seasons left to be tested on.
 
 | Model | Result | Read it as |
 |---|---|---|
@@ -114,12 +114,14 @@ Measured on 2024-2026, seasons the models were not trained on.
 ## Limitations
 
 - **Head-to-head records barely move the matchup model.** When the model was fitted, the data said a batter's record against one specific bowler predicts almost nothing beyond what their records against that *style* of bowling already say, so it leans on style and phase instead. "Bumrah has Kohli's number" style claims are tested directly on the raw head-to-head balls by the fact-checker, with small samples flagged.
-- **The win-probability model is not sharp in the middle.** When it says 35% in a chase, the side actually won 23% of the time in 2024-2026; when it says 75%, they won 88%. It is under-confident in recent seasons, most likely because scoring jumped after it was trained. Everything built on it (WPA, clutch, War Room) inherits this.
-- **WPA treats every batter as average.** It does not know that Dhoni is at the crease, so it measures results against what an average batter would be expected to do from that position. A player's career WPA is also noisy: Dhoni's clutch WPA is +0.20 wins with a 95% interval of roughly -4.6 to +5.0. Rankings in the middle of the table are not meaningful; the top and bottom are. That is why "most clutch" claims about mid-table players come back Unproven, not Busted.
+- **The win-probability model is not sharp in the middle.** In the test above (the copy trained through 2023), when it said 35% in a chase the side actually won 23% of the time in 2024-2026; when it said 75%, they won 88%. It was under-confident in recent seasons, most likely because scoring jumped after the seasons it had learned from. The model the app uses has since been refitted with those seasons, which should narrow the gap, but by how much cannot be measured without seasons it has not seen. Everything built on it (WPA, clutch, War Room) inherits this.
+- **WPA treats every batter as average.** It does not know that Dhoni is at the crease, so it measures results against what an average batter would be expected to do from that position. A player's career WPA is also noisy: Dhoni's clutch WPA is +0.10 wins with a 95% interval of roughly -4.7 to +4.9. Rankings in the middle of the table are not meaningful; the top and bottom are. That is why "most clutch" claims about mid-table players come back Unproven, not Busted.
+- **Not all of a match's win is handed to players.** A match is worth one win, and two parts of it are credited to nobody; the ledger states both for every match. (1) Wides: a wide helps the batting side, but no batter earned it, so the bowler is charged and no batter is credited, about 0.08 wins a match. (2) The innings break: one model reads the first innings and a second reads the chase, and at the break they disagree by 0.045 wins on average. Mostly that is noise, but not always: for first-innings totals above 220 the first-innings model rates the total about 0.10 wins lower than the chase model does (and about 0.04 lower across 2024-2026), so the batters who built the biggest totals are a little under-credited and the bowlers who conceded them a little under-charged.
+- **44 of the 1,243 matches get no WPA.** Innings cut short by rain, targets revised by the rain rules and abandoned matches (the 2023 final among them) are left out, because the win model assumes a full 20 overs and misreads them. Those matches still count for runs, strike rates, economy rates and the context-adjusted numbers, and WPA per match divides by the matches that were scored. A tied match counts as half a win each; the Super Over that follows is not scored.
 - **"Clutch" is one definition.** Here it means balls faced or bowled when the win probability was between 20% and 80%, or in a tight death-overs chase. Another reasonable definition would rank players differently.
 - **The fact-checker matches patterns, not meaning.** It handles 13 kinds of claim. Anything else comes back as "not a testable pattern" rather than a guess. It reads "best finisher in the death overs" as a clutch claim over the whole innings, not the death overs alone. Whether a claim is praise or criticism is decided by keywords ("struggles", "dominates", "not good", "less effective"), so sarcasm and unusual wording can be read the wrong way round; the answer always states which way it read the claim. A surname that is also an everyday word (More, Green, Little, Hope, Deep, White, Holder, Cutting) counts as the player only with the first name or a capital letter mid-sentence, so "Kohli scores more when chasing" is not read as Kohli against Ronit More. For a bowler, "when defending" means the innings he bowls in (the second), and he is judged on runs conceded per over there, not on his batting.
 - **Ball-by-ball data has no fielding positions, pitch reports or ball tracking.** "Struggles against the short ball" or "weak outside off" cannot be checked.
-- **Impact tables cover 295,557 of the 295,732 deliveries.** Matches with no result or a revised target are left out, so dismissal counts there can differ by one or two from the main leaderboards.
+- **Impact tables cover 295,557 of the 295,732 deliveries**: everything except the 175 Super Over balls. Their batting dismissal counts are lower than the main leaderboards' for some players, because they charge a dismissal only to a ball the batter faced: a run-out at the other end (up to 11 over a long career), a stumping off a wide or retiring out is not counted there.
 
 ## Data and credit
 

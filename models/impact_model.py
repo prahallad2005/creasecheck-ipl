@@ -13,6 +13,10 @@ are a pandas filter away:
   than in over 19.
 * WPA: change in batting-side win probability across each ball, credited to
   the striker (+) and the bowler (-). Clutch WPA keeps only high-leverage balls.
+  Two swings are credited to no player and kept in a per-match ledger so the
+  books still balance: wides (the bowler is charged, no batter earned them) and
+  the innings break, where the first-innings model hands over to the chase
+  model and the two rarely agree exactly.
 """
 
 from __future__ import annotations
@@ -27,6 +31,7 @@ import pandas as pd
 from models.common import (
     DEFAULT_DB,
     DEFAULT_MODEL_DIR,
+    clean_match_ids,
     load_deliveries,
     load_matches,
     load_players,
@@ -41,7 +46,7 @@ CLUTCH_LO, CLUTCH_HI = 0.20, 0.80
 STRIKER_SHARE = 0.58         # share of an over a set striker typically faces after rotation
 
 TABLES = ("impact_batting", "impact_bowling", "impact_batting_season", "impact_bowling_season",
-          "impact_match_performances", "impact_eras")
+          "impact_match_performances", "impact_match_ledger", "impact_eras")
 
 
 def _wickets_bucket(w: pd.Series) -> np.ndarray:
@@ -149,15 +154,24 @@ class ImpactModel:
                                          venue_ch[m], tgt)
             post[m] = wp.batting_win_prob(inn, br_a[m], rn_a[m], wk_a[m], era_par[m], venue_par[m],
                                           venue_ch[m], tgt)
-        # the final ball of a chase settles the match: pin it to the real result
+        # the final ball of a chase settles the match: pin it to the real result. A tie sends the match to a
+        # Super Over (not scored here) with the sides level, so it settles at a half each.
         last2 = (~nxt_same) & (d["innings"] == 2).to_numpy()
         won = d["batting_team_won"]
+        tied = d["match_id"].map(load_matches(db_path).set_index("match_id")["result_type"]).eq("tie").to_numpy()
         post = np.where(last2 & won.eq(True).fillna(False).to_numpy(bool), 1.0, post)
         post = np.where(last2 & won.eq(False).fillna(False).to_numpy(bool), 0.0, post)
+        post = np.where(last2 & tied, 0.5, post)
+        # WPA is scored only where the win-probability model can read the match: the full-length, plain-target
+        # matches it was trained on, with a result to settle the last ball. In a rain-shortened innings the
+        # model's "balls remaining" is wrong (it takes a 10-over innings for a 20-over one at halfway), and a
+        # no-result has nothing to add up to. Those balls keep their runs, xR and RAA and get no WPA.
+        scored = d["match_id"].isin(clean_match_ids(db_path)).to_numpy() & (won.notna().to_numpy() | tied)
         d["wp_before"], d["wp_after"] = pre, post
-        d["wpa"] = post - pre
-        lever = ((pre >= CLUTCH_LO) & (pre <= CLUTCH_HI)) | (
-            (d["phase"] == "Death").to_numpy() & (d["innings"] == 2).to_numpy() & (pre >= 0.1) & (pre <= 0.9))
+        d["wpa_scored"] = scored
+        d["wpa"] = np.where(scored, post - pre, 0.0)
+        lever = scored & (((pre >= CLUTCH_LO) & (pre <= CLUTCH_HI)) | (
+            (d["phase"] == "Death").to_numpy() & (d["innings"] == 2).to_numpy() & (pre >= 0.1) & (pre <= 0.9)))
         d["clutch"] = lever
 
         # --- run value of a wicket at this point of the innings
@@ -198,15 +212,56 @@ class ImpactModel:
             "era_2013_2017_rpo": era_rpo(2013, 2017),
             "era_2018_2022_rpo": era_rpo(2018, 2022),
             "era_2023_2026_rpo": era_rpo(2023, 2026),
-            # every ball's swing is credited to the batter (or, for wides, nobody) and debited to the
-            # bowler, so batting WPA + bowling WPA + unassigned wide WPA must cancel to zero
-            "wpa_conservation_check": round(float(d.bat_wpa.sum() + d.bowl_wpa.sum() + d.loc[~bat_ball, "wpa"].sum()), 6),
+            **self._ledger_metrics(d),
         }
         (out / "impact_metrics.json").write_text(json.dumps(self.metrics, indent=2))
         return self.metrics
 
+    @staticmethod
+    def _ledger(d: pd.DataFrame) -> pd.DataFrame:
+        """Where each scored match's win probability went, one row per match.
+
+        A side's players are credited with everything except two swings that belong to no player: the
+        batting side's gain on wides, and the gap at the innings break between the first-innings model's
+        last estimate and the chase model's first (`handover`, positive when the two together hand the
+        sides more than 100%). With those written down the books balance for both sides:
+
+            players_first  + wides_first  - handover = result_first - start_first
+            players_second + wides_second + handover = start_first - result_first
+        """
+        s = d[d.wpa_scored]
+        s = s.assign(wide=np.where(s.is_batter_ball, 0.0, s.wpa))
+        g = s.groupby(["match_id", "innings"]).agg(
+            season=("season", "first"), team=("batting_team", "first"), start=("wp_before", "first"),
+            end=("wp_after", "last"), bat=("bat_wpa", "sum"), bowl=("bowl_wpa", "sum"), wides=("wide", "sum"))
+        a, b = g.xs(1, level="innings"), g.xs(2, level="innings")
+        return pd.DataFrame({
+            "season": a.season, "first_team": a.team, "second_team": b.team,
+            "start_first": a.start, "result_first": 1 - b.end,
+            "players_first": a.bat + b.bowl, "players_second": b.bat + a.bowl,
+            "wides_first": a.wides, "wides_second": b.wides, "handover": a.end + b.start - 1,
+        }).reset_index()
+
+    def _ledger_metrics(self, d: pd.DataFrame) -> dict:
+        led = self.t["impact_match_ledger"]
+        owed = led.result_first - led.start_first
+        off_first = led.players_first + led.wides_first - led.handover - owed
+        off_second = led.players_second + led.wides_second + led.handover + owed
+        return {
+            "wpa_matches_scored": int(len(led)),
+            "wpa_matches_not_scored": int(d.match_id.nunique() - len(led)),
+            "wpa_deliveries_scored": int(d.wpa_scored.sum()),
+            # largest amount by which either side's ledger fails to balance in any match: zero but for rounding
+            "wpa_conservation_check": round(float(max(off_first.abs().max(), off_second.abs().max())), 9),
+            # wins per match credited to no player
+            "wpa_unassigned_wides_per_match": round(float((led.wides_first + led.wides_second).mean()), 4),
+            "wpa_handover_mean": round(float(led.handover.mean()), 4),
+            "wpa_handover_mean_abs": round(float(led.handover.abs().mean()), 4),
+        }
+
     def _aggregate(self, d: pd.DataFrame, db_path) -> None:
         pl = load_players(db_path).set_index("player_id")
+        d = d.assign(wpa_match=d.match_id.where(d.wpa_scored))      # counts the matches a player has WPA in
         bat = d[d.is_batter_ball]
         bat_aggs = dict(
             matches=("match_id", "nunique"), runs=("runs_batter", "sum"), balls=("runs_batter", "size"),
@@ -216,7 +271,7 @@ class ImpactModel:
         )
         bat_i = bat.assign(inn_key=bat.match_id + "|" + bat.innings.astype(str))
         bat_aggs["innings"] = ("inn_key", "nunique")
-        # wides are part of the striker's innings for WPA attribution? No: wides are the bowler's.
+        bat_aggs["wpa_matches"] = ("wpa_match", "nunique")
         b_all = bat_i.groupby("batter_id").agg(**bat_aggs).reset_index().rename(columns={"batter_id": "player_id"})
         b_season = bat_i.groupby(["batter_id", "season"]).agg(**bat_aggs).reset_index().rename(
             columns={"batter_id": "player_id"})
@@ -228,7 +283,7 @@ class ImpactModel:
             deliveries=("legal", "size"), runs_conceded=("bowler_runs", "sum"), wickets=("is_bowler_wicket", "sum"),
             xr=("xr_bowl", "sum"), xw=("xw_bowl", "sum"), bowling_raa=("raa_bowl", "sum"),
             total_wpa=("bowl_wpa", "sum"), clutch_wpa=("bowl_clutch", "sum"), extras=("extras_charged", "sum"),
-            dots=("is_dot", "sum"),
+            dots=("is_dot", "sum"), wpa_matches=("wpa_match", "nunique"),
         )
         w_all = bw.groupby("bowler_id").agg(**bowl_aggs).reset_index().rename(columns={"bowler_id": "player_id"})
         w_season = bw.groupby(["bowler_id", "season"]).agg(**bowl_aggs).reset_index().rename(
@@ -251,14 +306,14 @@ class ImpactModel:
         q = w_all.balls >= 250
         w_all.loc[q, "impact_rating"] = _rating(w_all[q], self._bowl_rating_cols())
 
-        # --- per match, per player, per role
-        bm = bat_i.groupby(["match_id", "batter_id"]).agg(
+        # --- per match, per player, per role: only matches with WPA, since that is what the table is read for
+        bm = bat_i[bat_i.wpa_scored].groupby(["match_id", "batter_id"]).agg(
             runs=("runs_batter", "sum"), balls=("runs_batter", "size"), out=("batter_out", "max"),
             wpa_added=("bat_wpa", "sum"), clutch_wpa=("bat_clutch", "sum"), fours=("is_four", "sum"),
             sixes=("is_six", "sum"), opponent=("bowling_team", "first"), team=("batting_team", "first"),
         ).reset_index().rename(columns={"batter_id": "player_id"})
         bm["role"] = "batting"
-        wm = bw.groupby(["match_id", "bowler_id"]).agg(
+        wm = bw[bw.wpa_scored].groupby(["match_id", "bowler_id"]).agg(
             balls=("legal", "sum"), runs=("bowler_runs", "sum"), wickets=("is_bowler_wicket", "sum"),
             wpa_added=("bowl_wpa", "sum"), clutch_wpa=("bowl_clutch", "sum"),
             opponent=("batting_team", "first"), team=("bowling_team", "first"),
@@ -314,7 +369,7 @@ class ImpactModel:
         self.t = {
             "impact_batting": b_all, "impact_bowling": w_all,
             "impact_batting_season": b_season, "impact_bowling_season": w_season,
-            "impact_match_performances": mp, "impact_eras": eras,
+            "impact_match_performances": mp, "impact_match_ledger": self._ledger(d), "impact_eras": eras,
         }
 
     @staticmethod
@@ -330,9 +385,9 @@ class ImpactModel:
         t["raw_sr"] = 100 * t.runs / t.balls
         t["expected_sr"] = 100 * t.xr / t.balls
         t["true_sr_delta"] = t.raw_sr - t.expected_sr
-        t["wpa_per_match"] = t.total_wpa / t.matches
+        t["wpa_per_match"] = t.total_wpa / t.wpa_matches.clip(lower=1)
         t["raa_per_100"] = 100 * t.batting_raa / t.balls
-        t["clutch_per_match"] = t.clutch_wpa / t.matches
+        t["clutch_per_match"] = t.clutch_wpa / t.wpa_matches.clip(lower=1)
         t["average"] = np.where(t.dismissals > 0, t.runs / t.dismissals.clip(lower=1), np.nan)
         return t
 
@@ -342,9 +397,9 @@ class ImpactModel:
         t["raw_econ"] = 6 * t.runs_conceded / balls
         t["expected_econ"] = 6 * t.xr / balls
         t["true_econ_delta"] = t.raw_econ - t.expected_econ
-        t["wpa_per_match"] = t.total_wpa / t.matches
+        t["wpa_per_match"] = t.total_wpa / t.wpa_matches.clip(lower=1)
         t["raa_per_100"] = 100 * t.bowling_raa / balls
-        t["clutch_per_match"] = t.clutch_wpa / t.matches
+        t["clutch_per_match"] = t.clutch_wpa / t.wpa_matches.clip(lower=1)
         t["extras_per_ball"] = t.extras / balls
         return t
 
@@ -389,9 +444,9 @@ class ImpactModel:
             hi = season_to if season_to is not None else 10_000
             s = s[(s.season >= lo) & (s.season <= hi)]
             add = (["runs", "balls", "dismissals", "xr", "xw", "batting_raa", "total_wpa", "clutch_wpa", "matches",
-                    "innings", "fours", "sixes"] if batting else
+                    "wpa_matches", "innings", "fours", "sixes"] if batting else
                    ["balls", "deliveries", "runs_conceded", "wickets", "xr", "xw", "bowling_raa", "total_wpa",
-                    "clutch_wpa", "matches", "innings", "extras", "dots"])
+                    "clutch_wpa", "matches", "wpa_matches", "innings", "extras", "dots"])
             keep = ["full_name", "name"] + (["batting_hand"] if batting else ["bowling_type", "bowling_category"])
             df = s.groupby("player_id").agg({**{c: "sum" for c in add}, **{c: "first" for c in keep}}).reset_index()
             (self._derive_batting if batting else self._derive_bowling)(df)

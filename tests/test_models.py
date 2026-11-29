@@ -189,10 +189,48 @@ class TestMatchup:
 class TestImpact:
     def test_tables_and_conservation(self, im, metrics):
         for name in ("impact_batting", "impact_bowling", "impact_batting_season", "impact_bowling_season",
-                     "impact_match_performances", "impact_eras"):
+                     "impact_match_performances", "impact_match_ledger", "impact_eras"):
             assert len(im.t[name]) > 0
         m = metrics["impact"]
         assert m["players_scored"] > 500
+        assert m["wpa_conservation_check"] < 1e-6
+        assert m["wpa_matches_scored"] + m["wpa_matches_not_scored"] == m["matches_scored"]
+        assert m["wpa_matches_scored"] == len(im.t["impact_match_ledger"])
+
+    def test_every_match_adds_up_to_its_result(self, im):
+        # Rebuilt from the saved per-player rows and the match results, not from the model's own check: what a
+        # side's players were credited, plus the two swings credited to nobody (wides, and the gap where the
+        # first-innings model hands over to the chase model), is exactly result minus starting win probability.
+        from models.common import load_matches
+        led = im.t["impact_match_ledger"].set_index("match_id")
+        mt = load_matches(DEFAULT_DB).set_index("match_id").loc[led.index]
+        result = np.where(mt.result_type == "tie", 0.5, (mt.winner == led.first_team).astype(float))
+        credit = im.t["impact_match_performances"].groupby(["match_id", "team"]).wpa_added.sum()
+        first = credit.reindex(pd.MultiIndex.from_arrays([led.index, led.first_team])).to_numpy()
+        second = credit.reindex(pd.MultiIndex.from_arrays([led.index, led.second_team])).to_numpy()
+        owed = result - led.start_first.to_numpy()
+        assert np.abs(first + led.wides_first - led.handover - owed).max() < 1e-9
+        assert np.abs(second + led.wides_second + led.handover + owed).max() < 1e-9
+        # the parts no player is credited with stay small next to a match (which is worth one win)
+        assert (led.wides_first + led.wides_second).mean() < 0.12
+        assert led.handover.abs().mean() < 0.06
+        assert abs(led.handover.mean()) < 0.02
+
+    def test_wpa_only_where_the_match_can_be_read(self, im):
+        from models.common import clean_match_ids, load_matches
+        led = im.t["impact_match_ledger"].set_index("match_id")
+        mt = load_matches(DEFAULT_DB).set_index("match_id")
+        assert set(led.index) <= clean_match_ids(DEFAULT_DB)
+        assert not mt.loc[led.index, "result_type"].eq("no result").any()
+        assert "1370353" not in led.index            # 2023 final: rain cut the chase to 15 overs
+        ties = mt.index[mt.result_type == "tie"]
+        assert len(ties) > 10 and led.loc[ties, "result_first"].eq(0.5).all()
+        assert set(im.t["impact_match_performances"].match_id) == set(led.index)
+        for name in ("impact_batting", "impact_bowling"):
+            t = im.t[name]
+            assert (t.wpa_matches <= t.matches).all()
+            q = t[t.wpa_matches > 0]
+            assert np.allclose(q.wpa_per_match, q.total_wpa / q.wpa_matches)
 
     def test_legends_lead_batting(self, im):
         top = [r["player_id"] for r in im.get_leaderboard("batting", "total_wpa", limit=25)]
