@@ -12,6 +12,7 @@ result it is predicting.
 from __future__ import annotations
 
 import json
+import zlib
 from pathlib import Path
 
 import joblib
@@ -20,7 +21,6 @@ import pandas as pd
 from sklearn.calibration import CalibratedClassifierCV
 from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor
 from sklearn.metrics import brier_score_loss, roc_auc_score
-from sklearn.model_selection import GroupKFold
 
 from models.common import (
     DEFAULT_DB,
@@ -78,15 +78,35 @@ def _hgb(innings: int) -> HistGradientBoostingClassifier:
     # Innings 1 has one outcome per match and ~140 states per outcome, so big
     # leaves stop the trees fitting individual matches; innings 2 states carry
     # far more signal (the target is known) and support a finer model.
+    #
+    # Early stopping is switched off on purpose. Left alone, scikit-learn turns it
+    # on above 10,000 rows and stops when a random tenth of the rows stops
+    # improving. Those rows come from the same matches as the rest, so the check
+    # says little, and where it stopped depended on the draw: the same first-innings
+    # fit ended anywhere from 78 to 162 rounds as the seed or two matches changed.
+    # A fixed number of rounds scores the same on the hold-out seasons and takes the
+    # seed out of the result.
     if innings == 1:
         return HistGradientBoostingClassifier(
             learning_rate=0.05, max_iter=200, max_leaf_nodes=31, min_samples_leaf=3000,
-            l2_regularization=1.0, random_state=7,
+            l2_regularization=1.0, early_stopping=False, random_state=7,
         )
     return HistGradientBoostingClassifier(
         learning_rate=0.06, max_iter=350, max_leaf_nodes=31, min_samples_leaf=300,
-        l2_regularization=1.0, random_state=7,
+        l2_regularization=1.0, early_stopping=False, random_state=7,
     )
+
+
+def _match_folds(match_ids, k: int = 4) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Calibration folds that keep every match whole and in the same fold from one fit to the next.
+
+    A match goes to the fold its own id hashes to. Balancing the folds by size instead (GroupKFold)
+    lets one new match reshuffle most of the others, so each fold's model is refitted on a different
+    three quarters of the matches and every player's WPA moves for no reason in the cricket.
+    """
+    fold = pd.Series(np.asarray(match_ids, dtype=object)).map(
+        lambda m: zlib.crc32(str(m).encode()) % k).to_numpy()
+    return [(np.flatnonzero(fold != i), np.flatnonzero(fold == i)) for i in range(k)]
 
 
 class WinProbabilityModel:
@@ -306,8 +326,10 @@ class WinProbabilityModel:
         ctx = self.match_context.set_index("match_id")["era_par_score"]
         rem = (legal["match_id"].map(final) - legal["team_runs_before"]) / legal["match_id"].map(ctx)
         X = np.column_stack([legal["balls_remaining_before"], legal["team_wickets_before"]])
+        # Fixed number of rounds, for the reason given in _hgb: with early stopping left on, this fit
+        # ended at 94, 108 or 117 rounds depending on which two matches were in the data.
         reg = HistGradientBoostingRegressor(max_iter=200, learning_rate=0.08, min_samples_leaf=200,
-                                            monotonic_cst=[1, -1], random_state=7)
+                                            monotonic_cst=[1, -1], early_stopping=False, random_state=7)
         reg.fit(X, rem.to_numpy())
         grid = np.array([[b, w] for b in range(121) for w in range(11)])
         pred = reg.predict(grid).reshape(121, 11).clip(0)
@@ -325,7 +347,7 @@ class WinProbabilityModel:
             y = part["y"].to_numpy()
             groups = part["match_id"].to_numpy()
             est = _hgb(inn).set_params(monotonic_cst=mono)
-            splits = list(GroupKFold(n_splits=4).split(X, y, groups))
+            splits = _match_folds(groups)
             # sigmoid for innings 1: isotonic's step function cost ~0.002 AUC on
             # that smoother, lower-signal problem; isotonic suits innings 2
             method = "sigmoid" if inn == 1 else "isotonic"

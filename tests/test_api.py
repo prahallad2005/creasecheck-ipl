@@ -207,6 +207,22 @@ def test_bumrah_profile(client):
     assert body["splits"]["top_matchups"]["batters_bowled_to"]
 
 
+def test_bowler_runs_on_the_page_match_the_published_csv(client):
+    """One definition of the runs a bowler concedes, wherever it is shown. Archer (11 runs) and Varun
+    Chakravarthy (8) have the most byes run off their no-balls, which are not theirs, so they are where
+    the player page and the CSV would part if either counted them."""
+    import csv
+
+    published: dict[str, int] = {}
+    with open(DB_PATH.parent / "player_stats" / "by_innings.csv", newline="", encoding="utf-8") as fh:
+        for row in csv.DictReader(fh):
+            if row["role"] == "bowling":
+                published[row["player_id"]] = published.get(row["player_id"], 0) + int(float(row["runs"]))
+    for pid in ("5574750c", "5b7ab5a9", BUMRAH, CHAHAL, ASHWIN):
+        bowl = get_ok(client, f"/api/players/{pid}")["bowling_summary"]["overall"]
+        assert bowl["runs_conceded"] == published[pid], pid
+
+
 def test_unknown_player_404(client):
     r = client.get("/api/players/zzzzzzzz")
     assert r.status_code == 404

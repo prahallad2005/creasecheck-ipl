@@ -34,7 +34,7 @@ BOWLING_CATEGORIES = ["Pace", "Spin", "Unknown"]
 PHASES = ["Powerplay", "Middle", "Death"]
 
 STD = "NOT is_super_over AND innings IN (1, 2)"
-RUNS_CONCEDED = "(runs_batter + CASE WHEN extras_type IN ('wides', 'noballs') THEN runs_extras ELSE 0 END)"
+RUNS_CONCEDED = "runs_conceded"     # runs charged to the bowler, as the pipeline works them out (pipeline/ingest.py)
 OUT_ANY = "player_out_id IS NOT NULL AND coalesce(wicket_kind, '') NOT IN ('retired hurt', 'retired not out')"
 
 

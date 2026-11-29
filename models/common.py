@@ -11,7 +11,6 @@ from functools import lru_cache
 from pathlib import Path
 
 import duckdb
-import numpy as np
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -76,13 +75,11 @@ def _load_deliveries_cached(db_path: str) -> pd.DataFrame:
             """
         ).df()
     for col in ("season", "innings", "over_num", "ball_in_over", "legal_ball_num",
-                "runs_batter", "runs_extras", "runs_total", "team_runs_before",
+                "runs_batter", "runs_extras", "runs_total", "runs_conceded", "team_runs_before",
                 "team_wickets_before", "balls_remaining_before"):
         df[col] = df[col].astype("int64")
     df["balls_remaining_before"] = df["balls_remaining_before"].clip(0, 120)
-    df["bowler_runs"] = df["runs_batter"] + np.where(
-        df["is_wide"] | df["is_noball"], df["runs_extras"], 0
-    )
+    df["bowler_runs"] = df["runs_conceded"]      # byes run off a no-ball are not the bowler's
     df["batter_out"] = df["is_wicket"] & (df["player_out_id"] == df["batter_id"]) & ~df[
         "wicket_kind"
     ].isin(["retired hurt", "retired out"])
@@ -119,6 +116,10 @@ def clean_match_ids(db_path: str | Path | None = None) -> set[str]:
 
     Rain-shortened games and Duckworth-Lewis targets break the meaning of
     balls_remaining, so win-probability training skips them.
+
+    A first innings of 119 balls followed by the plain target is still a full contest: the umpires
+    miscounted one over as five balls (matches 335987 and 501202). A game cut short by rain loses whole
+    overs, or has its target adjusted, so 119 with the plain target cannot be one.
     """
     d = load_deliveries(db_path)
     m = load_matches(db_path)
@@ -129,7 +130,7 @@ def clean_match_ids(db_path: str | Path | None = None) -> set[str]:
     ).reset_index()
     i1 = inn[inn.innings == 1].set_index("match_id")
     i2 = inn[inn.innings == 2].set_index("match_id")
-    ok1 = (i1.legal >= 120) | (i1.wkts >= 10)
+    ok1 = (i1.legal >= 119) | (i1.wkts >= 10)
     runs1 = m.set_index("match_id")["innings1_runs"]
     ok2 = (i2.target == runs1.reindex(i2.index) + 1)
     good = set(ok1[ok1].index) & set(ok2[ok2].index)

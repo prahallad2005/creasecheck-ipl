@@ -234,6 +234,24 @@ def test_wides_and_noballs_are_not_legal(con):
                           WHERE extras_type = 'noballs' AND NOT is_batter_ball""") == 0
 
 
+def test_runs_conceded_is_the_bowlers_share(con):
+    # Off the bat on a fair ball; on a wide or no-ball, the bat plus the wides and no-balls as scored.
+    # Byes and leg byes are never the bowler's, including those run off a no-ball (entered apart from the
+    # no-ball itself since the 2017 law change), and nor are penalty runs.
+    assert scalar(con, """SELECT count(*) FROM deliveries
+                          WHERE NOT is_wide AND NOT is_noball AND runs_conceded <> runs_batter""") == 0
+    assert scalar(con, """SELECT count(*) FROM deliveries WHERE (is_wide OR is_noball)
+                          AND NOT runs_conceded BETWEEN runs_batter + 1 AND runs_total""") == 0
+    std = "NOT is_super_over AND innings IN (1, 2)"
+    conceded = scalar(con, f"SELECT sum(runs_conceded) FROM deliveries WHERE {std}")
+    as_scored = scalar(con, f"""SELECT sum(CASE WHEN is_wide OR is_noball THEN runs_total ELSE runs_batter END)
+                                FROM deliveries WHERE {std}""")
+    assert 60 <= as_scored - conceded < 100          # 63 byes and leg byes off no-balls, 5 penalty runs
+    # every published bowling table adds up to the same runs
+    for table in ("player_stats_by_ground", "player_stats_by_innings", "player_stats_by_phase"):
+        assert scalar(con, f"SELECT sum(runs) FROM {table} WHERE role = 'bowling'") == conceded, table
+
+
 def test_legal_ball_num_counts_only_legal_balls(con):
     # legal_ball_num is the running count of legal balls including the current one,
     # so an illegal delivery repeats the previous number.

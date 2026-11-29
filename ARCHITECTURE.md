@@ -105,6 +105,7 @@ Every ball bowled in IPL (excluding Super Overs from standard innings 1/2 by fla
 - `runs_batter` (INTEGER)
 - `runs_extras` (INTEGER)
 - `runs_total` (INTEGER)
+- `runs_conceded` (INTEGER) — runs charged to the bowler: runs_batter plus the wides and no-balls as scored. Byes, leg byes and penalty runs are excluded, including byes run off a no-ball
 - `extras_type` (VARCHAR, nullable) — `"wides"`, `"noballs"`, `"byes"`, `"legbyes"`, `"penalty"`, or NULL
 - `is_wide` (BOOLEAN)
 - `is_noball` (BOOLEAN)
@@ -163,6 +164,7 @@ All models load from `data/models/` (trained by `uv run python -m models.train_a
 1. `models/win_probability.py`:
    - `class WinProbabilityModel`
    - `train(db_path: str, out_dir: str) -> dict` (returns evaluation metrics dict: `train_seasons`, `test_seasons`, `innings1_auc`, `innings1_brier`, `innings2_auc`, `innings2_brier`, `calibration_bins`)
+     The fit leaves nothing to a random draw, because WPA sums thousands of small win-probability changes and inherits any wobble in the model: every boosting fit runs a fixed number of rounds (`early_stopping=False`), and the four calibration folds are assigned per match by `crc32(match_id) % 4` (`_match_folds`), so the same data gives the same model and a new match moves no other match between folds.
    - `load(model_dir: str) -> WinProbabilityModel`
    - `predict_state(innings: int, over: float, runs: int, wickets: int, venue_canonical: str, target: int | None = None) -> dict`:
      Returns `{ "batting_win_prob": float, "bowling_win_prob": float, "venue_par_score": float, "expected_final_score": float | None, "required_run_rate": float | None, "current_run_rate": float }`

@@ -125,6 +125,37 @@ class TestWinProbability:
         last = pts[-1]["team1_win_prob"]
         assert last in (0.0, 1.0) or abs(last - 0.5) > 0.3
 
+    def test_fit_does_not_depend_on_the_seed(self, wp):
+        # No early stopping on a random tenth of the rows, so every fold's model runs its full course
+        # (it used to stop anywhere from 78 to 162 rounds as the seed or two matches changed).
+        for model, rounds in ((wp.inn1, 200), (wp.inn2, 350)):
+            fits = [c.estimator for c in model.calibrated_classifiers_]
+            assert [f.n_iter_ for f in fits] == [rounds] * 4
+            assert not any(f.do_early_stopping_ for f in fits)
+
+    def test_a_new_match_moves_no_other_match_between_folds(self):
+        # WPA is a sum of thousands of small win-probability changes, so it is sensitive to how the model
+        # was fitted. If one new match reshuffled the calibration folds, every player's figures would move
+        # for no cricketing reason; each match must stay in the fold its own id puts it in.
+        from models.win_probability import _match_folds
+
+        def fold_of(rows):
+            folds = _match_folds(rows)
+            assert sorted(np.concatenate([test for _, test in folds])) == list(range(len(rows)))
+            assert all(set(train) | set(test) == set(range(len(rows))) and not set(train) & set(test)
+                       for train, test in folds)
+            where = pd.DataFrame({"match": rows, "fold": -1})
+            for i, (_, test) in enumerate(folds):
+                where.loc[test, "fold"] = i
+            assert (where.groupby("match").fold.nunique() == 1).all()      # a match is never split
+            return where.groupby("match").fold.first()
+
+        rows = np.repeat([str(1_000_000 + 7 * i) for i in range(1200)], 3)     # three states a match
+        before = fold_of(rows)
+        after = fold_of(np.concatenate([rows, ["1500001"] * 3, ["335982"] * 3]))
+        assert after.reindex(before.index).equals(before)
+        assert before.value_counts(normalize=True).between(0.2, 0.3).all()
+
 
 # ===================================================================== matchup
 class TestMatchup:
@@ -223,6 +254,8 @@ class TestImpact:
         assert set(led.index) <= clean_match_ids(DEFAULT_DB)
         assert not mt.loc[led.index, "result_type"].eq("no result").any()
         assert "1370353" not in led.index            # 2023 final: rain cut the chase to 15 overs
+        # a first innings of 119 balls with the plain target: the umpires gave one over five balls
+        assert {"335987", "501202"} <= set(led.index)
         ties = mt.index[mt.result_type == "tie"]
         assert len(ties) > 10 and led.loc[ties, "result_first"].eq(0.5).all()
         assert set(im.t["impact_match_performances"].match_id) == set(led.index)
@@ -273,6 +306,33 @@ class TestImpact:
         q = bowl[bowl.balls >= 250]
         assert np.allclose(q.expected_econ, 6 * q.xr / q.balls)
         assert np.allclose(q.extras_per_ball, q.extras / q.balls)
+
+    def test_runs_above_average_cancel_out_across_the_league(self, im):
+        """"Average" has to mean the league's: summed over everyone, runs above average come to nothing,
+        for batters and for bowlers, in every era. A wicket costs most at the moments it falls least
+        often, so charging the expected wickets at each ball's own price left batters 3,900 runs above
+        average between them and bowlers 3,600 below; the price is now scaled so each context balances."""
+        from models.common import era_bucket
+        for table, col in (("impact_batting", "batting_raa"), ("impact_bowling", "bowling_raa")):
+            assert abs(im.t[table][col].sum()) < 1e-6
+            seasons = im.t[table + "_season"]
+            per_era = seasons.groupby(seasons.season.map(era_bucket))[col].sum()
+            assert len(per_era) == 4 and per_era.abs().max() < 1e-6
+            assert im.t[table][col].abs().max() > 300          # and it is not zero player by player
+
+    def test_bowlers_are_not_charged_byes_off_a_no_ball(self, im):
+        """A no-ball costs the bowler one run plus whatever the bat does with it; byes and leg byes run
+        off it are entered apart (since the 2017 law change) and are the fielding side's, not his.
+        Archer has 11 such runs, the most of anyone."""
+        from models.common import load_deliveries
+        d = load_deliveries(DEFAULT_DB)
+        assert (d.bowler_runs == d.runs_conceded).all()
+        fair = ~(d.is_wide | d.is_noball)
+        assert (d.runs_conceded[fair] == d.runs_batter[fair]).all()
+        as_scored = np.where(fair, d.runs_batter, d.runs_total)
+        assert 60 <= (as_scored - d.runs_conceded).sum() < 100
+        assert (as_scored - d.runs_conceded)[d.bowler_id == "5574750c"].sum() == 11
+        assert im.t["impact_bowling"].runs_conceded.sum() == d.runs_conceded.sum()
 
     def test_impact_rating_range(self, im):
         rows = im.get_leaderboard("batting", "impact_rating", limit=50)
@@ -732,8 +792,15 @@ class TestClaimVerifier:
         raw_gap = sec["Spin economy as bowled"]["actual"] - 6 * cv.bowl[
             (cv.bowl.venue_canonical == r["parsed_intent"]["entities"]["ground"])
             & (cv.bowl.bowling_category == "Pace")].brun.mean()
-        assert raw_gap < r["primary_metric"]["actual"] < 0
-        assert r["statistics"]["ci_low"] < r["primary_metric"]["actual"] < r["statistics"]["ci_high"]
+        gap = sec["Spin economy edge vs other styles, like for like"]
+        assert raw_gap < gap["actual"] < 0
+        # the headline number is what the test is on, the ground's shift of that gap, and the range shown
+        # is the shift's own: it leaves out zero exactly when the shift is called significant
+        moved, st = r["primary_metric"], r["statistics"]
+        assert moved["baseline"] == 0
+        assert moved["actual"] == pytest.approx(gap["actual"] - gap["baseline"], abs=0.011)
+        assert st["ci_low"] < moved["actual"] < st["ci_high"]
+        assert (st["ci_low"] > 0 or st["ci_high"] < 0) == (st["p_value"] < 0.05)
 
     def test_ground_style_error_bar_matches_a_match_bootstrap(self, cv):
         """The like-for-like shift's error bar against 1,000 re-draws of whole matches, at the ground and
@@ -790,6 +857,16 @@ class TestClaimVerifier:
         for r in verdicts(last_ball & (first | (mine.match_id == one_chase))):
             assert (r["verdict"], r["confidence"]) == ("UNPROVEN", "Low")
             assert "point opposite ways" in r["explanation"]
+        # an average that leans the other way by a hair (under the 5% that counts as a gap at all) is
+        # "about level", not a disagreement. Out in just enough chases to put his chasing average a shade
+        # above his average batting first, the verdict from runs an innings stands
+        per_innings = mine.groupby(["match_id", "innings"]).rpb.sum()
+        avg_first, chases = per_innings.xs(1, level="innings").mean(), per_innings.xs(2, level="innings")
+        n_out = int(chases.sum() // avg_first)
+        assert 1.0 < chases.sum() / n_out / avg_first < 1.05
+        level = verdicts(last_ball & (first | mine.match_id.isin(chases.index[:n_out])))
+        assert [r["verdict"] for r in level] == ["CONFIRMED", "BUSTED"]
+        assert "point opposite ways" not in level[0]["explanation"]
 
     def test_clutch_is_judged_per_match(self, cv, im):
         """A career total grows with matches played, so "is he clutch" is asked of his figure per match
@@ -824,7 +901,7 @@ class TestClaimVerifier:
         where the toss does nothing is told it helps less than one time in ten."""
         from scipy import stats
 
-        from models.claim_verifier import MIN_MATCHES, _count_z, _z_to_p
+        from models.claim_verifier import MIN_MATCHES, _count_interval, _count_z, _z_to_p
         assert _z_to_p(_count_z(10, 15, 0.5)) == pytest.approx(0.30, abs=0.005)
         assert _count_z(7.5, 15, 0.5) == 0.0 and _count_z(5, 15, 0.5) == -_count_z(10, 15, 0.5)
         for n in (15, 20, 30, 60, 130):
@@ -834,7 +911,50 @@ class TestClaimVerifier:
                 assert pv == pytest.approx(stats.binomtest(k, n, 0.5).pvalue, abs=0.02), (k, n)
                 verdict, _ = cv._decide(n, MIN_MATCHES, (k / n - 0.5) / 0.5, pv, 1, floor=0.10)
                 said[verdict] += stats.binom.pmf(k, n, 0.5)
+                # the range shown beside the count is drawn the same way: it stays inside 0-100% and
+                # leaves 50% out exactly when the test says p < 0.05
+                lo, hi = _count_interval(k, n)
+                assert 0.0 <= lo <= k / n <= hi <= 1.0
+                assert (lo > 0.5 or hi < 0.5) == (pv < 0.05), (k, n)
             assert said["CONFIRMED"] <= 0.025 and said["CONFIRMED"] + said["PARTIALLY TRUE"] <= 0.10, (n, said)
+        assert _count_interval(10, 15) == pytest.approx((0.387, 0.870), abs=0.002)
+        assert _count_interval(0, 15)[0] == 0.0 and _count_interval(15, 15)[1] == 1.0
+
+    def test_a_measured_baseline_brings_its_own_error(self, cv):
+        """A coin is 50% by definition. "What chasing sides win at other grounds in the same seasons" is
+        measured from 50-70 matches a season, so it has an error of its own, and the chasing test counts
+        it: the gap is the same, the yardstick a little longer."""
+        from models.claim_verifier import _count_interval, _count_z
+        assert _count_z(40, 60, 0.5, 0.0) == _count_z(40, 60, 0.5)
+        assert _count_z(40, 60, 0.5, 0.001) == pytest.approx(9.5 / np.sqrt(60 * 0.25 + 60 * 60 * 0.001))
+        claim = "Wankhede is a chasing ground"
+        r = cv.verify_claim(claim)
+        assert r["parsed_intent"]["claim_type"] == "ground_chasing_bias"
+        m = cv._ground_matches(cv.parse(claim))
+        here, rest = m[m.venue_canonical == WANKHEDE], m[m.venue_canonical != WANKHEDE]
+        n, k, base, var = len(here), float(here.chase_won.sum()), 0.0, 0.0
+        for season, mine in here.groupby("season"):
+            other = rest[rest.season == season].chase_won
+            base += len(mine) / n * other.mean()
+            var += (len(mine) / n) ** 2 * other.mean() * (1 - other.mean()) / len(other)
+        st = r["statistics"]
+        assert st["sample_size"] == n and r["primary_metric"]["baseline"] == pytest.approx(100 * base, abs=0.06)
+        assert st["z_score"] == pytest.approx(_count_z(k, n, base, var), abs=0.006)
+        assert 0 < abs(_count_z(k, n, base, var)) < abs(_count_z(k, n, base))
+        lo, hi = _count_interval(k, n)
+        assert (st["ci_low"], st["ci_high"]) == pytest.approx((100 * lo, 100 * hi), abs=0.06)
+
+    def test_ruling_out_uses_the_curve_the_p_value_came_from(self, cv):
+        """"Busted" needs the 95% range of the gap to stop short of the smallest gap worth calling. The
+        range is rebuilt from the p-value, and a p-value from 8 matches came off Student's t, whose range
+        is a fifth wider than the bell curve's. Here the gap is 2% give or take 1.35%: over 8 matches it
+        could be as much as 5.2%, so a 5% gap is not ruled out; off the bell curve it would stop at 4.9%."""
+        from models.claim_verifier import _t_to_p
+        effect, se = 0.02, 0.0135
+        pv = _t_to_p(effect / se, 8)
+        assert cv._rules_out(effect, pv, 0.05) and not cv._rules_out(effect, pv, 0.05, 8)
+        pv = _t_to_p(effect / se, 400)                       # with plenty of matches the curves agree
+        assert cv._rules_out(effect, pv, 0.05) and cv._rules_out(effect, pv, 0.05, 400)
 
     def test_stratified_baseline(self):
         """The baseline is re-weighted to group A's mix: A is 3/4 powerplay, so the pool counts 3/4 too."""

@@ -62,13 +62,11 @@ DELIVERY_COLUMNS = [
     "ball_in_over", "legal_ball_num", "phase", "batting_team", "bowling_team", "batter",
     "batter_id", "batter_hand", "non_striker", "non_striker_id", "bowler", "bowler_id",
     "bowling_category", "bowling_type", "runs_batter", "runs_extras", "runs_total",
-    "extras_type", "is_wide", "is_noball", "is_legal_ball", "is_batter_ball", "is_four",
-    "is_six", "is_dot", "is_wicket", "is_bowler_wicket", "wicket_kind", "player_out",
+    "runs_conceded", "extras_type", "is_wide", "is_noball", "is_legal_ball", "is_batter_ball",
+    "is_four", "is_six", "is_dot", "is_wicket", "is_bowler_wicket", "wicket_kind", "player_out",
     "player_out_id", "team_runs_before", "team_wickets_before", "target_runs",
     "runs_required_before", "balls_remaining_before", "batting_team_won",
 ]
-# Internal-only columns used for aggregation, dropped before export.
-INTERNAL_DELIVERY_COLUMNS = ["runs_conceded"]
 
 STAT_TABLES = {
     "player_stats_by_ground": "by_ground",
@@ -235,8 +233,11 @@ def parse_match(match_id: str, data: dict) -> tuple[dict, list[dict], dict[str, 
                     "runs_required_before": (target_runs - runs) if target_runs is not None else None,
                     "balls_remaining_before": max(max_balls - legal_before, 0),
                     "batting_team_won": batting_team_won,
-                    # Byes, leg byes and penalties are not charged to the bowler.
-                    "runs_conceded": int(r["batter"]) + int(extras.get("wides", 0)) + int(extras.get("noballs", 0)),
+                    # Runs charged to the bowler: off the bat, plus the wides and no-balls as the scorer
+                    # recorded them. Byes, leg byes and penalty runs are not his, including byes run off
+                    # a no-ball, which the scorers have entered separately since the 2017 law change.
+                    # Every bowling figure (CSVs, API, models) reads this one column.
+                    "runs_conceded":int(r["batter"]) + int(extras.get("wides", 0)) + int(extras.get("noballs", 0)),
                 }
                 rows.append(row)
                 runs += int(r["total"])
@@ -358,7 +359,7 @@ def finalize_deliveries(df: pd.DataFrame) -> pd.DataFrame:
     for c in ("target_runs", "runs_required_before"):
         df[c] = df[c].astype("Int64")
     df["batting_team_won"] = df["batting_team_won"].astype("boolean")
-    return df[DELIVERY_COLUMNS + INTERNAL_DELIVERY_COLUMNS]
+    return df[DELIVERY_COLUMNS]
 
 
 def finalize_matches(matches: list[dict]) -> pd.DataFrame:

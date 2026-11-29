@@ -11,11 +11,11 @@
   "era_2013_2017_rpo": 8.164,
   "era_2018_2022_rpo": 8.395,
   "era_2023_2026_rpo": 9.514,
-  "wpa_matches_scored": 1199,
-  "wpa_matches_not_scored": 44,
-  "wpa_deliveries_scored": 288530,
+  "wpa_matches_scored": 1201,
+  "wpa_matches_not_scored": 42,
+  "wpa_deliveries_scored": 288978,
   "wpa_conservation_check": 0.0,
-  "wpa_unassigned_wides_per_match": 0.0822,
-  "wpa_handover_mean": -0.0105,
-  "wpa_handover_mean_abs": 0.0448
+  "wpa_unassigned_wides_per_match": 0.0814,
+  "wpa_handover_mean": -0.0089,
+  "wpa_handover_mean_abs": 0.044
 }

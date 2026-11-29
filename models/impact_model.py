@@ -184,10 +184,29 @@ class ImpactModel:
         d["clutch"] = lever
 
         # --- run value of a wicket at this point of the innings
-        wv = wp.expected_remaining_runs(br_a, wk_b, era_par) - wp.expected_remaining_runs(br_a, wk_b + 1, era_par)
-        d["wicket_value"] = np.clip(wv, 0, None)
-        d["raa_bat"] = np.where(bat_ball, (d.runs_batter - d.xr_bat) - d.wicket_value * (d.batter_out - d.xw_bat), 0.0)
-        d["raa_bowl"] = (d.xr_bowl - d.bowler_runs) + d.wicket_value * (d.is_bowler_wicket - d.xw_bowl)
+        wv = np.clip(wp.expected_remaining_runs(br_a, wk_b, era_par)
+                     - wp.expected_remaining_runs(br_a, wk_b + 1, era_par), 0, None)
+        d["wicket_value"] = wv
+        # A wicket costs more at some moments than others, and inside one context (era, innings, phase,
+        # wickets down) wickets fall most often at the moments they cost least, such as the slog at the
+        # end of a phase. "Value x (wicket fell - average chance)" would therefore not add up to zero
+        # even though the chances do: the league pays less for its wickets than the average chance says,
+        # which would hand every batter a small bonus per ball and dock every bowler. The expected cost
+        # is scaled so that in every context it equals the cost really paid there, which makes runs
+        # above average sum to zero in each context, wickets included.
+        context = d.groupby(["era_bucket", "innings", "phase", "wb"], sort=False).ngroup().to_numpy()
+
+        def wicket_runs(fell: np.ndarray, chance: np.ndarray) -> np.ndarray:
+            """Runs a wicket cost on each ball, less what an average player would have paid there."""
+            paid, par = wv * fell, wv * chance
+            tot_paid, tot_par = np.bincount(context, weights=paid), np.bincount(context, weights=par)
+            scale = np.divide(tot_paid, tot_par, out=np.ones_like(tot_par), where=tot_par > 0)
+            return paid - par * scale[context]
+
+        d["raa_bat"] = np.where(bat_ball, (d.runs_batter - d.xr_bat) - wicket_runs(
+            d["batter_out"].to_numpy(float) * faced, d["xw_bat"].to_numpy(float)), 0.0)
+        d["raa_bowl"] = (d.xr_bowl - d.bowler_runs) + wicket_runs(
+            d["is_bowler_wicket"].to_numpy(float), d["xw_bowl"].to_numpy(float))
         d["bat_wpa"] = np.where(bat_ball, d["wpa"], 0.0)
         d["bat_clutch"] = np.where(bat_ball & lever, d["wpa"], 0.0)
         d["bowl_wpa"] = -d["wpa"]
