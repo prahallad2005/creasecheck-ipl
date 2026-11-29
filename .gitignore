@@ -16,11 +16,12 @@ data/unified/*.duckdb
 data/unified/*.duckdb.wal
 data/unified/*.parquet
 data/unified/player_stats/*.parquet
-data/unified/player_stats/*.csv
 data/models/*.joblib
 data/models/*.pkl
+data/models/*.parquet
 
-# Keep small metadata/manifests if needed
+# Kept in git: the player directory as CSV (data/unified/player_stats/*.csv, about 5.5 MB) so it can be
+# browsed without running the pipeline, plus the small manifests
 !data/unified/manifest.json
 !data/models/metrics.json
 

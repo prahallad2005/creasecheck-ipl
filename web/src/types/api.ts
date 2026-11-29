@@ -1,0 +1,972 @@
+/**
+ * Response and request types for every route in `api/main.py`.
+ *
+ * Field names, wrapper keys and nullability are copied from the handlers and
+ * the query/model functions they return (api/queries.py, models/*.py). The
+ * backend's SafeJSONResponse turns NaN into null, so any computed ratio
+ * (average, strike rate, economy, percentages) is typed `number | null`.
+ */
+
+// ---------- Shared enums ----------
+
+export type BowlingCategory = "Pace" | "Spin" | "Unknown";
+export type BowlingType =
+  | "Right-arm Pace"
+  | "Left-arm Pace"
+  | "Off-spin"
+  | "Leg-spin"
+  | "Left-arm Orthodox"
+  | "Left-arm Wrist-spin"
+  | "Unknown";
+export type Phase = "Powerplay" | "Middle" | "Death";
+export type BattingHand = "Right-hand" | "Left-hand" | "Unknown";
+export type Role = "batting" | "bowling";
+export type InningsNum = 1 | 2;
+
+export const BOWLING_TYPES: Exclude<BowlingType, "Unknown">[] = [
+  "Right-arm Pace",
+  "Left-arm Pace",
+  "Off-spin",
+  "Leg-spin",
+  "Left-arm Orthodox",
+  "Left-arm Wrist-spin",
+];
+export const PHASES: Phase[] = ["Powerplay", "Middle", "Death"];
+
+type Num = number | null;
+
+// ---------- GET /api/health ----------
+
+export interface Manifest {
+  generated_at: string;
+  total_matches: number;
+  total_deliveries: number;
+  seasons: number[];
+  total_players: number;
+  total_grounds: number;
+  bowling_style_delivery_coverage_pct: number;
+  bowling_style_bowler_coverage_pct: number;
+  batting_hand_delivery_coverage_pct: number;
+}
+
+export interface HealthResponse {
+  status: "ok" | "degraded";
+  manifest: Manifest | null;
+  models_ready: boolean;
+  database_ready: boolean;
+}
+
+// ---------- GET /api/meta/filters ----------
+
+export interface MetaFilters {
+  grounds: string[];
+  bowling_types: string[];
+  bowling_categories: string[];
+  phases: Phase[];
+  seasons: number[];
+  teams: string[];
+}
+
+// ---------- GET /api/search ----------
+
+export interface SearchPlayer {
+  player_id: string;
+  full_name: string;
+  name: string;
+  batting_hand: string | null;
+  bowling_type: string | null;
+  bowling_category: string | null;
+  total_runs: number | null;
+  total_wickets: number | null;
+  matches_played: number | null;
+}
+
+export interface SearchGround {
+  venue_canonical: string;
+  city: string | null;
+  matches: number;
+}
+
+export interface SearchResponse {
+  players: SearchPlayer[];
+  grounds: SearchGround[];
+  teams: string[];
+}
+
+// ---------- GET /api/players ----------
+
+/** Query filters shared by `/api/players` and `/api/players/{id}`. */
+export interface PlayerFilters {
+  ground?: string;
+  bowling_type?: string;
+  bowling_category?: string;
+  innings?: InningsNum | "";
+  phase?: Phase | "";
+  season_from?: number;
+  season_to?: number;
+}
+
+export type BattingSort = "runs" | "strike_rate" | "average" | "boundary_pct" | "dot_pct" | "balls" | "sixes";
+export type BowlingSort = "wickets" | "economy" | "strike_rate" | "average" | "dot_pct" | "boundary_pct" | "balls";
+export type LeaderboardSort = BattingSort | BowlingSort;
+
+export interface PlayerListParams extends PlayerFilters {
+  role: Role;
+  sort?: LeaderboardSort;
+  min_balls?: number;
+  limit?: number;
+}
+
+/** Columns every leaderboard row carries, whichever role. */
+interface PlayerRowBase {
+  player_id: string;
+  full_name: string;
+  name: string;
+  batting_hand: string | null;
+  bowling_type: string | null;
+  bowling_category: string | null;
+  country: string | null;
+  matches: number;
+  innings: number;
+  rank: number;
+}
+
+export interface BattingLeaderRow extends PlayerRowBase {
+  runs: number;
+  balls: number;
+  dismissals: number;
+  fours: number;
+  sixes: number;
+  dots: number;
+  average: Num;
+  strike_rate: Num;
+  boundary_pct: Num;
+  dot_pct: Num;
+  balls_per_dismissal: Num;
+}
+
+export interface BowlingLeaderRow extends PlayerRowBase {
+  balls: number;
+  overs: number;
+  runs_conceded: number;
+  wickets: number;
+  fours: number;
+  sixes: number;
+  dots: number;
+  average: Num;
+  economy: Num;
+  /** Balls per wicket. */
+  strike_rate: Num;
+  dot_pct: Num;
+  boundary_pct: Num;
+}
+
+/** A row from either role; role-specific columns are optional on the union. */
+export type PlayerListRow = PlayerRowBase & Partial<Omit<BattingLeaderRow, keyof PlayerRowBase>> & Partial<Omit<BowlingLeaderRow, keyof PlayerRowBase>>;
+
+export interface PlayerListResponse {
+  role: Role;
+  /** The sort actually applied: a sort that only exists for the other role falls back to this role's default. */
+  sort: LeaderboardSort;
+  sort_requested: string;
+  min_balls: number;
+  filters: Record<string, unknown>;
+  total: number;
+  players: PlayerListRow[];
+}
+
+// ---------- GET /api/players/{id} ----------
+
+/** A full row of the `players` table. */
+export interface PlayerMeta {
+  player_id: string;
+  name: string;
+  full_name: string;
+  unique_name: string | null;
+  cricinfo_id: string | null;
+  country: string | null;
+  playing_role: string | null;
+  batting_hand: string | null;
+  bowling_style_raw: string | null;
+  bowling_category: string | null;
+  bowling_type: string | null;
+  first_season: number | null;
+  last_season: number | null;
+  matches_played: number;
+  total_runs: number;
+  total_balls_faced: number;
+  total_wickets: number;
+  total_balls_bowled: number;
+}
+
+export interface BattingSummary {
+  innings: number;
+  runs: number;
+  balls: number;
+  dismissals: number;
+  fours: number;
+  sixes: number;
+  dots: number;
+  average: Num;
+  strike_rate: Num;
+  boundary_pct: Num;
+  dot_pct: Num;
+  balls_per_dismissal: Num;
+}
+
+export interface BowlingSummary {
+  innings: number;
+  balls: number;
+  overs: number;
+  runs_conceded: number;
+  wickets: number;
+  fours: number;
+  sixes: number;
+  dots: number;
+  average: Num;
+  economy: Num;
+  /** Balls per wicket. */
+  strike_rate: Num;
+  dot_pct: Num;
+  boundary_pct: Num;
+}
+
+/** `overall` is the career; `filtered` is null unless a filter is set. Either can be null for a player who never batted/bowled. */
+export interface SummaryBlock<T> {
+  overall: T | null;
+  filtered: T | null;
+}
+
+/**
+ * One split row. Batting rows carry batting aggregates; bowling rows carry
+ * bowling aggregates with `runs` set equal to `runs_conceded`. Both carry
+ * `dismissals_or_wickets` so a table can render either role.
+ */
+export interface SplitStatRow {
+  role: Role;
+  matches: number;
+  innings?: number;
+  runs: number;
+  balls: number;
+  dismissals_or_wickets: number;
+  dismissals?: number;
+  wickets?: number;
+  runs_conceded?: number;
+  overs?: number;
+  fours?: number;
+  sixes?: number;
+  dots?: number;
+  average?: Num;
+  strike_rate?: Num;
+  economy?: Num;
+  boundary_pct?: Num;
+  dot_pct?: Num;
+  balls_per_dismissal?: Num;
+}
+
+export interface GroundSplitRow extends SplitStatRow {
+  venue_canonical: string;
+}
+export interface BowlingTypeSplitRow extends SplitStatRow {
+  bowling_category: string;
+  bowling_type: string;
+}
+export interface InningsSplitRow extends SplitStatRow {
+  innings_num: InningsNum;
+}
+export interface PhaseSplitRow extends SplitStatRow {
+  phase: Phase;
+}
+
+export interface SeasonSplitRow {
+  season: number;
+  innings: number | null;
+  runs: number | null;
+  balls: number | null;
+  dismissals: number | null;
+  average: Num;
+  strike_rate: Num;
+  boundary_pct: Num;
+  bowling_innings: number | null;
+  bowling_balls: number | null;
+  overs: Num;
+  runs_conceded: number | null;
+  wickets: number | null;
+  economy: Num;
+  bowling_average: Num;
+  bowling_strike_rate: Num;
+}
+
+/** A head-to-head row; stats are always from the batter's side of the contest. */
+export interface MatchupRow {
+  role: Role;
+  batter_id: string;
+  bowler_id: string;
+  opponent_id: string;
+  opponent_name: string;
+  bowler_name?: string;
+  bowler_short_name?: string;
+  batter_name?: string;
+  batter_short_name?: string;
+  bowling_type?: string | null;
+  bowling_category?: string | null;
+  batting_hand?: string | null;
+  innings?: number;
+  runs: number;
+  balls: number;
+  dismissals: number;
+  fours?: number;
+  sixes?: number;
+  dots?: number;
+  average: Num;
+  strike_rate: Num;
+  dot_pct: Num;
+  boundary_pct: Num;
+  balls_per_dismissal?: Num;
+}
+
+export interface TopMatchups {
+  bowlers_faced: MatchupRow[];
+  batters_bowled_to: MatchupRow[];
+}
+
+export interface PlayerSplits {
+  by_ground: GroundSplitRow[];
+  by_bowling_type: BowlingTypeSplitRow[];
+  by_innings: InningsSplitRow[];
+  by_phase: PhaseSplitRow[];
+  by_season: SeasonSplitRow[];
+  top_matchups: TopMatchups;
+}
+
+export interface PlayerProfile {
+  player: PlayerMeta;
+  filters: Record<string, unknown>;
+  batting_summary: SummaryBlock<BattingSummary>;
+  bowling_summary: SummaryBlock<BowlingSummary>;
+  splits: PlayerSplits;
+}
+
+// ---------- GET /api/grounds ----------
+
+export interface GroundRow {
+  venue_canonical: string;
+  city: string | null;
+  matches: number;
+  first_season: number | null;
+  last_season: number | null;
+  avg_first_innings: Num;
+  avg_second_innings: Num;
+  avg_first_innings_score: Num;
+  avg_second_innings_score: Num;
+  chase_win_pct: Num;
+  bat_first_win_pct: Num;
+  toss_field_pct: Num;
+  toss_winner_win_pct: Num;
+  highest_first_innings: Num;
+  pace_economy: Num;
+  pace_strike_rate: Num;
+  pace_wicket_share: Num;
+  spin_economy: Num;
+  spin_strike_rate: Num;
+  spin_wicket_share: Num;
+}
+
+export interface GroundListResponse {
+  total: number;
+  grounds: GroundRow[];
+}
+
+// ---------- GET /api/grounds/{venue} ----------
+
+export interface GroundSeasonPoint {
+  season: number;
+  matches: number;
+  avg_first_innings_score: Num;
+  avg_second_innings_score: Num;
+  chase_win_pct: Num;
+  run_rate: Num;
+}
+
+export interface GroundPhasePoint {
+  phase: Phase;
+  innings: number;
+  innings_count: number;
+  balls: number;
+  runs: number;
+  wickets: number;
+  run_rate: Num;
+  avg_runs: Num;
+  wickets_per_match: Num;
+  boundary_pct: Num;
+  dot_pct: Num;
+}
+
+export interface GroundPaceSpin {
+  bowling_category: string;
+  balls: number;
+  overs: number;
+  runs: number;
+  wickets: number;
+  economy: Num;
+  strike_rate: Num;
+  average: Num;
+  dot_pct: Num;
+  boundary_pct: Num;
+  share_of_overs_pct: Num;
+  wicket_share_pct: Num;
+}
+
+export interface GroundTopPlayer {
+  player_id: string;
+  full_name: string;
+  name: string;
+  matches: number;
+  batting_hand?: string | null;
+  bowling_type?: string | null;
+  bowling_category?: string | null;
+  innings?: number;
+  runs?: number;
+  balls?: number;
+  dismissals?: number;
+  wickets?: number;
+  runs_conceded?: number;
+  overs?: number;
+  average?: Num;
+  strike_rate?: Num;
+  economy?: Num;
+  boundary_pct?: Num;
+  dot_pct?: Num;
+}
+
+export interface GroundDetail extends GroundRow {
+  ground: GroundRow;
+  summary: GroundRow;
+  highest_total: { runs: number; team: string; season: number; match_id: string } | null;
+  min_balls_for_leaders: number;
+  season_trend: GroundSeasonPoint[];
+  phase_breakdown: GroundPhasePoint[];
+  phase_scoring: GroundPhasePoint[];
+  pace_vs_spin: GroundPaceSpin[];
+  top_batters: GroundTopPlayer[];
+  top_bowlers: GroundTopPlayer[];
+}
+
+// ---------- GET /api/matchups ----------
+
+export type AdvantageLabel =
+  | "Strong Batter Edge"
+  | "Slight Batter Edge"
+  | "Even Contest"
+  | "Slight Bowler Edge"
+  | "Strong Bowler Edge";
+export type SampleReliability = "High" | "Medium" | "Low" | "Prior Only";
+
+export interface MatchupParams {
+  batter_id: string;
+  bowler_id?: string;
+  bowling_type?: string;
+  venue_canonical?: string;
+  phase?: Phase;
+  innings?: InningsNum;
+}
+
+/** Rates per ball: `dismissal_prob` is 0..1; `strike_rate`, `boundary_pct`, `dot_pct` are already per 100 balls. */
+export interface MatchupBaseline {
+  strike_rate: Num;
+  dismissal_prob: Num;
+  boundary_pct: Num;
+  dot_pct: Num;
+}
+
+export interface MatchupPredicted {
+  expected_runs_per_ball: number;
+  expected_strike_rate: number;
+  expected_strike_rate_ci: [number, number];
+  /** 0..1 */
+  dismissal_prob_per_ball: number;
+  expected_balls_per_dismissal: number;
+  /** 0..1 */
+  boundary_prob: number;
+  /** 0..1 */
+  dot_prob: number;
+  advantage_label: AdvantageLabel;
+  advantage_score: number;
+  sample_reliability: SampleReliability;
+  shrinkage_weight: number;
+}
+
+export interface MatchupHistorical {
+  balls: number;
+  runs: number;
+  dismissals: number;
+  strike_rate: Num;
+  average: Num;
+  /** Per 100 balls. */
+  dot_pct: Num;
+  /** Per 100 balls. */
+  boundary_pct: Num;
+  fours?: number;
+  sixes?: number;
+}
+
+/** Head-to-head aggregate rows (batting aggregates from the batter's side). */
+export interface MatchupBreakdownRow {
+  phase?: Phase;
+  venue_canonical?: string;
+  innings_num?: InningsNum;
+  innings: number;
+  runs: number;
+  balls: number;
+  dismissals: number;
+  fours: number;
+  sixes: number;
+  dots: number;
+  average: Num;
+  strike_rate: Num;
+  boundary_pct: Num;
+  dot_pct: Num;
+  balls_per_dismissal: Num;
+}
+
+export interface MatchupResponse {
+  batter: { player_id: string; full_name: string; batting_hand: string | null };
+  opponent: { type: "bowler" | "bowling_type"; id: string | null; label: string; bowling_type: string | null; bowling_category?: string | null };
+  context: { venue_canonical: string | null; phase: Phase; innings: InningsNum };
+  historical: MatchupHistorical;
+  /** Null when the matchup model isn't trained (`model_status: "unavailable"`). */
+  predicted: MatchupPredicted | null;
+  /** Same phase and innings, all bowlers at the venue context. Missing when the model is unavailable. */
+  context_baseline?: MatchupBaseline;
+  league_baseline: MatchupBaseline;
+  model_status: "ok" | "unavailable";
+  model_error: string | null;
+  head_to_head: MatchupBreakdownRow;
+  head_to_head_in_context: MatchupBreakdownRow;
+  by_phase: MatchupBreakdownRow[];
+  by_ground: MatchupBreakdownRow[];
+  by_innings: MatchupBreakdownRow[];
+  breakdown: { by_phase: MatchupBreakdownRow[]; by_ground: MatchupBreakdownRow[]; by_innings: MatchupBreakdownRow[] };
+}
+
+// ---------- POST /api/fact-check ----------
+
+export type Verdict = "CONFIRMED" | "PARTIALLY TRUE" | "BUSTED" | "UNPROVEN" | "SMALL SAMPLE";
+export type Confidence = "High" | "Medium" | "Low";
+export type ClaimType =
+  | "player_vs_bowling_type"
+  | "player_at_ground"
+  | "player_in_phase"
+  | "player_innings_split"
+  | "ground_chasing_bias"
+  | "ground_toss_impact"
+  | "ground_pace_vs_spin"
+  | "ground_scoring"
+  | "batting_hand_vs_bowling_type"
+  | "bowler_in_phase"
+  | "batter_vs_bowler"
+  | "era_scoring_shift"
+  | "player_clutch_wpa";
+
+export interface ClaimMetric {
+  label: string;
+  actual: Num;
+  baseline: Num;
+  delta: Num;
+  unit: string;
+}
+
+export interface ClaimChartPoint {
+  label: string;
+  value: number;
+  baseline: number;
+  sample: number;
+  highlight: boolean;
+}
+
+export interface FactCheckResult {
+  claim: string;
+  parsed_intent: {
+    /** "unsupported" when the claim matched no testable pattern (then metrics/statistics are null). */
+    claim_type: ClaimType | "unsupported";
+    entities: {
+      player?: string | null;
+      bowling_type?: string | null;
+      ground?: string | null;
+      phase?: string | null;
+      innings?: number | null;
+      [key: string]: unknown;
+    };
+    hypothesis: "negative" | "positive" | "null";
+  };
+  verdict: Verdict;
+  confidence: Confidence;
+  headline: string;
+  explanation: string;
+  primary_metric: ClaimMetric | null;
+  secondary_metrics: ClaimMetric[];
+  statistics: {
+    sample_size: number;
+    sample_unit: string;
+    p_value: Num;
+    z_score: Num;
+    ci_low: Num;
+    ci_high: Num;
+  } | null;
+  comparison_chart: ClaimChartPoint[];
+  chart_metric_label: string | null;
+  /** Present (false) only on unsupported claims. */
+  supported?: boolean;
+}
+
+export interface FactCheckRequest {
+  claim: string;
+}
+
+// ---------- GET /api/matches/recent ----------
+
+export interface RecentMatch {
+  match_id: string;
+  season: number;
+  date: string;
+  venue_canonical: string;
+  city: string | null;
+  team1: string;
+  team2: string;
+  toss_winner: string | null;
+  toss_decision: string | null;
+  winner: string | null;
+  result_type: string | null;
+  result_margin: number | null;
+  player_of_match: string | null;
+  innings1_team: string | null;
+  innings1_runs: number | null;
+  innings1_wickets: number | null;
+  innings2_team: string | null;
+  innings2_runs: number | null;
+  innings2_wickets: number | null;
+  is_super_over: boolean;
+  balls_remaining: number | null;
+  is_final: boolean;
+  closeness_score: Num;
+  is_thriller: boolean;
+  tag: string | null;
+}
+
+export interface RecentMatchesParams {
+  limit?: number;
+  season?: number;
+  close_only?: boolean;
+}
+
+export interface RecentMatchesResponse {
+  total: number;
+  matches: RecentMatch[];
+}
+
+// ---------- GET /api/matches/{id}/win-curve ----------
+
+export interface WinCurvePoint {
+  innings: InningsNum;
+  over: number;
+  team: string;
+  runs: number;
+  wickets: number;
+  /** 0..1 */
+  team1_win_prob: number;
+  key_events: string[];
+}
+
+export interface WinCurve {
+  match_id: string;
+  season: number;
+  date: string;
+  venue_canonical: string;
+  team1: string;
+  team2: string;
+  toss_winner: string | null;
+  toss_decision: string | null;
+  winner: string | null;
+  result_type: string | null;
+  result_margin: number | null;
+  player_of_match: string | null;
+  innings1_team: string | null;
+  /** e.g. "182/5" */
+  innings1_score: string | null;
+  innings2_team: string | null;
+  innings2_score: string | null;
+  target: number | null;
+  venue_par_score: Num;
+  points: WinCurvePoint[];
+}
+
+// ---------- POST /api/models/win-prob ----------
+
+export interface WinProbRequest {
+  innings: InningsNum;
+  /** Cricket notation: the digit after the decimal is balls (0-5). */
+  over: number;
+  runs: number;
+  wickets: number;
+  venue_canonical: string;
+  /** Required when innings is 2; ignored for innings 1. */
+  target: number | null;
+}
+
+export interface WinProbResponse {
+  /** 0..1 */
+  batting_win_prob: number;
+  /** 0..1 */
+  bowling_win_prob: number;
+  venue_par_score: number;
+  expected_final_score: Num;
+  required_run_rate: Num;
+  current_run_rate: Num;
+  /** Innings 2 only. */
+  runs_required?: number;
+  balls_remaining?: number;
+  target?: number;
+}
+
+// ---------- GET /api/models/metrics ----------
+
+export interface CalibrationBin {
+  bin: number;
+  lower: number;
+  upper: number;
+  /** 0..1, null for an empty bin. */
+  mean_predicted: Num;
+  /** 0..1, null for an empty bin. */
+  actual_win_rate: Num;
+  count: number;
+}
+
+export interface WinProbMetrics {
+  train_seasons?: number[];
+  test_seasons?: number[];
+  sample_counts?: Record<string, number>;
+  innings1_auc?: number;
+  innings1_brier?: number;
+  innings2_auc?: number;
+  innings2_brier?: number;
+  innings1_calibration_bins?: CalibrationBin[];
+  innings2_calibration_bins?: CalibrationBin[];
+  calibration_bins?: CalibrationBin[];
+  baseline_brier_coin_flip?: number;
+  final_model_fit_seasons?: number[];
+  era_par_score_now?: number;
+}
+
+export interface MatchupScoreBlock {
+  runs_rmse: number;
+  runs_mae: number;
+  dismissal_logloss: number;
+  boundary_logloss: number;
+  dot_logloss: number;
+}
+
+export interface MatchupMetrics {
+  train_seasons?: number[];
+  test_seasons?: number[];
+  test_balls?: number;
+  train_balls?: number;
+  league_baseline?: MatchupScoreBlock;
+  context_only?: MatchupScoreBlock;
+  empirical_bayes?: MatchupScoreBlock;
+  model?: MatchupScoreBlock;
+  improvement_vs_league_pct?: Partial<MatchupScoreBlock>;
+  stacker_fit_seasons?: number[];
+  /** Strike-rate error per batter-vs-bowling-type pair with 60+ test balls. */
+  pair_level_sr_mae?: { pairs_with_60_plus_balls: number; model: number; context_only: number };
+}
+
+/**
+ * data/models/metrics.json is written by `models.train_all`. It nests each
+ * model's metrics under its name; older single-model files are flat.
+ * `api.modelMetrics` normalises both into this shape.
+ */
+export interface ModelMetrics {
+  win_probability: WinProbMetrics | null;
+  matchup: MatchupMetrics | null;
+}
+
+// ---------- GET /api/impact/leaderboard ----------
+
+export type ImpactSort = "total_wpa" | "clutch_wpa" | "raa" | "true_sr_delta" | "true_econ_delta" | "impact_rating";
+
+export interface ImpactLeaderboardParams {
+  role: Role;
+  sort: ImpactSort;
+  min_balls?: number;
+  season_from?: number;
+  season_to?: number;
+  limit?: number;
+}
+
+export interface ImpactBattingRow {
+  player_id: string;
+  full_name: string;
+  name: string;
+  batting_hand: string | null;
+  matches: number;
+  innings: number;
+  runs: number;
+  balls: number;
+  raw_sr: Num;
+  expected_sr: Num;
+  /** Actual SR minus context-expected SR; positive is good. */
+  true_sr_delta: Num;
+  batting_raa: Num;
+  /** Sum of win probability added, 0..1 scale per match. */
+  total_wpa: Num;
+  clutch_wpa: Num;
+  wpa_per_match: Num;
+  /** Percentile 0..100 among qualified players; null below the 250-ball bar. */
+  impact_rating: Num;
+}
+
+export interface ImpactBowlingRow {
+  player_id: string;
+  full_name: string;
+  name: string;
+  bowling_type: string | null;
+  bowling_category: string | null;
+  matches: number;
+  innings: number;
+  balls: number;
+  runs_conceded: number;
+  wickets: number;
+  raw_econ: Num;
+  expected_econ: Num;
+  /** Actual economy minus context-expected economy; negative is good. */
+  true_econ_delta: Num;
+  bowling_raa: Num;
+  total_wpa: Num;
+  clutch_wpa: Num;
+  wpa_per_match: Num;
+  impact_rating: Num;
+}
+
+export type ImpactRow = ImpactBattingRow | ImpactBowlingRow;
+
+export interface ImpactLeaderboardResponse {
+  role: Role;
+  sort: ImpactSort;
+  min_balls: number;
+  players: ImpactRow[];
+}
+
+// ---------- GET /api/impact/player/{id} ----------
+
+export interface ImpactSeasonPoint {
+  season: number;
+  batting_runs: number | null;
+  batting_balls: number | null;
+  batting_raa: Num;
+  batting_wpa: Num;
+  true_sr_delta: Num;
+  bowling_wickets: number | null;
+  bowling_raa: Num;
+  bowling_wpa: Num;
+  true_econ_delta: Num;
+}
+
+export interface ClutchPerformance {
+  match_id: string;
+  date: string;
+  season: number;
+  venue_canonical: string;
+  opponent: string;
+  role: Role;
+  summary: string;
+  wpa_added: number;
+  clutch_wpa: number;
+  team_won: boolean;
+}
+
+export interface PlayerImpact {
+  player_id: string;
+  full_name: string;
+  batting: (ImpactBattingRow & { dismissals?: number; average?: Num; fours?: number; sixes?: number }) | null;
+  bowling: (ImpactBowlingRow & { dots?: number; extras_per_ball?: Num }) | null;
+  season_trend: ImpactSeasonPoint[];
+  top_clutch_performances: ClutchPerformance[];
+}
+
+// ---------- GET /api/impact/eras ----------
+
+export interface EraSeason {
+  season: number;
+  matches: number;
+  avg_first_innings: Num;
+  overall_rpo: Num;
+  powerplay_rpo: Num;
+  middle_rpo: Num;
+  death_rpo: Num;
+  boundary_pct: Num;
+  six_rate_per_100: Num;
+  chase_win_pct: Num;
+  dot_pct: Num;
+  runs_per_wicket: Num;
+}
+
+// ---------- POST /api/tactics/recommend-bowler ----------
+
+export interface RecommendBowlerRequest {
+  striker_id: string;
+  non_striker_id: string | null;
+  /** 1-11 ids. */
+  bowler_ids: string[];
+  venue_canonical: string;
+  innings: InningsNum;
+  /** Cricket notation, 0-20. */
+  over: number;
+  runs: number;
+  /** 0-9. */
+  wickets: number;
+  /** Required when innings is 2. */
+  target: number | null;
+}
+
+export interface TacticsPerson {
+  player_id: string;
+  full_name: string;
+  batting_hand: string | null;
+}
+
+export interface BowlerRecommendation {
+  rank: number;
+  bowler_id: string;
+  full_name: string;
+  bowling_type: string | null;
+  bowling_category: string | null;
+  expected_over_runs: number;
+  /** 0..1: chance of at least one wicket in the over. */
+  expected_wicket_prob: number;
+  /** 0..1 */
+  expected_bowling_win_prob_after: number;
+  /** Change in bowling-side win probability over the over, 0..1 scale. */
+  expected_wp_swing: number;
+  historical_h2h_balls: number;
+  historical_h2h_sr: Num;
+  historical_h2h_dismissals: number;
+  tactical_rationale: string;
+}
+
+export interface RecommendBowlerResponse {
+  match_state: {
+    innings: InningsNum;
+    over: number;
+    runs: number;
+    wickets: number;
+    target: number | null;
+    venue_canonical: string;
+    phase: Phase;
+    balls_in_simulated_over: number;
+    /** 0..1 */
+    current_bowling_win_prob: number;
+  };
+  striker: TacticsPerson;
+  non_striker: TacticsPerson | null;
+  recommendations: BowlerRecommendation[];
+}

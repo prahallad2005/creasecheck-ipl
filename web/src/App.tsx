@@ -1,0 +1,35 @@
+import { lazy, Suspense } from "react";
+import { SkeletonCard } from "./components/ui";
+import { Footer, TopBar } from "./components/TopBar";
+import { useRoute } from "./lib/router";
+
+// Each tab is its own chunk, so the first paint only pays for the tab being opened.
+const FactCheckerPage = lazy(() => import("./pages/FactCheckerPage"));
+const PlayersPage = lazy(() => import("./pages/PlayersPage"));
+const ImpactPage = lazy(() => import("./pages/ImpactPage"));
+const WarRoomPage = lazy(() => import("./pages/WarRoomPage"));
+const MatchupPage = lazy(() => import("./pages/MatchupPage"));
+const GroundsPage = lazy(() => import("./pages/GroundsPage"));
+const WinProbPage = lazy(() => import("./pages/WinProbPage"));
+
+export default function App() {
+  const route = useRoute();
+  return (
+    <div className="min-h-screen">
+      <TopBar tab={route.tab} />
+      <main className="mx-auto max-w-[1320px] px-4 pb-6 pt-8 sm:px-6">
+        <Suspense fallback={<SkeletonCard />}>
+          {route.tab === "fact-check" && <FactCheckerPage route={route} />}
+          {route.tab === "players" && <PlayersPage route={route} />}
+          {route.tab === "impact" && <ImpactPage />}
+          {route.tab === "war-room" && <WarRoomPage />}
+          {/* Keyed by query so a deep link from a player profile re-seeds the lab's pickers. */}
+          {route.tab === "matchup" && <MatchupPage key={route.query.toString()} route={route} />}
+          {route.tab === "grounds" && <GroundsPage route={route} />}
+          {route.tab === "win-prob" && <WinProbPage />}
+        </Suspense>
+      </main>
+      <Footer />
+    </div>
+  );
+}

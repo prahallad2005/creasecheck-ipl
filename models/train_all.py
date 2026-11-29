@@ -1,0 +1,79 @@
+"""Train every CreaseCheck model and write data/models/metrics.json.
+
+    uv run python -m models.train_all
+
+Order matters: the impact model scores every ball with the trained win
+probability model, and the claim verifier reads the impact tables, so they run
+in that sequence. metrics.json is what GET /api/models/metrics serves, so it
+holds only out-of-sample numbers (trained on <=2023, scored on 2024+).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import time
+from pathlib import Path
+
+from models.common import DEFAULT_DB, DEFAULT_MODEL_DIR
+
+
+def main(db_path: str | Path = DEFAULT_DB, out_dir: str | Path = DEFAULT_MODEL_DIR) -> dict:
+    from models.claim_verifier import ClaimVerifier
+    from models.impact_model import ImpactModel
+    from models.matchup_model import MatchupPredictor
+    from models.win_probability import WinProbabilityModel
+
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    timings: dict[str, float] = {}
+
+    t = time.time()
+    wp = WinProbabilityModel()
+    wp_metrics = wp.train(db_path, out)
+    timings["win_probability"] = round(time.time() - t, 1)
+    print(f"win probability: inn1 AUC {wp_metrics['innings1_auc']} Brier {wp_metrics['innings1_brier']} | "
+          f"inn2 AUC {wp_metrics['innings2_auc']} Brier {wp_metrics['innings2_brier']} "
+          f"({timings['win_probability']}s)", flush=True)
+
+    t = time.time()
+    mu = MatchupPredictor()
+    mu_metrics = mu.train(db_path, out)
+    timings["matchup"] = round(time.time() - t, 1)
+    print(f"matchup: {json.dumps(mu_metrics.get('improvement_vs_league_pct', {}))} ({timings['matchup']}s)", flush=True)
+
+    t = time.time()
+    im = ImpactModel()
+    im_metrics = im.train(db_path, win_prob_model=wp, out_dir=out)
+    timings["impact"] = round(time.time() - t, 1)
+    print(f"impact: {im_metrics.get('players_scored')} players scored ({timings['impact']}s)", flush=True)
+
+    t = time.time()
+    cv = ClaimVerifier(db_path, out)
+    featured = cv.get_featured_claims()
+    timings["claim_verifier_featured"] = round(time.time() - t, 1)
+    verdicts = [{"claim": c["claim"], "claim_type": c["parsed_intent"]["claim_type"], "verdict": c["verdict"],
+                 "confidence": c["confidence"]} for c in featured]
+    for v in verdicts:
+        print(f"  [{v['verdict']:>14}] {v['claim']}", flush=True)
+
+    metrics = {
+        "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "evaluation": "chronological holdout: fit on seasons <= 2023, scored on 2024 onward",
+        "win_probability": wp_metrics,
+        "matchup": mu_metrics,
+        "impact": im_metrics,
+        "featured_claims": verdicts,
+        "train_seconds": timings,
+    }
+    (out / "metrics.json").write_text(json.dumps(metrics, indent=2, default=float), encoding="utf-8")
+    print(f"wrote {out / 'metrics.json'}")
+    return metrics
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--db", default=str(DEFAULT_DB))
+    ap.add_argument("--out", default=str(DEFAULT_MODEL_DIR))
+    a = ap.parse_args()
+    main(a.db, a.out)

@@ -1,0 +1,367 @@
+"""CreaseCheck FastAPI backend (ARCHITECTURE.md Sections 4 and 6C).
+
+Run: ``uv run uvicorn api.main:app --reload --port 8000``
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import logging
+from typing import Any
+from urllib.parse import unquote
+
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, Response
+
+from . import queries as q
+from .db import DB_PATH, MANIFEST_PATH, METRICS_PATH, DatabaseUnavailable, dumps, read_json
+from .model_registry import ModelUnavailable, models_ready, registry
+from .schemas import FactCheckRequest, RecommendBowlerRequest, WinProbRequest
+from .search import search as run_search
+
+log = logging.getLogger("creasecheck.api")
+
+
+class SafeJSONResponse(JSONResponse):
+    """JSON that never contains NaN/Infinity and accepts numpy/pandas values."""
+
+    def render(self, content: Any) -> bytes:
+        return dumps(content)
+
+
+app = FastAPI(
+    title="CreaseCheck API",
+    version="0.1.0",
+    description="IPL ball-by-ball directory, models and commentator fact-checker.",
+    default_response_class=SafeJSONResponse,
+)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:3000"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+# --------------------------------------------------------------------------- errors
+
+
+@app.exception_handler(q.BadRequest)
+async def _bad_request(_: Request, exc: q.BadRequest) -> Response:
+    return SafeJSONResponse({"detail": str(exc)}, status_code=400)
+
+
+@app.exception_handler(ModelUnavailable)
+async def _model_unavailable(_: Request, exc: ModelUnavailable) -> Response:
+    return SafeJSONResponse({"detail": str(exc), "models_ready": False}, status_code=503)
+
+
+@app.exception_handler(DatabaseUnavailable)
+async def _db_unavailable(_: Request, exc: DatabaseUnavailable) -> Response:
+    return SafeJSONResponse({"detail": str(exc)}, status_code=503)
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation(_: Request, exc: RequestValidationError) -> Response:
+    msgs = []
+    for err in exc.errors():
+        loc = ".".join(str(p) for p in err.get("loc", []) if p not in ("body", "query", "path"))
+        msgs.append(f"{loc}: {err.get('msg')}" if loc else str(err.get("msg")))
+    return SafeJSONResponse({"detail": "; ".join(msgs), "errors": exc.errors()}, status_code=422)
+
+
+def _model_call(name: str, method: str, *args: Any, **kwargs: Any) -> Any:
+    """Call a model method, translating its input errors into HTTP 400/404."""
+    try:
+        return registry.call(name, method, *args, **kwargs)
+    except (ModelUnavailable, HTTPException):
+        raise
+    except LookupError as exc:  # KeyError / IndexError: unknown id inside the model
+        raise HTTPException(404, detail=f"Not found: {exc}") from exc
+    except ValueError as exc:
+        raise HTTPException(400, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        log.exception("%s.%s failed", name, method)
+        raise HTTPException(500, detail=f"{name}.{method} failed: {type(exc).__name__}: {exc}") from exc
+
+
+def _require_player(player_id: str, label: str = "player") -> dict[str, Any]:
+    meta = q.player_meta(player_id)
+    if meta is None:
+        raise HTTPException(404, detail=f"Unknown {label} id '{player_id}'")
+    return meta
+
+
+def _canonical_ground(venue: str) -> str | None:
+    wanted = venue.strip().lower()
+    return next((g["venue_canonical"] for g in q.grounds_list() if g["venue_canonical"].lower() == wanted), None)
+
+
+def _require_ground(venue: str) -> str:
+    """A ground named in a request body: unknown is a bad request, not a missing page."""
+    hit = _canonical_ground(venue)
+    if hit is None:
+        raise HTTPException(400, detail=f"Unknown ground '{venue}'. Use a venue_canonical from /api/meta/filters")
+    return hit
+
+
+def _filters(**kw: Any) -> q.Filters:
+    f = q.Filters.build(**kw)
+    if f.ground is not None:
+        f = dataclasses.replace(f, ground=_require_ground(f.ground))
+    return f
+
+
+# --------------------------------------------------------------------------- meta
+
+
+@app.get("/api/health")
+def health() -> dict[str, Any]:
+    manifest = read_json(MANIFEST_PATH) if MANIFEST_PATH.exists() else None
+    return {
+        "status": "ok" if DB_PATH.exists() else "degraded",
+        "manifest": manifest,
+        "models_ready": models_ready(),
+        "database_ready": DB_PATH.exists(),
+    }
+
+
+@app.get("/api/meta/filters")
+def meta_filters() -> dict[str, Any]:
+    return q.meta_filters()
+
+
+@app.get("/api/search")
+def search(q_: str = Query("", alias="q", max_length=100), limit: int = Query(15, ge=1, le=50)) -> dict[str, Any]:
+    return run_search(q_, limit)
+
+
+# --------------------------------------------------------------------------- players
+
+
+@app.get("/api/players")
+def players(
+    role: str = Query("batting"),
+    sort: str | None = Query(None),
+    min_balls: int = Query(100, ge=0, le=10000),
+    ground: str | None = None,
+    bowling_type: str | None = None,
+    bowling_category: str | None = None,
+    innings: int | None = Query(None),
+    phase: str | None = None,
+    season_from: int | None = None,
+    season_to: int | None = None,
+    limit: int = Query(50, ge=1, le=500),
+) -> dict[str, Any]:
+    f = _filters(ground=ground, bowling_type=bowling_type, bowling_category=bowling_category, innings=innings,
+                 phase=phase, season_from=season_from, season_to=season_to)
+    return q.leaderboard(role.strip().lower(), sort, min_balls, f, limit)
+
+
+@app.get("/api/players/{player_id}")
+def player_profile(
+    player_id: str,
+    ground: str | None = None,
+    bowling_type: str | None = None,
+    bowling_category: str | None = None,
+    innings: int | None = None,
+    phase: str | None = None,
+    season_from: int | None = None,
+    season_to: int | None = None,
+) -> dict[str, Any]:
+    f = _filters(ground=ground, bowling_type=bowling_type, bowling_category=bowling_category, innings=innings,
+                 phase=phase, season_from=season_from, season_to=season_to)
+    profile = q.player_profile(player_id, f)
+    if profile is None:
+        raise HTTPException(404, detail=f"Unknown player id '{player_id}'")
+    return profile
+
+
+# --------------------------------------------------------------------------- grounds
+
+
+@app.get("/api/grounds")
+def grounds() -> dict[str, Any]:
+    rows = q.grounds_list()
+    return {"total": len(rows), "grounds": rows}
+
+
+@app.get("/api/grounds/{venue_canonical:path}")
+def ground_detail(venue_canonical: str) -> dict[str, Any]:
+    venue = unquote(venue_canonical)
+    detail = q.ground_detail(venue)
+    if detail is None:
+        raise HTTPException(404, detail=f"Unknown ground '{venue}'")
+    return detail
+
+
+# --------------------------------------------------------------------------- matchups
+
+
+@app.get("/api/matchups")
+def matchups(
+    batter_id: str = Query(..., min_length=1),
+    bowler_id: str | None = None,
+    bowling_type: str | None = None,
+    venue_canonical: str | None = None,
+    phase: str | None = None,
+    innings: int | None = None,
+) -> dict[str, Any]:
+    batter = _require_player(batter_id, "batter")
+    bowler = _require_player(bowler_id, "bowler") if bowler_id else None
+    f = _filters(bowling_type=bowling_type, phase=phase, innings=innings, ground=venue_canonical)
+    history = q.matchup_history(batter_id, bowler_id, f.bowling_type, f.ground, f.phase, f.innings)
+    try:
+        prediction = _model_call(
+            "matchup", "predict_matchup",
+            batter_id=batter_id, bowler_id=bowler_id, bowling_type=None if bowler_id else f.bowling_type,
+            venue_canonical=f.ground, phase=f.phase or "Middle", innings=f.innings or 1,
+        )
+        model_status = "ok"
+        model_error = None
+    except ModelUnavailable as exc:
+        prediction, model_status, model_error = None, "unavailable", str(exc)
+    if prediction is None:
+        hist = history["in_context"]
+        prediction = {
+            "batter": {"player_id": batter_id, "full_name": batter["full_name"], "batting_hand": batter["batting_hand"]},
+            "opponent": (
+                {"type": "bowler", "id": bowler_id, "label": bowler["full_name"], "bowling_type": bowler["bowling_type"]}
+                if bowler else {"type": "bowling_type", "id": f.bowling_type, "label": f.bowling_type or "All bowling",
+                                "bowling_type": f.bowling_type}
+            ),
+            "context": {"venue_canonical": f.ground, "phase": f.phase or "Middle", "innings": f.innings or 1},
+            "historical": {k: hist.get(k) for k in ("balls", "runs", "dismissals", "strike_rate", "average", "dot_pct", "boundary_pct")},
+            "predicted": None,
+            "league_baseline": q.league_batting_baseline(),
+        }
+    return {
+        **prediction,
+        "model_status": model_status,
+        "model_error": model_error,
+        "head_to_head": history["overall"],
+        "head_to_head_in_context": history["in_context"],
+        "by_phase": history["by_phase"],
+        "by_ground": history["by_ground"],
+        "by_innings": history["by_innings"],
+        "breakdown": {"by_phase": history["by_phase"], "by_ground": history["by_ground"], "by_innings": history["by_innings"]},
+    }
+
+
+# --------------------------------------------------------------------------- fact-check
+
+
+@app.post("/api/fact-check")
+def fact_check(req: FactCheckRequest) -> Any:
+    return _model_call("claims", "verify_claim", req.claim)
+
+
+@app.get("/api/fact-check/featured")
+def fact_check_featured() -> Any:
+    return _model_call("claims", "get_featured_claims")
+
+
+# --------------------------------------------------------------------------- matches & win probability
+
+
+@app.get("/api/matches/recent")
+def matches_recent(
+    limit: int = Query(30, ge=1, le=500),
+    season: int | None = None,
+    close_only: bool = False,
+) -> dict[str, Any]:
+    return q.recent_matches(limit, season, close_only)
+
+
+@app.get("/api/matches/{match_id}/win-curve")
+def win_curve(match_id: str) -> Any:
+    if not q.match_exists(match_id):
+        raise HTTPException(404, detail=f"Unknown match id '{match_id}'")
+    curve = _model_call("win_prob", "predict_match_curve", str(DB_PATH), match_id)
+    if isinstance(curve, dict):
+        curve.setdefault("match_id", match_id)
+    return curve
+
+
+@app.post("/api/models/win-prob")
+def win_prob(req: WinProbRequest) -> Any:
+    venue = _require_ground(req.venue_canonical)
+    return _model_call(
+        "win_prob", "predict_state",
+        innings=req.innings, over=req.over, runs=req.runs, wickets=req.wickets,
+        venue_canonical=venue, target=req.target,
+    )
+
+
+@app.get("/api/models/metrics")
+def model_metrics() -> Any:
+    if not METRICS_PATH.exists():
+        raise ModelUnavailable(f"{METRICS_PATH} not found. Train models with `uv run python -m models.train_all`.")
+    return read_json(METRICS_PATH)
+
+
+# --------------------------------------------------------------------------- impact & tactics
+
+IMPACT_SORTS = {"total_wpa", "clutch_wpa", "raa", "true_sr_delta", "true_econ_delta", "impact_rating"}
+
+
+@app.get("/api/impact/leaderboard")
+def impact_leaderboard(
+    role: str = Query("batting"),
+    sort: str = Query("total_wpa"),
+    min_balls: int = Query(250, ge=0, le=20000),
+    season_from: int | None = None,
+    season_to: int | None = None,
+    limit: int = Query(50, ge=1, le=500),
+) -> Any:
+    role = role.strip().lower()
+    if role not in ("batting", "bowling"):
+        raise HTTPException(400, detail="role must be 'batting' or 'bowling'")
+    sort = sort.strip().lower()
+    if sort not in IMPACT_SORTS:
+        raise HTTPException(400, detail=f"Unknown sort '{sort}'. Expected one of: {', '.join(sorted(IMPACT_SORTS))}")
+    if season_from is not None and season_to is not None and season_from > season_to:
+        raise HTTPException(400, detail="season_from must be <= season_to")
+    rows = _model_call(
+        "impact", "get_leaderboard",
+        role=role, sort=sort, min_balls=min_balls, season_from=season_from, season_to=season_to, limit=limit,
+    )
+    return {"role": role, "sort": sort, "min_balls": min_balls, "players": rows}
+
+
+@app.get("/api/impact/player/{player_id}")
+def impact_player(player_id: str) -> Any:
+    _require_player(player_id)
+    return _model_call("impact", "get_player_impact", player_id)
+
+
+@app.get("/api/impact/eras")
+def impact_eras() -> Any:
+    return _model_call("impact", "get_era_trends")
+
+
+@app.post("/api/tactics/recommend-bowler")
+def recommend_bowler(req: RecommendBowlerRequest) -> Any:
+    _require_player(req.striker_id, "striker")
+    if req.non_striker_id:
+        _require_player(req.non_striker_id, "non-striker")
+    for b in req.bowler_ids:
+        _require_player(b, "bowler")
+    venue = _require_ground(req.venue_canonical)
+    return _model_call(
+        "impact", "recommend_bowlers",
+        matchup_model=registry.get("matchup"),
+        win_prob_model=registry.get("win_prob"),
+        striker_id=req.striker_id,
+        non_striker_id=req.non_striker_id,
+        bowler_ids=req.bowler_ids,
+        venue_canonical=venue,
+        innings=req.innings,
+        over=req.over,
+        runs=req.runs,
+        wickets=req.wickets,
+        target=req.target,
+    )

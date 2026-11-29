@@ -207,11 +207,11 @@ All models load from `data/models/` (trained by `uv run python -m models.train_a
      {
        "claim": "Virat Kohli struggles against left-arm spin in the middle overs",
        "parsed_intent": {
-         "claim_type": "player_vs_bowling_type" | "player_at_ground" | "player_in_phase" | "player_innings_split" | "ground_chasing_bias" | "ground_toss_impact" | "ground_pace_vs_spin" | "batting_hand_vs_bowling_type" | "bowler_in_phase" | "batter_vs_bowler",
+         "claim_type": "player_vs_bowling_type" | "player_at_ground" | "player_in_phase" | "player_innings_split" | "ground_chasing_bias" | "ground_toss_impact" | "ground_pace_vs_spin" | "ground_scoring" | "batting_hand_vs_bowling_type" | "bowler_in_phase" | "batter_vs_bowler" | "era_scoring_shift" | "player_clutch_wpa" | "unsupported",
          "entities": { "player": "...", "bowling_type": "...", "ground": "...", "phase": "...", "innings": null },
          "hypothesis": "negative" | "positive" | "comparison"
        },
-       "verdict": "CONFIRMED" | "PARTIALLY TRUE" | "BUSTED" | "SMALL SAMPLE",
+       "verdict": "CONFIRMED" | "PARTIALLY TRUE" | "BUSTED" | "UNPROVEN" | "SMALL SAMPLE",
        "confidence": "High" | "Medium" | "Low",
        "headline": "Short 1-sentence verdict summary backed by key numbers",
        "explanation": "2-3 sentence analytical breakdown citing exact stats, baseline, sample size, and p-value/z-score.",
@@ -273,3 +273,66 @@ All endpoints return JSON. CORS enabled for `http://localhost:5173` and `http://
   3. **Matchup Lab** (Interactive Batter × Bowler / Bowling Type × Ground × Phase × Innings simulator showing Historical vs Empirical-Bayes ML predictions + confidence interval)
   4. **Grounds** (Sortable venue table + detailed ground intelligence modal/drawer with Pace vs Spin and Chasing Bias visuals)
   5. **Win Probability** (Interactive custom match-state calculator + historical IPL match win-probability worm chart + transparent ML model evaluation metrics)
+
+---
+
+## 6. Advanced Intelligence Extensions (Impact/WPA, Captain's War Room, Expanded Fact-Checker)
+
+### A. Context-Adjusted Impact & Win Probability Added (`models/impact_model.py`)
+
+Computes delivery-level Expected Runs (`xR`) and Expected Wickets (`xW`) conditioned on `(era_bucket, venue_canonical, innings, phase, wickets_bucket)` and ball-by-ball **Win Probability Added (`WPA`)** using `WinProbabilityModel`.
+
+- `class ImpactModel`
+- `train(db_path: str, win_prob_model: WinProbabilityModel, out_dir: str) -> dict`
+  - Computes and persists precomputed Parquet/DuckDB artifacts inside `data/models/` (e.g. `impact_batting.parquet`, `impact_bowling.parquet`, `impact_match_performances.parquet`, `impact_eras.parquet`) so API queries are instant (<50ms).
+  - Returns summary metrics dict (`players_scored`, `top_batting_wpa_player`, `top_bowling_wpa_player`, `era_2023_2026_rpo`, `era_2008_2012_rpo`).
+- `load(model_dir: str) -> ImpactModel`
+- `get_leaderboard(role: str = "batting", sort: str = "total_wpa", min_balls: int = 250, season_from: int | None = None, season_to: int | None = None, limit: int = 50) -> list[dict]`:
+  - Each row for batting:
+    `{ "player_id", "full_name", "name", "batting_hand", "matches", "innings", "runs", "balls", "raw_sr", "expected_sr", "true_sr_delta", "batting_raa", "total_wpa", "clutch_wpa", "wpa_per_match", "impact_rating" }`
+  - Each row for bowling:
+    `{ "player_id", "full_name", "name", "bowling_type", "bowling_category", "matches", "innings", "balls", "runs_conceded", "wickets", "raw_econ", "expected_econ", "true_econ_delta", "bowling_raa", "total_wpa", "clutch_wpa", "wpa_per_match", "impact_rating" }`
+  - Note: For bowling, negative `true_econ_delta` (conceding fewer runs than expected) is BETTER, while positive `bowling_raa` (runs saved + wicket value above context expectation) and positive `total_wpa` are BETTER!
+- `get_player_impact(player_id: str) -> dict`:
+  - Returns `{ "player_id", "full_name", "batting": {...}|None, "bowling": {...}|None, "season_trend": [{ "season", "batting_raa", "batting_wpa", "true_sr_delta", "bowling_raa", "bowling_wpa", "true_econ_delta" }], "top_clutch_performances": [{ "match_id", "date", "season", "venue_canonical", "opponent", "role", "summary", "wpa_added" }] }`
+- `get_era_trends() -> list[dict]`:
+  - Season-by-season IPL scoring context (2008–2026): `{ "season", "matches", "avg_first_innings", "overall_rpo", "powerplay_rpo", "middle_rpo", "death_rpo", "boundary_pct", "six_rate_per_100", "chase_win_pct" }`.
+- `recommend_bowlers(matchup_model: MatchupPredictor, win_prob_model: WinProbabilityModel, striker_id: str, non_striker_id: str | None, bowler_ids: list[str], venue_canonical: str, innings: int, over: float, runs: int, wickets: int, target: int | None = None) -> dict`:
+  - **Captain's War Room**: Evaluates each candidate bowler against the batters at the crease in the exact live match state!
+  - Returns:
+    ```json
+    {
+      "match_state": { "innings": 2, "over": 16.0, "runs": 145, "wickets": 4, "target": 185, "venue_canonical": "...", "current_bowling_win_prob": 0.42 },
+      "striker": { "player_id": "...", "full_name": "...", "batting_hand": "..." },
+      "non_striker": { "player_id": "...", "full_name": "...", "batting_hand": "..." },
+      "recommendations": [
+        {
+          "rank": 1,
+          "bowler_id": "...",
+          "full_name": "...",
+          "bowling_type": "...",
+          "bowling_category": "...",
+          "expected_over_runs": 7.4,
+          "expected_wicket_prob": 0.28,
+          "expected_bowling_win_prob_after": 0.51,
+          "expected_wp_swing": 0.09,
+          "historical_h2h_balls": 34,
+          "historical_h2h_sr": 108.8,
+          "historical_h2h_dismissals": 3,
+          "tactical_rationale": "Concise 1-sentence tactical insight citing matchup + match situation"
+        }
+      ]
+    }
+    ```
+
+### B. Expanded Fact-Checker (`models/claim_verifier.py`)
+Must support natural-language alias resolution (e.g. `Kohli`/`VK` -> Virat Kohli, `MSD`/`Dhoni` -> MS Dhoni, `Bumrah` -> Jasprit Bumrah, `SKY` -> Suryakumar Yadav, `Chepauk` -> M. A. Chidambaram Stadium, `Kotla` -> Arun Jaitley Stadium, `Chinnaswamy` -> M. Chinnaswamy Stadium, `Wankhede`, `Eden Gardens`, `Motera`/`Ahmedabad`, `left arm spin`/`SLA` -> Left-arm Orthodox, `leggie`/`leg spin` -> Leg-spin, `offie`/`off spin` -> Off-spin, `chinaman`/`left arm wrist` -> Left-arm Wrist-spin, `pace`/`fast`/`seam` -> Pace) AND handle 12+ archetypes including:
+- `player_vs_bowling_type`, `player_at_ground`, `player_in_phase`, `player_innings_split`, `batter_vs_bowler`, `bowler_in_phase`, `ground_chasing_bias`, `ground_toss_impact`, `ground_pace_vs_spin`, `ground_scoring` (e.g. "Eden Gardens is a batting paradise", tested on match run rates against other grounds in the same seasons), `batting_hand_vs_bowling_type`, `era_scoring_shift` (e.g. Impact Player era 2023–2026 vs earlier IPL), and `player_clutch_wpa` (e.g. "MS Dhoni is the most clutch finisher in IPL history" / "Jasprit Bumrah is the highest-impact IPL bowler").
+- `get_featured_claims()` returns 10–12 iconic, varied, freshly verified IPL claims spanning all these categories!
+
+### C. Additional REST API Endpoints (`api/main.py`)
+- `GET /api/impact/leaderboard?role=batting|bowling&sort=total_wpa|clutch_wpa|raa|true_sr_delta|true_econ_delta|impact_rating&min_balls=250&season_from=&season_to=&limit=50`
+- `GET /api/impact/player/{player_id}`
+- `GET /api/impact/eras`
+- `POST /api/tactics/recommend-bowler` — Body: `{ "striker_id": str, "non_striker_id": str | null, "bowler_ids": [str], "venue_canonical": str, "innings": 1|2, "over": float, "runs": int, "wickets": int, "target": int | null }`
+

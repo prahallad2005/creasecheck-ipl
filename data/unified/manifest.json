@@ -1,0 +1,38 @@
+{
+  "generated_at": "2026-11-28T21:57:58+00:00",
+  "total_matches": 1243,
+  "total_deliveries": 295732,
+  "seasons": [
+    2008,
+    2009,
+    2010,
+    2011,
+    2012,
+    2013,
+    2014,
+    2015,
+    2016,
+    2017,
+    2018,
+    2019,
+    2020,
+    2021,
+    2022,
+    2023,
+    2024,
+    2025,
+    2026
+  ],
+  "total_players": 809,
+  "total_grounds": 36,
+  "bowling_style_delivery_coverage_pct": 100.0,
+  "bowling_style_bowler_coverage_pct": 99.65,
+  "batting_hand_delivery_coverage_pct": 100.0,
+  "first_match_date": "2008-04-18",
+  "last_match_date": "2026-05-31",
+  "sources": {
+    "ipl_json.zip": "https://cricsheet.org/downloads/ipl_json.zip",
+    "people.csv": "https://cricsheet.org/register/people.csv",
+    "player_meta.csv": "https://raw.githubusercontent.com/mavaali/cricket-mcp/main/data/player_meta.csv"
+  }
+}

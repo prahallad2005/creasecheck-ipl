@@ -1,0 +1,398 @@
+"""Model tests against the real unified IPL database and trained artifacts.
+
+Requires `uv run python -m models.train_all` to have been run once. Every
+threshold here is checked on the 2024+ holdout the models never trained on.
+"""
+
+from __future__ import annotations
+
+import json
+
+import numpy as np
+import pytest
+
+from models.common import DEFAULT_DB, DEFAULT_MODEL_DIR
+
+KOHLI, DHONI, BUMRAH, ABD, RUSSELL = "ba607b88", "4a8a2e3b", "462411b3", "c4487b84", "bbd41817"
+ROHIT, SKY, RASHID, NARINE, CHAHAL = "740742ef", "271f83cd", "5f547c8b", "9d430b40", "57ee1fde"
+MALINGA, GAYLE, SANDEEP = "a12e1d51", "db584dad", "ce820073"
+WANKHEDE = "Wankhede Stadium, Mumbai"
+CHINNASWAMY = "M. Chinnaswamy Stadium, Bengaluru"
+
+pytestmark = pytest.mark.skipif(not (DEFAULT_MODEL_DIR / "metrics.json").exists(),
+                                reason="run `uv run python -m models.train_all` first")
+
+
+@pytest.fixture(scope="session")
+def wp():
+    from models.win_probability import WinProbabilityModel
+    return WinProbabilityModel.load(DEFAULT_MODEL_DIR)
+
+
+@pytest.fixture(scope="session")
+def mu():
+    from models.matchup_model import MatchupPredictor
+    return MatchupPredictor.load(DEFAULT_MODEL_DIR)
+
+
+@pytest.fixture(scope="session")
+def im():
+    from models.impact_model import ImpactModel
+    return ImpactModel.load(DEFAULT_MODEL_DIR)
+
+
+@pytest.fixture(scope="session")
+def cv():
+    from models.claim_verifier import ClaimVerifier
+    return ClaimVerifier(DEFAULT_DB, DEFAULT_MODEL_DIR)
+
+
+@pytest.fixture(scope="session")
+def metrics():
+    return json.loads((DEFAULT_MODEL_DIR / "metrics.json").read_text(encoding="utf-8"))
+
+
+# ===================================================================== win probability
+class TestWinProbability:
+    def test_metrics_out_of_sample(self, metrics):
+        w = metrics["win_probability"]
+        assert max(w["train_seasons"]) <= 2023
+        assert min(w["test_seasons"]) >= 2024
+        assert w["innings1_auc"] > 0.72
+        assert w["innings2_auc"] > 0.80
+        # both must beat a coin flip's 0.25 Brier score; innings 2 by a wide margin
+        assert w["innings1_brier"] < 0.225
+        assert w["innings2_brier"] < 0.17
+        assert w["sample_counts"]["test_matches"] > 150
+
+    def test_calibration_bins(self, metrics):
+        bins = metrics["win_probability"]["calibration_bins"]
+        assert len(bins) == 10
+        assert sum(b["count"] for b in bins) > 0
+        filled = [b for b in bins if b["count"] >= 500]
+        for b in filled:
+            assert 0 <= b["mean_predicted"] <= 1 and 0 <= b["actual_win_rate"] <= 1
+            assert abs(b["mean_predicted"] - b["actual_win_rate"]) < 0.12
+
+    def test_predict_state_schema(self, wp):
+        s = wp.predict_state(1, 10.0, 85, 2, WANKHEDE)
+        for k in ("batting_win_prob", "bowling_win_prob", "venue_par_score", "expected_final_score",
+                  "required_run_rate", "current_run_rate"):
+            assert k in s
+        assert s["batting_win_prob"] + s["bowling_win_prob"] == pytest.approx(1.0, abs=1e-3)
+        assert s["current_run_rate"] == pytest.approx(8.5)
+        assert s["expected_final_score"] > 85
+        start = wp.predict_state(1, 0.0, 0, 0, WANKHEDE)["batting_win_prob"]
+        assert 0.38 < start < 0.55  # batting first wins about 45% in the IPL
+
+    def test_boundary_rules(self, wp):
+        assert wp.predict_state(2, 18.2, 190, 5, WANKHEDE, target=188)["batting_win_prob"] == 1.0
+        assert wp.predict_state(2, 17.0, 150, 10, WANKHEDE, target=188)["batting_win_prob"] == 0.0
+        assert wp.predict_state(2, 20.0, 180, 6, WANKHEDE, target=188)["batting_win_prob"] == 0.0
+
+    def test_monotonic_runs_and_wickets(self, wp):
+        ep, vp, vc = wp._live_venue(WANKHEDE)
+        # innings 2: more runs scored -> higher chase probability
+        p_runs = wp.batting_win_prob(2, np.full(9, 30), np.arange(120, 165, 5), np.full(9, 4), ep, vp, vc,
+                                     np.full(9, 180))
+        assert np.all(np.diff(p_runs) >= -1e-9)
+        # innings 2: more wickets down -> lower chase probability
+        p_wk = wp.batting_win_prob(2, np.full(10, 30), np.full(10, 140), np.arange(10), ep, vp, vc, np.full(10, 180))
+        assert np.all(np.diff(p_wk) <= 1e-9)
+        # innings 1: same pattern for runs and wickets
+        p1 = wp.batting_win_prob(1, np.full(8, 60), np.arange(40, 120, 10), np.full(8, 2), ep, vp, vc)
+        assert np.all(np.diff(p1) >= -1e-9)
+        p1w = wp.batting_win_prob(1, np.full(10, 60), np.full(10, 80), np.arange(10), ep, vp, vc)
+        assert np.all(np.diff(p1w) <= 1e-9)
+        # bigger target with the same score -> harder chase
+        p_t = wp.batting_win_prob(2, np.full(6, 36), np.full(6, 120), np.full(6, 3), ep, vp, vc,
+                                  np.arange(160, 220, 10))
+        assert np.all(np.diff(p_t) <= 1e-9)
+
+    def test_match_curve(self, wp):
+        import duckdb
+        con = duckdb.connect(str(DEFAULT_DB), read_only=True)
+        mid = con.execute("SELECT match_id FROM matches WHERE season = 2025 AND winner IS NOT NULL "
+                          "AND result_type <> 'tie' ORDER BY date LIMIT 1").fetchone()[0]
+        con.close()
+        c = wp.predict_match_curve(DEFAULT_DB, mid)
+        pts = c["points"]
+        assert len(pts) >= 30
+        assert {p["innings"] for p in pts} == {1, 2}
+        assert all(0 <= p["team1_win_prob"] <= 1 for p in pts)
+        last = pts[-1]["team1_win_prob"]
+        assert last in (0.0, 1.0) or abs(last - 0.5) > 0.3
+
+
+# ===================================================================== matchup
+class TestMatchup:
+    def test_beats_league_baseline_out_of_sample(self, metrics):
+        m = metrics["matchup"]
+        assert min(m["test_seasons"]) >= 2024
+        assert m["model"]["dismissal_logloss"] < m["league_baseline"]["dismissal_logloss"]
+        assert m["model"]["boundary_logloss"] < m["league_baseline"]["boundary_logloss"]
+        assert m["model"]["dot_logloss"] < m["league_baseline"]["dot_logloss"]
+        assert m["model"]["runs_rmse"] < m["league_baseline"]["runs_rmse"]
+
+    @staticmethod
+    def _check_block(r):
+        p = r["predicted"]
+        for k in ("dismissal_prob_per_ball", "boundary_prob", "dot_prob"):
+            assert 0 < p[k] < 1
+        lo, hi = p["expected_strike_rate_ci"]
+        assert lo <= p["expected_strike_rate"] <= hi
+        assert 0 <= p["shrinkage_weight"] <= 1
+        assert p["expected_balls_per_dismissal"] == pytest.approx(1 / p["dismissal_prob_per_ball"], rel=0.02)
+        assert p["advantage_label"] in ("Strong Batter Edge", "Slight Batter Edge", "Even Contest",
+                                        "Slight Bowler Edge", "Strong Bowler Edge")
+        assert p["sample_reliability"] in ("High", "Medium", "Low", "Prior Only")
+        assert set(r["league_baseline"]) >= {"strike_rate", "dismissal_prob", "boundary_pct", "dot_pct"}
+
+    def test_bowler_mode(self, mu):
+        r = mu.predict_matchup(KOHLI, bowler_id=BUMRAH, phase="Powerplay", innings=1)
+        assert r["opponent"]["type"] == "bowler"
+        assert r["historical"]["balls"] >= 60
+        self._check_block(r)
+
+    def test_bowling_type_mode(self, mu):
+        r = mu.predict_matchup(KOHLI, bowling_type="Left-arm Orthodox", venue_canonical=CHINNASWAMY, phase="Middle")
+        assert r["opponent"]["type"] == "bowling_type"
+        assert r["historical"]["balls"] > 500
+        self._check_block(r)
+        assert r["predicted"]["sample_reliability"] in ("High", "Medium")
+
+    def test_shrinkage_grows_with_sample(self, mu):
+        # same batter, opponents with very different head-to-head volumes
+        tiny = mu.predict_matchup(KOHLI, bowler_id=SANDEEP)
+        r_type = mu.predict_matchup(KOHLI, bowling_type="Right-arm Pace")
+        assert r_type["predicted"]["shrinkage_weight"] > tiny["predicted"]["shrinkage_weight"]
+        # no history at all -> prior only, CI wider than for a big sample
+        none = mu.predict_matchup(KOHLI, bowler_id=RASHID if mu.h2h.get((KOHLI, RASHID)) is None else MALINGA)
+        assert none["predicted"]["shrinkage_weight"] <= r_type["predicted"]["shrinkage_weight"]
+
+    def test_prediction_pulled_toward_context(self, mu):
+        # a small, extreme head-to-head should land between history and the context baseline
+        r = mu.predict_matchup(KOHLI, bowler_id=SANDEEP)
+        hist = r["historical"]["strike_rate"]
+        pred = r["predicted"]["expected_strike_rate"]
+        base = r["league_baseline"]["strike_rate"]
+        assert min(hist, base) - 25 <= pred <= max(hist, base) + 25
+
+    def test_unknown_batter(self, mu):
+        with pytest.raises(KeyError):
+            mu.predict_matchup("nobody00")
+
+
+# ===================================================================== impact
+class TestImpact:
+    def test_tables_and_conservation(self, im, metrics):
+        for name in ("impact_batting", "impact_bowling", "impact_batting_season", "impact_bowling_season",
+                     "impact_match_performances", "impact_eras"):
+            assert len(im.t[name]) > 0
+        m = metrics["impact"]
+        assert m["players_scored"] > 500
+
+    def test_legends_lead_batting(self, im):
+        top = [r["player_id"] for r in im.get_leaderboard("batting", "total_wpa", limit=25)]
+        legends = {KOHLI, GAYLE, ABD, "dcce6f09", ROHIT, "99b75528", "1dc12ab9", SKY, RUSSELL, "b17e2f24"}
+        assert len(legends & set(top)) >= 4
+
+    def test_legends_lead_bowling(self, im):
+        top = [r["player_id"] for r in im.get_leaderboard("bowling", "total_wpa", limit=25)]
+        legends = {BUMRAH, NARINE, RASHID, MALINGA, CHAHAL, "495d42a5", "2e81a32d"}
+        assert len(legends & set(top)) >= 3
+        econ = im.get_leaderboard("bowling", "true_econ_delta", limit=5)
+        assert econ[0]["true_econ_delta"] <= econ[-1]["true_econ_delta"]
+
+    def test_impact_rating_range(self, im):
+        rows = im.get_leaderboard("batting", "impact_rating", limit=50)
+        vals = [r["impact_rating"] for r in rows]
+        assert all(0 <= v <= 100 for v in vals)
+        assert vals == sorted(vals, reverse=True)
+
+    def test_player_impact(self, im):
+        r = im.get_player_impact(BUMRAH)
+        assert r["bowling"]["wickets"] > 100
+        assert len(r["season_trend"]) >= 8
+        assert len(r["top_clutch_performances"]) == 5
+        with pytest.raises(KeyError):
+            im.get_player_impact("nobody00")
+
+    def test_scoring_inflation_2023_on(self, im):
+        eras = {r["season"]: r for r in im.get_era_trends()}
+        old = np.mean([eras[s]["overall_rpo"] for s in range(2008, 2023) if s in eras])
+        new = np.mean([eras[s]["overall_rpo"] for s in range(2023, 2027) if s in eras])
+        assert new > old + 0.8
+        assert np.mean([eras[s]["avg_first_innings"] for s in range(2024, 2027) if s in eras]) > 185
+
+    def test_recommend_bowlers(self, im, mu, wp):
+        r = im.recommend_bowlers(mu, wp, KOHLI, "b4b99816", [BUMRAH, CHAHAL, RASHID, "a818c1be"],
+                                 WANKHEDE, innings=2, over=16.0, runs=145, wickets=4, target=185)
+        recs = r["recommendations"]
+        assert [x["rank"] for x in recs] == [1, 2, 3, 4]
+        assert 0 <= r["match_state"]["current_bowling_win_prob"] <= 1
+        swings = [x["expected_wp_swing"] for x in recs]
+        assert swings == sorted(swings, reverse=True)
+        assert max(swings) - min(swings) > 0.002  # the choice of bowler actually moves the needle
+        for x in recs:
+            assert 0 <= x["expected_bowling_win_prob_after"] <= 1
+            assert 0 <= x["expected_wicket_prob"] <= 1
+            assert 2 < x["expected_over_runs"] < 20
+            assert x["tactical_rationale"]
+        bum = next(x for x in recs if x["bowler_id"] == BUMRAH)
+        assert bum["historical_h2h_balls"] >= 60
+
+    def test_recommend_bowlers_validation(self, im, mu, wp):
+        with pytest.raises(ValueError):
+            im.recommend_bowlers(mu, wp, KOHLI, None, [], WANKHEDE, 1, 5.0, 40, 1)
+        with pytest.raises(ValueError):
+            im.recommend_bowlers(mu, wp, KOHLI, None, [BUMRAH], WANKHEDE, 2, 5.0, 40, 1, target=None)
+
+
+# ===================================================================== claim verifier
+ARCHETYPE_CLAIMS = {
+    "player_vs_bowling_type": "Virat Kohli struggles against left-arm spin",
+    "player_at_ground": "AB de Villiers loves batting at the Chinnaswamy",
+    "player_in_phase": "Rohit Sharma is weak in the powerplay",
+    "player_innings_split": "Virat Kohli is a better batter when chasing",
+    "batter_vs_bowler": "Sandeep Sharma has Virat Kohli's number",
+    "bowler_in_phase": "Jasprit Bumrah is the best death bowler in the IPL",
+    "ground_chasing_bias": "Teams love chasing at the Chinnaswamy",
+    "ground_toss_impact": "Winning the toss is a big advantage at the Wankhede",
+    "ground_pace_vs_spin": "Chepauk is a spinners' paradise",
+    "ground_scoring": "The Chinnaswamy is a high-scoring ground",
+    "batting_hand_vs_bowling_type": "Left-handers struggle against off-spin",
+    "era_scoring_shift": "The Impact Player era since 2023 has inflated IPL scoring",
+    "player_clutch_wpa": "MS Dhoni is the most clutch finisher in IPL history",
+}
+VERDICTS = {"CONFIRMED", "PARTIALLY TRUE", "BUSTED", "UNPROVEN", "SMALL SAMPLE"}
+
+
+def _check_schema(r):
+    for k in ("claim", "parsed_intent", "verdict", "confidence", "headline", "explanation", "primary_metric",
+              "secondary_metrics", "statistics", "comparison_chart", "chart_metric_label"):
+        assert k in r, k
+    assert r["verdict"] in VERDICTS
+    assert r["confidence"] in ("High", "Medium", "Low")
+    assert set(r["parsed_intent"]) >= {"claim_type", "entities", "hypothesis"}
+    pm = r["primary_metric"]
+    assert set(pm) >= {"label", "actual", "baseline", "delta", "unit"}
+    s = r["statistics"]
+    assert s["sample_size"] > 0
+    assert 0 <= s["p_value"] <= 1
+    assert r["comparison_chart"], "chart data must not be empty"
+    for bar in r["comparison_chart"]:
+        assert set(bar) >= {"label", "value", "baseline", "sample", "highlight"}
+    assert isinstance(r["headline"], str) and len(r["headline"]) > 20
+
+
+class TestClaimVerifier:
+    @pytest.mark.parametrize("kind,claim", list(ARCHETYPE_CLAIMS.items()))
+    def test_archetypes(self, cv, kind, claim):
+        r = cv.verify_claim(claim)
+        assert r["parsed_intent"]["claim_type"] == kind
+        _check_schema(r)
+
+    @pytest.mark.parametrize("text,pid", [
+        ("VK struggles against leg spin", KOHLI), ("King Kohli loves pace", KOHLI),
+        ("MSD is the most clutch finisher", DHONI), ("Thala is clutch", DHONI),
+        ("SKY dominates spin", SKY), ("Boom Boom Bumrah is the best death bowler", BUMRAH),
+        ("Mr 360 struggles against leggies", ABD),
+    ])
+    def test_player_aliases(self, cv, text, pid):
+        assert cv.parse(text)["players"][0] == pid
+
+    @pytest.mark.parametrize("text,ground", [
+        ("Spinners dominate at Chepauk", "M. A. Chidambaram Stadium"),
+        ("Teams love chasing at the Kotla", "Arun Jaitley Stadium"),
+        ("Toss matters at Motera", "Narendra Modi Stadium"),
+        ("Chasing is easy at Eden Gardens", "Eden Gardens"),
+        ("Mumbai Indians love chasing at the Chinnaswamy", "M. Chinnaswamy Stadium"),
+    ])
+    def test_ground_aliases(self, cv, text, ground):
+        assert cv.parse(text)["ground"].startswith(ground)
+
+    @pytest.mark.parametrize("text,bt", [
+        ("Kohli struggles against SLA", "Left-arm Orthodox"), ("Kohli vs left arm spin", "Left-arm Orthodox"),
+        ("Rohit vs leggies", "Leg-spin"), ("Gill vs offie", "Off-spin"), ("Pant vs chinaman", "Left-arm Wrist-spin"),
+        ("Pant vs left arm wrist spin", "Left-arm Wrist-spin"), ("Gayle destroys pace", "Pace"),
+        ("Dhoni struggles against seam", "Pace"), ("Kohli vs spin", "Spin"),
+    ])
+    def test_bowling_aliases(self, cv, text, bt):
+        assert cv.parse(text)["bowling"][0] == bt
+
+    def test_phase_and_innings_parsing(self, cv):
+        p = cv.parse("Kohli struggles against left-arm spin in the middle overs")
+        assert p["phase"] == "Middle" and p["hypothesis"] == "negative"
+        assert cv.parse("Rohit fails in the PP")["phase"] == "Powerplay"
+        assert cv.parse("Russell at the death")["phase"] == "Death"
+        assert cv.parse("Kohli is better when chasing")["innings"] == 2
+        assert cv.parse("Kohli since 2020 vs spin")["seasons"] == (2020, 10_000)
+
+    def test_verdict_directions(self, cv):
+        # the same evidence must give opposite verdicts to opposite claims
+        neg = cv.verify_claim("Kohli struggles against right-arm pace")
+        pos = cv.verify_claim("Kohli dominates right-arm pace")
+        assert neg["verdict"] != pos["verdict"] or neg["verdict"] in ("PARTIALLY TRUE", "UNPROVEN")
+        assert {neg["verdict"], pos["verdict"]} != {"CONFIRMED"}
+        era = cv.verify_claim("The Impact Player era since 2023 has inflated IPL scoring")
+        assert era["verdict"] == "CONFIRMED"
+        assert era["primary_metric"]["actual"] > era["primary_metric"]["baseline"]
+
+    def test_noise_is_unproven_not_busted(self, cv):
+        """BUSTED needs evidence against the claim; a gap inside the noise is UNPROVEN."""
+        d = cv._decide
+        # 4.5% the claimed way, p = 0.44: could easily be a real 10% gap or nothing
+        assert d(600, 60, -0.045, 0.44, -1)[0] == "UNPROVEN"
+        # a big gap the claimed way that is still noise does not earn PARTIALLY TRUE
+        assert d(100, 60, 0.15, 0.40, 1)[0] == "UNPROVEN"
+        # 0.5% the claimed way with a tight interval: a gap as big as the 5% floor is ruled out
+        assert d(50_000, 60, 0.005, 0.60, 1)[0] == "BUSTED"
+        # significant the wrong way
+        assert d(600, 60, -0.12, 0.001, 1) == ("BUSTED", "High")
+        assert d(600, 60, 0.12, 0.001, 1) == ("CONFIRMED", "High")
+        assert d(20, 60, 0.12, 0.001, 1)[0] == "SMALL SAMPLE"
+        # "no difference" claims: a large but noisy gap neither confirms nor busts them
+        assert d(600, 60, 0.08, 0.50, 0)[0] == "UNPROVEN"
+        assert d(600, 60, 0.01, 0.70, 0)[0] == "CONFIRMED"
+        # top tenth of a big field is elite company even at #6; mid-table is not
+        assert cv._rank_verdict(6, 128, 500, 60)[0] == "PARTIALLY TRUE"
+        assert cv._rank_verdict(40, 128, 500, 60)[0] == "BUSTED"
+        assert cv._rank_verdict(1, 128, 500, 60) == ("CONFIRMED", "High")
+
+    def test_ground_scoring(self, cv):
+        """A claim about how fast runs come at a ground is not answered with who wins the chase."""
+        for text in ("Eden Gardens is a batting paradise", "Chepauk is a low-scoring ground",
+                     "Wankhede is a bowlers' graveyard", "Kotla is a bowler-friendly ground"):
+            assert cv.classify(cv.parse(text)) == "ground_scoring", text
+        assert cv.classify(cv.parse("Chasing is easy at Eden Gardens")) == "ground_chasing_bias"
+        assert cv.classify(cv.parse("Everybody enjoys Eden Gardens")) is None
+        hi = cv.verify_claim("The Chinnaswamy is a high-scoring ground")
+        lo = cv.verify_claim("The Chinnaswamy is a low-scoring ground")
+        bowl = cv.verify_claim("The Chinnaswamy is a bowlers' paradise")
+        assert hi["statistics"]["sample_unit"] == "matches"
+        assert hi["primary_metric"]["actual"] > hi["primary_metric"]["baseline"]
+        assert hi["verdict"] in ("CONFIRMED", "PARTIALLY TRUE")
+        assert lo["verdict"] == bowl["verdict"] == "BUSTED"
+
+    def test_small_sample(self, cv):
+        r = cv.verify_claim("Gayle struggles against Rashid Khan in the powerplay at Sharjah")
+        assert r["verdict"] in VERDICTS
+        tiny = cv.verify_claim("Rinku Singh struggles against left arm wrist spin at Dharamsala")
+        assert tiny["verdict"] == "SMALL SAMPLE"
+
+    def test_unsupported(self, cv):
+        r = cv.verify_claim("Cricket is a beautiful game")
+        assert r["parsed_intent"]["claim_type"] == "unsupported"
+        with pytest.raises(ValueError):
+            cv.verify_claim("   ")
+
+    def test_featured_claims(self, cv):
+        f = cv.get_featured_claims()
+        assert 10 <= len(f) <= 12
+        kinds = {r["parsed_intent"]["claim_type"] for r in f}
+        assert len(kinds) >= 10
+        for r in f:
+            _check_schema(r)
+        assert len({r["verdict"] for r in f}) >= 3  # a mix, not a rubber stamp
+        assert cv.get_featured_claims() is f  # cached
