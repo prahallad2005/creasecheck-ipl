@@ -243,6 +243,19 @@ def _z_to_p(z: float) -> float:
     return float(2 * stats.norm.sf(abs(z))) if np.isfinite(z) else 1.0
 
 
+def _count_z(k: float, n: int, base: float) -> float:
+    """z for k wins in n matches against a rate of `base`, with half a match taken off the gap.
+
+    Wins come in whole matches, so the bell curve makes a count look rarer than it is unless the gap is
+    first shrunk by half a match (the continuity correction). Without it 10 toss wins in 15 read as
+    p = 0.20, enough for "partially true"; counted exactly the figure is 0.30, which is what this gives.
+    """
+    if not n or not 0 < base < 1:
+        return 0.0
+    gap = k - n * base
+    return math.copysign(max(abs(gap) - 0.5, 0.0), gap) / math.sqrt(n * base * (1 - base))
+
+
 def _r(x, nd=1):
     if x is None:
         return None
@@ -364,11 +377,11 @@ class ClaimVerifier:
         keep = ["match_id", "season", "venue_canonical", "innings", "phase", "batting_team", "bowling_team",
                 "batter_id", "batter_hand", "bowler_id", "bowling_type", "bowling_category", "runs_batter",
                 "runs_total", "bowler_runs", "is_legal_ball", "is_batter_ball", "is_four", "is_six", "is_dot",
-                "is_boundary", "batter_out", "is_bowler_wicket", "is_wicket"]
+                "is_boundary", "is_bowler_wicket", "is_wicket", "player_out_id", "wicket_kind"]
         d = d[keep].copy()
         d["mcode"] = pd.factorize(d["match_id"])[0]      # integer match code: the unit for standard errors
         d["rpb"] = d["runs_batter"].astype(float)
-        d["out"] = d["batter_out"].astype(float)
+        d["out"], d["bout"] = self._dismissals_on_faced_balls(d)
         d["isdot"] = d["is_dot"].astype(float)
         d["bnd"] = d["is_boundary"].astype(float)
         d["six"] = d["is_six"].astype(float)
@@ -387,7 +400,55 @@ class ClaimVerifier:
         self._impact = None
         self._featured: list[dict] | None = None
 
-    # ------------------------------------------------------------------ aliases
+    # ------------------------------------------------------------------ frames
+    @staticmethod
+    def _dismissals_on_faced_balls(d: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+        """Every dismissal, carried by a ball the dismissed batter faced, so batting rates stay per ball faced.
+
+        A batting average is runs per dismissal, and a batter can be out on a ball he did not face: run
+        out at the non-striker's end, or stumped or run out off a wide (617 of 14,655 dismissals).
+        Counting only the balls he faced would lose those and make his average too high. Each one is
+        moved to the last ball he faced in that innings, in the same phase when he faced one there, so
+        the plain mean of `out` over balls faced is dismissals per ball and runs / `out` is the average
+        a scorecard gives. Retired hurt is not a dismissal; retired out is.
+
+        `bout` is the same idea for the dismissals a bowler is credited with (no run-outs), used when a
+        claim is about a kind of bowling or one bowler: a stumping off a wide moves to the last ball the
+        batter faced from that same bowler in the innings.
+
+        What cannot be placed is left out: a batter out before facing a ball that innings (55 of the
+        617) has no ball to carry it, and nor has one stumped off a wide from a bowler he never faced
+        that innings (6 of 13,460 bowler-credited dismissals).
+        """
+        n = len(d)
+        pos = np.arange(n)
+        faced = d.is_batter_ball.to_numpy(bool)
+        who = d.player_out_id.to_numpy(object)
+        gone = d.player_out_id.notna().to_numpy() & ~d.wicket_kind.isin(["retired hurt", "retired not out"]).to_numpy()
+        striker = gone & (who == d.batter_id.to_numpy(object))
+        credited = d.is_bowler_wicket.to_numpy(bool) & striker
+        fb = d.loc[faced, ["mcode", "innings", "batter_id", "phase", "bowler_id"]].assign(pos=pos[faced])
+
+        def last_faced(rows: np.ndarray, keys: list[str]) -> np.ndarray:
+            """Row number of the last ball the dismissed batter faced sharing `keys` with each dismissal; -1 if none."""
+            last = fb.groupby(keys, observed=True).pos.max()
+            asked = d.loc[rows, [k for k in keys if k != "batter_id"]].assign(batter_id=who[rows])[keys]
+            return last.reindex(pd.MultiIndex.from_frame(asked)).fillna(-1).to_numpy(int)
+
+        def carried(rows: np.ndarray, tiers: list[list[str]]) -> np.ndarray:
+            at = np.where(faced[rows] & striker[rows], pos[rows], -1)      # out on a ball he faced: it stays there
+            for keys in tiers:
+                todo = at < 0
+                if todo.any():
+                    at[todo] = last_faced(rows[todo], keys)
+            out = np.zeros(n)
+            np.add.at(out, at[at >= 0], 1.0)
+            return out
+
+        inn = ["mcode", "innings", "batter_id"]
+        return (carried(np.flatnonzero(gone), [inn + ["phase"], inn]),
+                carried(np.flatnonzero(credited), [inn + ["bowler_id", "phase"], inn + ["bowler_id"]]))
+
     @staticmethod
     def _per_legal_ball(d: pd.DataFrame) -> pd.DataFrame:
         """One row per legal ball, carrying what the wides and no-balls bowled before it cost.
@@ -397,6 +458,9 @@ class ClaimVerifier:
         "ball" to spread the runs over, and two bowlers cannot then be compared on one scale. With the
         extras folded into the legal ball that followed them, six times the plain mean of `brun` is the
         economy rate and 1 / mean of `bwk` is balls per wicket, so _Cmp and _rank apply as they are.
+
+        A bowler whose only delivery in an innings was a wide has no legal ball to carry it. That happens
+        once in the data (a one-run wide that won a chase in 2012) and that run is left out.
         """
         spell = [d.mcode, d.innings, d.bowler_id]          # rows arrive ball by ball, so "next" is in the same over
         legal = d.is_legal_ball.astype(int)
@@ -775,9 +839,11 @@ class ClaimVerifier:
     def _fmt_p(p_val):
         return "p < 0.001" if p_val < 0.001 else f"p = {p_val:.3f}"
 
-    def _bat_secondaries(self, A, B, strata):
-        dis_a, dis_b = A.out.mean(), None
-        c_out = _Cmp(A, B, "out", strata)
+    def _bat_secondaries(self, A, B, strata, out="out"):
+        """Average, dot-ball and boundary rates beside a strike rate. `out` picks which dismissals count:
+        "out" is every way of being out, "bout" only those a bowler is credited with (see
+        _dismissals_on_faced_balls), which is the fair count when the claim is about a kind of bowling."""
+        c_out = _Cmp(A, B, out, strata)
         c_rpb = _Cmp(A, B, "rpb", strata)
         c_dot = _Cmp(A, B, "isdot", strata)
         c_bnd = _Cmp(A, B, "bnd", strata)
@@ -835,7 +901,8 @@ class ClaimVerifier:
         rest = mine[~self._bowl_mask(mine, b)]
         strata = ["phase"]
         c = _Cmp(tgt, rest, "rpb", strata)
-        secs, c_out = self._bat_secondaries(tgt, rest, strata)
+        # a run-out says nothing about the bowling being faced, so only bowler-credited dismissals count here
+        secs, c_out = self._bat_secondaries(tgt, rest, strata, out="bout")
         want = self._want(p)
         verdict, conf = self._decide(c.n, MIN_BALLS, c.rel, c.p, want, sec=[(c_out.rel, c_out.p, -want)])
         name, lab = self._short(pid), self._bowl_label(b)
@@ -849,7 +916,7 @@ class ClaimVerifier:
                     f"{100 * c.a:.1f} against {lab}{' ' + where if where else ''}, vs {100 * c.b:.1f} against other "
                     f"bowling ({c.n} balls).")
         expl = (f"Across {c.n} balls against {lab}{' ' + where if where else ''}, {name} scores at a strike rate of "
-                f"{100 * c.a:.1f} with {int(tgt.out.sum())} dismissals; against other bowling types in the same phases "
+                f"{100 * c.a:.1f} with {int(tgt.bout.sum())} dismissals (run-outs not counted); against other bowling types in the same phases "
                 f"the expected rate is {100 * c.b:.1f} (z = {c.z:.2f}, {self._fmt_p(c.p)}). "
                 f"Dismissal rate is one every {1 / c_out.a:.0f} balls vs {1 / c_out.b:.0f} otherwise"
                 if c_out.a > 0 and c_out.b > 0 else
@@ -879,12 +946,15 @@ class ClaimVerifier:
         here, away = mine[mine.venue_canonical == g], mine[mine.venue_canonical != g]
         c = _Cmp(here, away, "rpb", ["season"])
         secs, c_out = self._bat_secondaries(here, away, ["season"])
-        # does the ground flatter everyone? compare to all batters at the ground in the same seasons
+        # does the ground flatter everyone? all batters here against all batters elsewhere, season by season,
+        # each season counting as much as it does in his own balls here (the same matching as his own gap)
         lg = self._scope(self.bat, p, ground=False)
-        lg_here = lg[lg.venue_canonical == g]
-        lg_away = lg[lg.venue_canonical != g]
-        ground_boost = _Cmp(lg_here[lg_here.season.isin(here.season.unique())],
-                            lg_away[lg_away.season.isin(here.season.unique())], "rpb", None).rel
+        w = here.groupby("season").size()
+        lg_here = lg[lg.venue_canonical == g].groupby("season").rpb.mean().reindex(w.index)
+        lg_away = lg[lg.venue_canonical != g].groupby("season").rpb.mean().reindex(w.index)
+        both = lg_here.notna() & lg_away.notna()
+        ground_boost = (float((w * lg_here)[both].sum() / (w * lg_away)[both].sum() - 1)
+                        if both.any() and (w * lg_away)[both].sum() > 0 else 0.0)
         adj_rel = (1 + c.rel) / (1 + ground_boost) - 1 if c.n else 0.0
         rpb_avg_here = c.a / c_out.a if c_out.a > 0 else None
         rpb_avg_away = c.b / c_out.b if c_out.b > 0 else None
@@ -1156,7 +1226,7 @@ class ClaimVerifier:
         want_inn = p["innings"]
         mine = self._scope(self.bat[self.bat.batter_id == pid], p, innings=False)
         per = mine.groupby(["match_id", "innings"]).agg(runs=("rpb", "sum"), balls=("rpb", "size"),
-                                                         out=("out", "max")).reset_index()
+                                                         out=("out", "sum")).reset_index()
         a = per[per.innings == want_inn]
         b = per[per.innings != want_inn]
         c = _Cmp(a, b, "runs", None)
@@ -1164,22 +1234,34 @@ class ClaimVerifier:
         sr_b = 100 * b.runs.sum() / max(b.balls.sum(), 1)
         avg_a = a.runs.sum() / a.out.sum() if a.out.sum() else None
         avg_b = b.runs.sum() / b.out.sum() if b.out.sum() else None
+        avg_rel = avg_a / avg_b - 1 if avg_a and avg_b else None
         mt = self.matches.set_index("match_id")
         team = mine.groupby(["match_id"])["batting_team"].first()
         won = (mt.loc[team.index, "winner"] == team).groupby(
             mine.groupby("match_id")["innings"].first()).mean() if len(team) else pd.Series(dtype=float)
         want = self._want(p)
-        verdict, conf = self._decide(c.n, MIN_INNINGS, c.rel, c.p, want,
-                                     sec=[((sr_a - sr_b) / sr_b if sr_b else 0.0, 0.5, want)])
+        verdict, conf = self._decide(c.n, MIN_INNINGS, c.rel, c.p, want)
+        # A chase that is won stops the innings, so runs per innings sells short a batter who is still in
+        # when the target is reached. The batting average (runs per dismissal) does not have that problem,
+        # so a verdict either way needs the two to point the same way.
+        split_view = (verdict in ("CONFIRMED", "PARTIALLY TRUE", "BUSTED") and want != 0 and avg_rel is not None
+                      and avg_rel * c.rel < 0)
+        if split_view:
+            verdict, conf = "UNPROVEN", "Low"
         name = self._short(pid)
         lab = {1: "batting first", 2: "chasing"}[want_inn]
         other = {1: "chasing", 2: "batting first"}[want_inn]
-        headline = (f"{verdict.title() if verdict != 'SMALL SAMPLE' else 'Small sample'}: {name} averages "
+        headline = (f"{verdict.title() if verdict != 'SMALL SAMPLE' else 'Small sample'}: {name} scores "
                     f"{c.a:.1f} runs an innings {lab} vs {c.b:.1f} {other} ({c.n} vs {len(b)} innings).")
         expl = (f"{name} scores {c.a:.1f} runs per innings {lab} (strike rate {sr_a:.1f}"
                 + (f", average {avg_a:.1f}" if avg_a else "") + f") against {c.b:.1f} {other} (strike rate {sr_b:.1f}"
                 + (f", average {avg_b:.1f}" if avg_b else "") + f"); z = {c.z:.2f}, {self._fmt_p(c.p)}. "
-                f"His team won {100 * won.get(want_inn, float('nan')):.0f}% of matches when he batted {lab}.")
+                f"His team won {100 * won.get(want_inn, float('nan')):.0f}% of matches when he batted {lab}. "
+                + ("Runs per innings and batting average (runs per dismissal) point opposite ways here. A chase "
+                   "that is won ends the innings early, which holds down runs per innings but not the average, "
+                   "so the split cannot be called either way." if split_view else
+                   "A chase that is won ends the innings early, so runs per innings is read beside the batting "
+                   "average, which counts runs per dismissal instead."))
         chart = [
             {"label": "Batting first", "value": _r(per[per.innings == 1].runs.mean()), "baseline": _r(per.runs.mean()),
              "sample": int((per.innings == 1).sum()), "highlight": want_inn == 1},
@@ -1247,7 +1329,7 @@ class ClaimVerifier:
         btype = self.pl.loc[bowler, "bowling_type"]
         pool = bb[(bb.batter_id == batter) & (bb.bowling_type == btype) & (bb.bowler_id != bowler)]
         c = _Cmp(h, pool, "rpb", ["phase"])
-        c_out = _Cmp(h, pool, "out", ["phase"])
+        c_out = _Cmp(h, pool, "bout", ["phase"])      # the bowler's own wickets: a run-out is not his
         # "has his number", "bunny", "nemesis" are claims about getting him out, not about runs,
         # so dismissal rate leads and strike rate only backs it up (or tempers it)
         about_outs = bool(DISMISSAL_WORDS.search(p["text"]))
@@ -1256,7 +1338,7 @@ class ClaimVerifier:
         else:
             verdict, conf = self._decide(c.n, MIN_H2H_BALLS, c.rel, c.p, want, sec=[(c_out.rel, c_out.p, -want)])
         bn, wn = self._short(batter), self._short(bowler)
-        outs = int(h.out.sum())
+        outs = int(h.bout.sum())
         headline = (f"{verdict.title() if verdict != 'SMALL SAMPLE' else 'Small sample'}: {bn} strikes at "
                     f"{100 * c.a:.1f} against {wn} with {outs} dismissals in {c.n} balls, vs {100 * c.b:.1f} against "
                     f"other {btype.lower()} bowlers.")
@@ -1269,7 +1351,7 @@ class ClaimVerifier:
         chart = []
         for s, g in h.groupby("season"):
             chart.append({"label": str(int(s)), "value": _r(100 * g.rpb.mean()), "baseline": _r(100 * c.b),
-                          "sample": int(len(g)), "highlight": bool(g.out.sum() > 0)})
+                          "sample": int(len(g)), "highlight": bool(g.bout.sum() > 0)})
         return self._result(
             {"player": self._name(batter), "player_id": batter, "bowler": self._name(bowler), "bowler_id": bowler,
              "bowling_type": btype, "ground": None},
@@ -1307,8 +1389,7 @@ class ClaimVerifier:
         base = float((w * rest.groupby("season").chase_won.mean().reindex(w.index).fillna(rest.chase_won.mean())).sum())
         n, k = len(here), float(here.chase_won.sum())
         rate = k / n if n else float("nan")
-        se0 = math.sqrt(base * (1 - base) / n) if n else float("nan")
-        z = (rate - base) / se0 if n else 0.0
+        z = _count_z(k, n, base)
         pv = _z_to_p(z)
         t = p["text"]
         defend = bool(re.search(r"\b(defend\w*|batting first|bat first|tough to chase|hard to chase|difficult to "
@@ -1400,7 +1481,7 @@ class ClaimVerifier:
         here, rest = m[m.venue_canonical == g], m[m.venue_canonical != g]
         n, k = len(here), float(here.toss_won.sum())
         rate = k / n if n else float("nan")
-        z = (rate - 0.5) / math.sqrt(0.25 / n) if n else 0.0
+        z = _count_z(k, n, 0.5)
         pv = _z_to_p(z)
         want = self._want(p)
         verdict, conf = self._decide(n, MIN_MATCHES, (rate - 0.5) / 0.5, pv, want, floor=0.10)
@@ -1426,6 +1507,52 @@ class ClaimVerifier:
             {"sample_size": n, "sample_unit": "matches", "p_value": _r(pv, 4), "z_score": _r(z, 2),
              "ci_low": _r(100 * (rate - ci)), "ci_high": _r(100 * (rate + ci))}, chart, "Toss Winner Win %")
 
+    @staticmethod
+    def _style_shift(groups: dict[str, pd.DataFrame], val: str) -> tuple[float, float, dict[str, float], int]:
+        """(favoured - other styles) at a ground minus the same gap elsewhere, compared like for like.
+
+        Spinners bowl mostly in the middle overs and quicks at the start and at the death, and how much
+        each is used changes by ground and by season, so plain averages would read the timing of the
+        overs as the pitch. The gap is taken inside each season and phase of the innings where both
+        styles bowled both here and elsewhere, and those cells are averaged by how much the ground's own
+        balls can say about each one: the harmonic mean of the two styles' ball counts here.
+
+        `groups` maps "fh", "oh", "fr", "or" (favoured / other styles, here / the rest) to frames of
+        legal balls. Returns the shift, its standard error with matches as the unit (see _Cmp), each
+        group's like-for-like mean of `val`, and the favoured style's balls here in the cells used.
+
+        One season and phase at one ground is about seven matches, so a cell's mean sits closer to its
+        own balls than the truth does and the spread around it comes out too small: by m / (m - 1) for
+        m matches. Each ball's pull is scaled up by the root of that, which needs two matches in the
+        cell from every group. At the 15 busiest grounds the economy error was up to 16% narrower than
+        1,000 resamples of whole matches gave; with the scaling it is within 7% of them.
+        """
+        keys = ["season", "phase"]
+        sign = {"fh": 1, "oh": -1, "fr": -1, "or": 1}
+        cell = pd.concat([x.groupby(keys, observed=True).agg(mean=(val, "mean"), size=(val, "size"),
+                                                             var=(val, "var"), games=("mcode", "nunique"))
+                          .add_prefix(k + "_") for k, x in groups.items()], axis=1)
+        cell = cell.dropna(subset=[k + "_mean" for k in sign])
+        cell = cell[(cell[[k + "_games" for k in sign]] >= 2).all(axis=1)]
+        if cell.empty:
+            return float("nan"), float("nan"), {k: float("nan") for k in sign}, 0
+        w = 1 / (1 / cell.fh_size + 1 / cell.oh_size)
+        w = w / w.sum()
+        like = {k: float((w * cell[k + "_mean"]).sum()) for k in sign}
+        parts, ball_var = [], 0.0
+        for k, x in groups.items():
+            idx = pd.MultiIndex.from_frame(x[keys])
+            w_i = (w / cell[k + "_size"]).reindex(idx).to_numpy(float)       # NaN outside the cells used
+            mean_i = cell[k + "_mean"].reindex(idx).to_numpy(float)
+            ok = np.isfinite(w_i)
+            m = cell[k + "_games"].reindex(idx).to_numpy(float)[ok]
+            pull = sign[k] * w_i[ok] * (x[val].to_numpy(float)[ok] - mean_i[ok]) * np.sqrt(m / (m - 1))
+            parts.append((x.mcode.to_numpy()[ok], pull))
+            ball_var += float((w ** 2 * cell[k + "_var"].fillna(0.0) / cell[k + "_size"]).sum())
+        m_se = _match_se(parts)[0]
+        se = max(math.sqrt(ball_var), m_se) if np.isfinite(m_se) else float("nan")
+        return (like["fh"] - like["oh"]) - (like["fr"] - like["or"]), se, like, int(cell.fh_size.sum())
+
     def _ground_pace_spin(self, p: dict) -> dict:
         g = p["ground"]
         t = p["text"]
@@ -1442,56 +1569,67 @@ class ClaimVerifier:
         o_mask = lambda df: df.bowling_category != fav_cat if fav in ("Pace", "Spin") else ~self._bowl_mask(df, fav)
         fh, oh = here[f_mask(here)], here[o_mask(here)]
         fr, orr = rest[f_mask(rest)], rest[o_mask(rest)]
-        # difference in differences of runs per legal ball: (fav - other) here minus (fav - other) elsewhere
-        gap_here = fh.brun.mean() - oh.brun.mean()
-        gap_rest = fr.brun.mean() - orr.brun.mean()
-        # a turning pitch moves every ball bowled on it, so the error is taken across matches (see _Cmp)
-        parts, ball_var = [], 0.0
-        for x, sign in ((fh, 1), (oh, -1), (fr, -1), (orr, 1)):
-            v = x.brun.to_numpy(float)
-            if len(v) > 1:
-                parts.append((x.mcode.to_numpy(), sign * (v - v.mean()) / len(v)))
-                ball_var += float(v.var(ddof=1)) / len(v)
-        m_se = _match_se(parts)[0] if len(parts) == 4 else float("nan")
-        se = max(math.sqrt(ball_var), m_se) if np.isfinite(m_se) else float("nan")
-        did = gap_here - gap_rest
-        z = did / se if np.isfinite(se) and se > 0 and np.isfinite(did) else 0.0
-        pv = _t_to_p(z, here.mcode.nunique()) if z else 1.0
+        groups = {"fh": fh, "oh": oh, "fr": fr, "or": orr}
+        units = here.mcode.nunique()
+
+        def shift(val):
+            d_, se_, like_, n_ = self._style_shift(groups, val)
+            z_ = d_ / se_ if np.isfinite(se_) and se_ > 0 and np.isfinite(d_) else 0.0
+            return d_, se_, like_, n_, z_, (_t_to_p(z_, units) if z_ else 1.0)
+
+        # runs per legal ball: does the ground move the gap between the favoured style and the rest?
+        did, se, like, n_used, z, pv = shift("brun")
         want = self._want(p)  # positive: favoured style is relatively cheaper here
-        rel = -did / max(orr.brun.mean(), 1e-9)
-        wk_f = fh.bwk.mean() / max(fr.bwk.mean(), 1e-9) - 1
-        verdict, conf = self._decide(len(fh), 300, rel, pv, want, sec=[(wk_f, 0.5, want)])
+        rel = -did / max(like["or"], 1e-9) if np.isfinite(did) else 0.0
+        # wickets are the other half of "favours": the same like-for-like shift, in wickets per ball
+        wk, _, wk_like, _, wk_z, wk_p = shift("bwk")
+        wk_rel = wk / max(wk_like["fr"], 1e-9) if np.isfinite(wk) else 0.0
+        verdict, conf = self._decide(n_used, 300, rel, pv, want, sec=[(wk_rel, wk_p, want)])
         gname = g.split(",")[0]
         lab = self._bowl_label(fav)
         share_here = len(fh) / max(len(here), 1)
         share_rest = len(fr) / max(len(rest), 1)
         econ = lambda x: 6 * x.brun.sum() / max(len(x), 1)
-        headline = (f"{verdict.title() if verdict != 'SMALL SAMPLE' else 'Small sample'}: {lab} goes for "
-                    f"{econ(fh):.2f} an over at {gname} vs {econ(oh):.2f} for the rest; league-wide the gap is "
-                    f"{econ(fr) - econ(orr):+.2f}.")
-        expl = (f"At {gname}, {lab} concedes {econ(fh):.2f} runs an over and the other styles {econ(oh):.2f} "
-                f"(a gap of {econ(fh) - econ(oh):+.2f}); at other grounds in the same seasons the gap is "
-                f"{econ(fr) - econ(orr):+.2f}, so the ground shifts it by {6 * did:+.2f} runs an over "
-                f"(z = {z:.2f}, {self._fmt_p(pv)}). {lab.capitalize()} bowls {100 * share_here:.0f}% of the balls here "
-                f"vs {100 * share_rest:.0f}% elsewhere, and takes wickets {abs(100 * wk_f):.0f}% "
-                f"{'more' if wk_f >= 0 else 'less'} often than it does elsewhere.")
+        gap_here, gap_rest = 6 * (like["fh"] - like["oh"]), 6 * (like["fr"] - like["or"])
+        if n_used:
+            headline = (f"{verdict.title() if verdict != 'SMALL SAMPLE' else 'Small sample'}: like for like, {lab} "
+                        f"goes for {6 * like['fh']:.2f} an over at {gname} vs {6 * like['oh']:.2f} for other styles "
+                        f"(a gap of {gap_here:+.2f}); elsewhere the gap is {gap_rest:+.2f}.")
+            expl = (f"Compared inside the same season and phase of the innings, {lab} concedes {6 * like['fh']:.2f} "
+                    f"runs an over at {gname} and the other styles {6 * like['oh']:.2f} (a gap of {gap_here:+.2f}); "
+                    f"at other grounds in the same seasons the gap is {gap_rest:+.2f}, so the ground shifts it by "
+                    f"{6 * did:+.2f} runs an over (z = {z:.2f}, {self._fmt_p(pv)}). The comparison is made phase by "
+                    f"phase because spin is bowled mostly in the middle overs and pace at the start and the death; "
+                    f"as bowled, {lab} goes for {econ(fh):.2f} here and the other styles {econ(oh):.2f}. "
+                    f"{lab.capitalize()} bowls {100 * share_here:.0f}% of the balls here vs {100 * share_rest:.0f}% "
+                    f"elsewhere, and against the other styles its wickets come {abs(100 * wk_rel):.0f}% "
+                    f"{'more' if wk_rel >= 0 else 'less'} often here than elsewhere (z = {wk_z:.2f}, "
+                    f"{self._fmt_p(wk_p)}).")
+        else:
+            headline = f"Small sample: too few balls of {lab} and of other styles at {gname} to compare."
+            expl = (f"{lab.capitalize()} and the other styles have not both bowled in the same season and phase of "
+                    f"the innings at {gname} and elsewhere, so there is nothing to compare like for like.")
         chart = []
         for bt in BOWLING_TYPES:
             gh, gr = here[here.bowling_type == bt], rest[rest.bowling_type == bt]
             if len(gh) >= 60:
                 chart.append({"label": bt, "value": _r(econ(gh), 2), "baseline": _r(econ(gr), 2),
                               "sample": int(len(gh)), "highlight": bool(bt == fav or CATEGORY_OF[bt] == fav)})
+        cap = lab.capitalize()
         return self._result(
             {"player": None, "ground": g, "bowling_type": fav},
             p["hypothesis"], verdict, conf, headline, expl,
-            _metric(f"{lab.capitalize()} economy edge vs other styles", econ(fh) - econ(oh), econ(fr) - econ(orr), nd=2),
-            [_metric(f"{lab.capitalize()} economy", econ(fh), econ(fr), nd=2),
-             _metric("Other styles economy", econ(oh), econ(orr), nd=2),
-             _metric(f"{lab.capitalize()} balls per wicket", 1 / fh.bwk.mean() if fh.bwk.mean() else None,
-                     1 / fr.bwk.mean() if fr.bwk.mean() else None),
-             _metric(f"{lab.capitalize()} share of balls", 100 * share_here, 100 * share_rest, "%")],
-            {"sample_size": int(len(fh)), "sample_unit": "balls", "p_value": _r(pv, 4), "z_score": _r(z, 2),
-             "ci_low": _r(6 * (did - 1.96 * se), 2), "ci_high": _r(6 * (did + 1.96 * se), 2)},
+            _metric(f"{cap} economy edge vs other styles, like for like", gap_here, gap_rest, nd=2),
+            [_metric(f"{cap} economy, like for like", 6 * like["fh"], 6 * like["fr"], nd=2),
+             _metric("Other styles economy, like for like", 6 * like["oh"], 6 * like["or"], nd=2),
+             _metric(f"{cap} economy as bowled", econ(fh), econ(fr), nd=2),
+             _metric(f"{cap} balls per wicket", 1 / fh.bwk.mean() if len(fh) and fh.bwk.mean() else None,
+                     1 / fr.bwk.mean() if len(fr) and fr.bwk.mean() else None),
+             _metric(f"{cap} share of balls", 100 * share_here, 100 * share_rest, "%")],
+            # the interval is drawn round the gap here, with the width of the shift's error, so it reads
+            # directly against the gap elsewhere
+            {"sample_size": n_used, "sample_unit": "balls", "p_value": _r(pv, 4), "z_score": _r(z, 2),
+             "ci_low": _r(gap_here - 6 * 1.96 * se, 2), "ci_high": _r(gap_here + 6 * 1.96 * se, 2)},
             chart, "Economy (runs per over)")
 
     def _hand_vs_type(self, p: dict) -> dict:
@@ -1503,7 +1641,7 @@ class ClaimVerifier:
         tgt = scope[(scope.batter_hand == hand) & self._bowl_mask(scope, b)]
         base = scope[(scope.batter_hand == other_hand) & self._bowl_mask(scope, b)]
         c = _Cmp(tgt, base, "rpb", ["phase", "season"])
-        secs, c_out = self._bat_secondaries(tgt, base, ["phase", "season"])
+        secs, c_out = self._bat_secondaries(tgt, base, ["phase", "season"], out="bout")
         want = self._want(p)
         verdict, conf = self._decide(c.n, 500, c.rel, c.p, want, sec=[(c_out.rel, c_out.p, -want)])
         hl, lab = hand.lower().replace("-hand", "-handers"), self._bowl_label(b)
@@ -1570,12 +1708,40 @@ class ClaimVerifier:
             self._impact = ImpactModel.load(self.model_dir)
         return self._impact
 
+    @staticmethod
+    def _field_spread(f: pd.DataFrame) -> tuple[float, float]:
+        """The average player's per-match figure, and how much players truly differ from one another.
+
+        `f` has one row per qualified player: `sum`, `size` (matches) and `std` of a per-match number.
+        The raw spread of players' per-match figures overstates how much they differ, because every
+        figure also carries that player's own match-to-match luck: for clutch WPA, luck alone would
+        produce most of the spread in the table. Taking the average luck out leaves the spread that
+        would remain if every player had an unlimited number of matches.
+        """
+        f = f[f["size"] >= 2]
+        if len(f) < 2:
+            return (float((f["sum"] / f["size"]).mean()) if len(f) else 0.0), 0.0
+        rate = f["sum"] / f["size"]
+        true_var = float(rate.var(ddof=1)) - float((f["std"] ** 2 / f["size"]).mean())
+        return float(rate.mean()), math.sqrt(true_var) if np.isfinite(true_var) and true_var > 0 else 0.0
+
     def _clutch(self, p: dict) -> dict:
+        """Is this player clutch (or a choker, or simply high-impact)? Judged per match, shown as career wins.
+
+        A career total grows with the number of matches played, so comparing one player's total with
+        the field's average total mostly measures how long he has played. The test is therefore on WPA
+        per scored match: the player's own match-to-match swing gives the error bar, the average
+        qualified player gives the baseline, and the "top tenth" is where the best tenth of players
+        would start if luck were taken out of the table (see _field_spread; a normal spread is assumed).
+        The figures shown stay on the familiar scale of wins over the player's own number of matches.
+        "The most clutch" is a different claim, about the end of the career-total table, and keeps to it.
+        """
         pid = p["players"][0]
         t = p["text"]
         im = self._impact_model()
         bowler = self._is_bowler(pid, p) or "bowler" in t
         role = "bowling" if bowler else "batting"
+        who = "bowler" if bowler else "batter"
         clutch = bool(re.search(r"\b(clutch|finisher|pressure|big moments?|nerve|big[- ]match|choker)\w*", t))
         metric = "clutch_wpa" if clutch else "total_wpa"
         lo, hi = p["seasons"] if p["seasons"] else (None, None)
@@ -1584,54 +1750,52 @@ class ClaimVerifier:
         total = len(board)
         row = board[board.player_id == pid]
         mp = im.t["impact_match_performances"]
-        mine = mp[(mp.player_id == pid) & (mp.role == role)]
+        mp = mp[mp.role == role]
         if lo is not None:
-            mine = mine[(mine.season >= lo) & (mine.season <= (hi or 10_000))]
+            mp = mp[(mp.season >= lo) & (mp.season <= (hi or 10_000))]
+        mine = mp[mp.player_id == pid]
         col = "clutch_wpa" if clutch else "wpa_added"
         n = len(mine)
         name = self._short(pid)
         label = "Clutch WPA" if clutch else "Total WPA"
-        se_tot = float(mine[col].std(ddof=1) * math.sqrt(n)) if n > 1 else float("nan")
+        rate = float(mine[col].mean()) if n else float("nan")
+        se = float(mine[col].std(ddof=1) / math.sqrt(n)) if n > 1 else float("nan")
+        se_tot = se * n                                   # the same error on the scale of his career total
         want = self._want(p)
-        edge, z_own, pv, rank_note = None, 0.0, 1.0, ""
+        avg = edge = None
+        z_own, pv, rank_note, in_tenth = 0.0, 1.0, "", False
         if row.empty:
-            verdict, conf, rank, val, z = "SMALL SAMPLE", "Low", None, float(mine[col].sum()), 0.0
+            verdict, conf, rank, val = "SMALL SAMPLE", "Low", None, float(mine[col].sum())
         else:
             rank = int(row.index[0]) + 1
             val = float(row.iloc[0][metric])
-            vals = board[metric].to_numpy()
-            z = float((val - vals.mean()) / vals.std()) if vals.std() > 0 else 0.0
-            # the test: is this player's total distinguishable from the field average, given how much
-            # the player's own match-to-match WPA swings? A rank alone cannot say, because WPA is noisy.
-            if np.isfinite(se_tot) and se_tot > 0:
-                z_own = float((val - vals.mean()) / se_tot)
+            f = mp[mp.player_id.isin(board.player_id)].groupby("player_id")[col].agg(["sum", "size", "std"])
+            avg, tau = self._field_spread(f)
+            if np.isfinite(se) and se > 0:
+                z_own = float((rate - avg) / se)
                 pv = _t_to_p(z_own, n)
             if want == 0:
                 verdict, conf = ("BUSTED", "High" if pv < 0.01 else "Medium") if pv < 0.05 else ("UNPROVEN", "Low")
             else:
                 # everything below is read in the claimed direction: "is clutch" looks up the table,
                 # "chokes under pressure" looks down it
-                ahead_of = float((vals < val).mean() if want > 0 else (vals > val).mean())
-                edge = float(np.quantile(vals, 0.90 if want > 0 else 0.10))      # where the claimed tenth starts
-                proven = pv < 0.05 and (val - vals.mean()) * want > 0
-                refuted = pv < 0.05 and (val - vals.mean()) * want < 0
-                reaches = np.isfinite(se_tot) and (val + want * 1.96 * se_tot - edge) * want >= 0
+                edge = avg + want * 1.2816 * tau          # where the claimed tenth of players starts, per match
+                in_tenth = (rate - edge) * want >= 0
+                proven = pv < 0.05 and (rate - avg) * want > 0
+                refuted = pv < 0.05 and (rate - avg) * want < 0
+                reaches = np.isfinite(se) and (rate + want * 1.96 * se - edge) * want >= 0
                 if proven:
-                    verdict = "CONFIRMED" if ahead_of >= 0.90 else "PARTIALLY TRUE"
-                    conf = "High" if ahead_of >= 0.97 and pv < 0.01 else "Medium"
+                    verdict = "CONFIRMED" if in_tenth else "PARTIALLY TRUE"
+                    conf = "High" if in_tenth and pv < 0.01 else "Medium"
                 elif refuted or not reaches:
                     # clearly on the wrong side of average, or measured tightly enough to rule out the claimed tenth
                     verdict, conf = "BUSTED", "High" if refuted else "Medium"
-                elif ahead_of >= 0.90:
-                    verdict, conf = "PARTIALLY TRUE", "Low"     # sits in the claimed tenth, but could be there by luck
+                elif in_tenth and pv < 0.20:
+                    verdict, conf = "PARTIALLY TRUE", "Low"     # looks like the claimed tenth, but luck could do it
                 else:
                     verdict, conf = "UNPROVEN", "Low"           # not shown special, not shown ordinary
                 if p["superlative"]:
                     # "the most clutch" is a claim about the end of the table, not about the claimed tenth
-                    field = mp[(mp.role == role) & mp.player_id.isin(board.player_id)]
-                    if lo is not None:
-                        field = field[(field.season >= lo) & (field.season <= (hi or 10_000))]
-                    f = field.groupby("player_id")[col].agg(["std", "size"])
                     plain = (verdict, conf)
                     verdict, conf, rank_note = self._superlative(
                         p, want, rank, board.set_index("player_id")[metric], f["std"] * np.sqrt(f["size"]), pid,
@@ -1639,28 +1803,40 @@ class ClaimVerifier:
                     if (verdict, conf) != plain:
                         edge = None                             # the tenth-of-the-field sentences no longer apply
         mean_val = float(board[metric].mean()) if total else None
+        par = n * avg if avg is not None else mean_val          # what the average player adds over as many matches
         leader = board.iloc[0] if total else None
         what = "clutch" if clutch else "overall impact"
+        tenth = "top" if want > 0 else "bottom"
         headline = (f"{verdict.title() if verdict != 'SMALL SAMPLE' else 'Small sample'}: {name} ranks #{rank} of "
-                    f"{total} qualified {'bowlers' if bowler else 'batters'} for {what} "
+                    f"{total} qualified {who}s for {what} "
                     f"({label} {val:+.2f}; leader {self._short(leader.player_id)} {leader[metric]:+.2f})."
                     if rank else f"Small sample: {name} has too few balls to be ranked.")
-        expl = (f"Win Probability Added (WPA) credits each ball with the change in win chances it caused; "
-                f"{'clutch WPA counts only high-leverage balls (win probability between 20% and 80%, or a tight death-overs chase)' if clutch else 'total WPA sums every ball'}. "
-                f"Across {n} matches {name} has added {val:+.2f} wins of {label.lower()}"
-                + (f" (95% CI {val - 1.96 * se_tot:+.2f} to {val + 1.96 * se_tot:+.2f})" if np.isfinite(se_tot) else "")
-                + f", against a qualified-player average of {mean_val:+.2f}; that is {abs(z):.1f} standard deviations "
-                f"{'above' if z >= 0 else 'below'} the field and ranks #{rank} of {total}."
-                + (f" That interval includes the field average and also reaches the "
-                   f"{'top' if want > 0 else 'bottom'} tenth of the field ({edge:+.2f} and {'up' if want > 0 else 'down'}), "
-                   f"so the numbers neither show {name} stands out here nor show the opposite."
-                   if verdict == "UNPROVEN" and edge is not None else "")
-                + (f" The rank is in the {'top' if want > 0 else 'bottom'} tenth, but the interval still includes the "
-                   f"field average, so luck alone could have put {name} there."
-                   if verdict == "PARTIALLY TRUE" and conf == "Low" and edge is not None else "")
-                + rank_note
-                if rank else
-                f"{name} has fewer than {QUALIFY_BALLS} balls in this role, so no ranking is possible.")
+        if rank:
+            expl = (f"Win Probability Added (WPA) credits each ball with the change in win chances it caused; "
+                    f"{'clutch WPA counts only high-leverage balls (win probability between 20% and 80%, or a tight death-overs chase)' if clutch else 'total WPA sums every ball'}. "
+                    f"Across {n} matches {name} has added {val:+.2f} wins of {label[0].lower() + label[1:]}"
+                    + (f" (95% CI {val - 1.96 * se_tot:+.2f} to {val + 1.96 * se_tot:+.2f})" if np.isfinite(se_tot) else "")
+                    + f", which ranks #{rank} of {total} by career total. Totals grow with matches played, so the "
+                    f"test is per match: {100 * rate:+.2f} wins per 100 matches against {100 * avg:+.2f} for the average "
+                    f"qualified {who}, who would have added {par:+.2f} over as many matches "
+                    f"(z = {z_own:.2f}, {self._fmt_p(pv)}).")
+            if edge is not None:
+                bar = (f"the {tenth} tenth of the field, which starts at {n * edge:+.2f} over {n} matches once luck "
+                       f"is taken out of the table")
+                if verdict == "UNPROVEN":
+                    expl += (f" That interval includes the average {who}'s figure and also reaches {bar}, so the "
+                             f"numbers neither show {name} stands out here nor show the opposite.")
+                elif verdict == "PARTIALLY TRUE" and conf == "Low":
+                    expl += (f" His figure sits in {bar}, but the interval still includes the average {who}'s, so "
+                             f"luck alone could have put {name} there.")
+                elif verdict == "PARTIALLY TRUE":
+                    expl += (f" That is reliably {'above' if want > 0 else 'below'} the average {who}, but short of {bar}.")
+                elif verdict == "BUSTED" and conf == "Medium":
+                    expl += (f" Even the {'top' if want > 0 else 'bottom'} of that interval falls short of {bar}, so "
+                             f"the record is tight enough to rule the claim out.")
+            expl += rank_note
+        else:
+            expl = f"{name} has fewer than {QUALIFY_BALLS} balls in this role, so no ranking is possible."
         top = board.head(8)
         chart = [{"label": self._short(r.player_id) if r.player_id in self.pl.index else r.full_name,
                   "value": _r(getattr(r, metric), 2), "baseline": _r(mean_val, 2), "sample": int(r.matches),
@@ -1674,8 +1850,9 @@ class ClaimVerifier:
             r = row.iloc[0]
             other = "total_wpa" if clutch else "clutch_wpa"
             secs = [
+                # the figure the verdict is judged on, per 100 matches so it is not a row of zeros
+                _metric(f"{label} per 100 matches", 100 * rate, 100 * avg, nd=2),
                 _metric("Total WPA" if clutch else "Clutch WPA", r[other], board[other].mean(), nd=2),
-                _metric("WPA per match", r.wpa_per_match, board.wpa_per_match.mean(), nd=3),
                 _metric("Runs above average" if not bowler else "Runs saved above average",
                         r["batting_raa" if not bowler else "bowling_raa"],
                         board["batting_raa" if not bowler else "bowling_raa"].mean()),
@@ -1683,7 +1860,7 @@ class ClaimVerifier:
             ]
         return self._result(
             {"player": self._name(pid), "player_id": pid, "role": role, "bowling_type": None, "ground": None},
-            p["hypothesis"], verdict, conf, headline, expl, _metric(label, val, mean_val, nd=2), secs,
+            p["hypothesis"], verdict, conf, headline, expl, _metric(label, val, par, nd=2), secs,
             {"sample_size": n, "sample_unit": "matches", "p_value": _r(pv, 4), "z_score": _r(z_own, 2),
              "ci_low": _r(val - 1.96 * se_tot, 2) if np.isfinite(se_tot) else None,
              "ci_high": _r(val + 1.96 * se_tot, 2) if np.isfinite(se_tot) else None},

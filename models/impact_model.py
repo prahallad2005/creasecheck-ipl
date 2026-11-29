@@ -61,6 +61,12 @@ def _expected(df: pd.DataFrame, value: np.ndarray, balls: np.ndarray) -> np.ndar
     the bowler runs but is not a ball, so it adds to `value` and nothing to `balls`. Counting it as a
     ball would hand a bowler an average ball's worth of expected runs for every wide he bowls, and
     make wide-prone bowlers look better than their economy rate.
+
+    A ground's rate is pulled toward the all-grounds rate for the same era, innings, phase and wickets
+    down, more strongly the fewer balls the ground has. That pull moves busy and quiet grounds by
+    different amounts, so the expected figures would add up to slightly more or less than what was
+    really scored. They are scaled back inside each of those all-grounds contexts, so "average" means
+    exactly average there: runs above average sum to zero across everyone who played in it.
     """
     fine = ["era_bucket", "venue_canonical", "innings", "phase", "wb"]
     coarse = ["era_bucket", "innings", "phase", "wb"]
@@ -69,8 +75,11 @@ def _expected(df: pd.DataFrame, value: np.ndarray, balls: np.ndarray) -> np.ndar
     par = sub.groupby(coarse)[["v", "b"]].sum()
     par_rate = par.v / par.b.clip(lower=1)
     cell = sub.groupby(fine)[["v", "b"]].sum()
-    parent_for_cell = par_rate.reindex(pd.MultiIndex.from_frame(cell.index.to_frame(index=False)[coarse])).to_numpy()
-    rate = (cell.v + XR_SMOOTHING_BALLS * parent_for_cell) / (cell.b + XR_SMOOTHING_BALLS)
+    parent_of_cell = pd.MultiIndex.from_frame(cell.index.to_frame(index=False)[coarse])
+    rate = (cell.v + XR_SMOOTHING_BALLS * par_rate.reindex(parent_of_cell).to_numpy()) / (cell.b + XR_SMOOTHING_BALLS)
+    smoothed = (rate * cell.b).groupby(level=coarse).sum()
+    scale = (par.v / smoothed.where(smoothed > 0)).fillna(1.0)
+    rate = rate * scale.reindex(parent_of_cell).to_numpy()
     return rate.reindex(pd.MultiIndex.from_frame(df[fine])).to_numpy() * balls
 
 

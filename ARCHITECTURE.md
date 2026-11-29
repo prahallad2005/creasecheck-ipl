@@ -280,7 +280,7 @@ All endpoints return JSON. CORS enabled for `http://localhost:5173` and `http://
 
 ### A. Context-Adjusted Impact & Win Probability Added (`models/impact_model.py`)
 
-Computes delivery-level Expected Runs (`xR`) and Expected Wickets (`xW`) conditioned on `(era_bucket, venue_canonical, innings, phase, wickets_bucket)` and ball-by-ball **Win Probability Added (`WPA`)** using `WinProbabilityModel`.
+Computes delivery-level Expected Runs (`xR`) and Expected Wickets (`xW`) conditioned on `(era_bucket, venue_canonical, innings, phase, wickets_bucket)` and ball-by-ball **Win Probability Added (`WPA`)** using `WinProbabilityModel`. Per-ground `xR` cells are shrunk toward the all-grounds cell and then rescaled so that expected runs sum to actual runs inside each `(era_bucket, innings, phase, wickets_bucket)` context: league-wide runs above average are exactly zero.
 
 - `class ImpactModel`
 - `train(db_path: str, win_prob_model: WinProbabilityModel, out_dir: str) -> dict`

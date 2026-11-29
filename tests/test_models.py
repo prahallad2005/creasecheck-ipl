@@ -259,8 +259,17 @@ class TestImpact:
         assert (g.runs - g.xr).tolist() == pytest.approx([-1.5, 1.5])
         assert d.loc[d.legal == 0, "xr"].eq(0).all()
 
+        # A ground's rate is pulled toward the all-grounds rate, harder the fewer balls it has. The pull
+        # must not create or destroy runs: across the grounds, expected still adds up to what was scored.
+        two = pd.DataFrame([dict(ctx, venue_canonical="big", runs=2.0, legal=1.0)] * 300
+                           + [dict(ctx, venue_canonical="small", runs=0.5, legal=1.0)] * 30)
+        two["xr"] = _expected(two, two.runs.to_numpy(), two.legal.to_numpy())
+        per = two.groupby("venue_canonical").xr.mean()
+        assert two.xr.sum() == pytest.approx(two.runs.sum())
+        assert 0.5 < per["small"] < per["big"] < 2.0
+
         bowl = im.t["impact_bowling"]
-        assert bowl.xr.sum() == pytest.approx(bowl.runs_conceded.sum(), rel=0.005)   # the league is average
+        assert bowl.xr.sum() == pytest.approx(bowl.runs_conceded.sum(), rel=1e-6)    # the league is exactly average
         q = bowl[bowl.balls >= 250]
         assert np.allclose(q.expected_econ, 6 * q.xr / q.balls)
         assert np.allclose(q.extras_per_ball, q.extras / q.balls)
@@ -661,6 +670,171 @@ class TestClaimVerifier:
         per = rest.groupby("season").apply(econ, include_groups=False).reindex(w.index)
         assert r["primary_metric"]["baseline"] == pytest.approx((per * w).sum() / w.sum(), abs=0.006)
         assert r["statistics"]["sample_size"] == mine.is_legal_ball.sum()
+
+    def test_every_dismissal_rides_on_a_ball_the_batter_faced(self, cv):
+        """A batting average divides by every way of getting out, and about one dismissal in 24 is not on a
+        ball the batter faced (run out at the other end, stumped off a wide). Each is carried back to his
+        last ball faced, so rates per ball faced stay honest. Against one bowler or one kind of bowling
+        only the wickets credited to the bowler count: a run-out says nothing about the bowling."""
+        def ball(bat, bowl, phase, faced, out=None, kind=None, credit=False):
+            return dict(mcode=0, innings=1, batter_id=bat, bowler_id=bowl, phase=phase, is_batter_ball=faced,
+                        player_out_id=out, wicket_kind=kind, is_bowler_wicket=credit)
+        toy = pd.DataFrame([
+            ball("a", "x", "P", True),
+            ball("b", "y", "P", True),
+            ball("b", "x", "M", True, "a", "run out"),                  # a, at the other end: to his last ball faced
+            ball("b", "y", "M", False, "b", "stumped", True),           # off a wide
+            ball("c", "x", "D", True, "c", "bowled", True),
+            ball("d", "x", "D", False, "d", "run out"),                 # never faced a ball: nowhere to put it
+            ball("e", "y", "D", True, "e", "retired hurt"),             # not a dismissal
+        ])
+        out, bout = cv._dismissals_on_faced_balls(toy)
+        assert out.tolist() == [1, 0, 1, 0, 1, 0, 0]
+        assert bout.tolist() == [0, 1, 0, 0, 1, 0, 0]                  # b's stumping: his last ball faced from y
+
+        d = cv.d
+        gone = d.player_out_id.notna() & ~d.wicket_kind.isin(["retired hurt", "retired not out"])
+        assert d.loc[~d.is_batter_ball, "out"].sum() == 0 and d.out.max() == 1
+        assert 0 <= gone.sum() - d.out.sum() <= 60                     # only those out before facing a ball
+        assert 0 <= d.is_bowler_wicket.sum() - d.bout.sum() <= 10
+        here = cv.bat[(cv.bat.batter_id == KOHLI) & (cv.bat.venue_canonical == CHINNASWAMY)]
+        raw = int((gone & (d.player_out_id == KOHLI) & (d.venue_canonical == CHINNASWAMY)).sum())
+        assert here.out.sum() == raw >= 84
+        assert here.out.sum() > (here.wicket_kind.notna() & (here.player_out_id == KOHLI)).sum()   # some were folded in
+        r = cv.verify_claim("Kohli loves batting at the Chinnaswamy")
+        avg = next(m for m in r["secondary_metrics"] if m["label"] == "Average")
+        assert avg["actual"] == pytest.approx(here.rpb.sum() / raw, abs=0.06)
+        # a claim about a kind of bowling counts the bowler's wickets only, and says so
+        spin = cv.verify_claim("Kohli struggles against left-arm spin")
+        assert "run-outs not counted" in spin["explanation"]
+
+    def test_ground_style_gap_is_like_for_like(self, cv):
+        """Spin is bowled mostly in the middle overs and pace at the death, so "spin is cheaper here" has to
+        be read inside the same phase of the innings. In this toy every middle-overs ball costs 1 and every
+        death ball costs 2, whoever bowls it and wherever: spin looks 0.8 a ball cheaper than pace at the
+        ground only because it bowls the middle overs there. Like for like there is no gap at all."""
+        def balls(mid, death, first_match, extra=0.0):
+            n = mid + death
+            return pd.DataFrame({"season": 2024, "phase": ["Middle"] * mid + ["Death"] * death,
+                                 "mcode": first_match + np.arange(n) % 4,
+                                 "brun": np.r_[np.full(mid, 1.0), np.full(death, 2.0)] + extra})
+        g = {"fh": balls(90, 10, 0), "oh": balls(10, 90, 0), "fr": balls(50, 50, 4), "or": balls(50, 50, 4)}
+        assert g["fh"].brun.mean() - g["oh"].brun.mean() == pytest.approx(-0.8)
+        shift, se, like, n = cv._style_shift(g, "brun")
+        assert shift == pytest.approx(0.0, abs=1e-12) and se == pytest.approx(0.0, abs=1e-12) and n == 100
+        assert like["fh"] == pytest.approx(like["oh"]) == pytest.approx(1.5)
+        # a real edge of 0.3 a ball for the favoured style here comes through whole
+        g["fh"] = balls(90, 10, 0, extra=0.3)
+        assert cv._style_shift(g, "brun")[0] == pytest.approx(0.3)
+        # on the real balls the as-bowled gap overstates Chepauk's help to spin; the verdict uses like for like
+        r = cv.verify_claim("Chepauk is a spinners' paradise")
+        sec = {m["label"]: m for m in r["secondary_metrics"]}
+        raw_gap = sec["Spin economy as bowled"]["actual"] - 6 * cv.bowl[
+            (cv.bowl.venue_canonical == r["parsed_intent"]["entities"]["ground"])
+            & (cv.bowl.bowling_category == "Pace")].brun.mean()
+        assert raw_gap < r["primary_metric"]["actual"] < 0
+        assert r["statistics"]["ci_low"] < r["primary_metric"]["actual"] < r["statistics"]["ci_high"]
+
+    def test_ground_style_error_bar_matches_a_match_bootstrap(self, cv):
+        """The like-for-like shift's error bar against 1,000 re-draws of whole matches, at the ground and
+        away from it, with the cells and their weights worked out afresh on every draw."""
+        rng = np.random.default_rng(5)
+        sc = cv.bowl[cv.bowl.bowling_category.isin(["Pace", "Spin"])]
+        phase_no = {ph: i for i, ph in enumerate(sc.phase.astype(str).unique())}
+        key = lambda x: x.season.to_numpy(int) * 10 + x.phase.astype(str).map(phase_no).to_numpy(int)
+        for ground in (WANKHEDE, CHINNASWAMY):
+            here, rest = sc[sc.venue_canonical == ground], sc[sc.venue_canonical != ground]
+            rest = rest[rest.season.isin(here.season.unique())]
+            groups = {"fh": here[here.bowling_category == "Spin"], "oh": here[here.bowling_category != "Spin"],
+                      "fr": rest[rest.bowling_category == "Spin"], "or": rest[rest.bowling_category != "Spin"]}
+            cells = np.unique(np.concatenate([key(x) for x in groups.values()]))
+            C, n, v = len(cells), {}, {}
+            for side, frame in (("h", here), ("r", rest)):
+                m = np.unique(frame.mcode)
+                W = rng.multinomial(len(m), np.full(len(m), 1 / len(m)), size=1000).astype(float)
+                for k in ("f" + side, "o" + side):                   # one row per match, one column per cell
+                    x = groups[k]
+                    at = np.searchsorted(m, x.mcode) * C + np.searchsorted(cells, key(x))
+                    n[k] = W @ np.bincount(at, minlength=len(m) * C).reshape(len(m), C)
+                    v[k] = W @ np.bincount(at, weights=x.brun.to_numpy(float), minlength=len(m) * C).reshape(len(m), C)
+            ok = np.all([n[k] > 0 for k in n], axis=0)
+            mean = {k: np.where(ok, v[k] / np.maximum(n[k], 1), 0.0) for k in n}
+            w = np.where(ok, 1 / (1 / np.maximum(n["fh"], 1e-9) + 1 / np.maximum(n["oh"], 1e-9)), 0.0)
+            w = w / w.sum(1, keepdims=True)
+            shift = (w * ((mean["fh"] - mean["oh"]) - (mean["fr"] - mean["or"]))).sum(1)
+            assert cv._style_shift(groups, "brun")[1] == pytest.approx(shift.std(ddof=1), rel=0.15), ground
+
+    def test_innings_split_needs_runs_and_average_to_agree(self, cv):
+        """A chase that is won stops the innings, so a batter who sees chases home scores fewer runs an
+        innings there without being any worse at it; his average (runs per dismissal) shows that. None of
+        the 200 busiest batters has the two far enough apart to matter, so Kohli's own balls are re-scored
+        here: two runs a ball batting first, half a run a ball chasing."""
+        import copy
+        mine = cv.bat[cv.bat.batter_id == KOHLI].copy()
+        first = mine.innings == 1
+        last_ball = mine.groupby(["match_id", "innings"]).cumcount(ascending=False) == 0
+        mine["rpb"] = np.where(first, 2.0, 0.5)
+        doctored = copy.copy(cv)
+
+        def verdicts(out):
+            doctored.bat = pd.concat([cv.bat[cv.bat.batter_id != KOHLI], mine.assign(out=out.astype(int))])
+            return [doctored.verify_claim(s) for s in ("Kohli is better batting first", "Kohli is better when chasing")]
+
+        # out at the end of every innings: the average tells the same story as runs an innings
+        agree = verdicts(last_ball)
+        assert all(r["parsed_intent"]["claim_type"] == "player_innings_split" for r in agree)
+        assert [r["verdict"] for r in agree] == ["CONFIRMED", "BUSTED"]
+        assert "scores" in agree[0]["headline"] and "point opposite ways" not in agree[0]["explanation"]
+        # out only once in all his chases: his chasing average is now far the higher, so neither is called
+        one_chase = mine.match_id[~first].iloc[0]
+        for r in verdicts(last_ball & (first | (mine.match_id == one_chase))):
+            assert (r["verdict"], r["confidence"]) == ("UNPROVEN", "Low")
+            assert "point opposite ways" in r["explanation"]
+
+    def test_clutch_is_judged_per_match(self, cv, im):
+        """A career total grows with matches played, so "is he clutch" is asked of his figure per match
+        against the average qualified player's, and "the top tenth" is where it would start if every
+        player's luck were taken out of the table."""
+        # three players at +0.1, 0 and -0.1 a match over 100 matches each; one more with a single match
+        f = pd.DataFrame({"sum": [10.0, 0.0, -10.0, 5.0], "size": [100, 100, 100, 1]})
+        avg, tau = cv._field_spread(f.assign(std=[0.5, 0.5, 0.5, np.nan]))
+        assert avg == pytest.approx(0.0)
+        assert tau == pytest.approx(np.sqrt(0.01 - 0.5 ** 2 / 100))       # spread of rates less the luck in each
+        assert cv._field_spread(f.assign(std=[2.0, 2.0, 2.0, np.nan]))[1] == 0.0    # luck alone explains the table
+
+        r = cv.verify_claim("Dhoni is clutch")
+        mp = im.t["impact_match_performances"]
+        mine = mp[(mp.player_id == DHONI) & (mp.role == "batting")].clutch_wpa
+        n = len(mine)
+        per100 = next(m for m in r["secondary_metrics"] if m["label"] == "Clutch WPA per 100 matches")
+        assert r["statistics"]["sample_size"] == n
+        assert per100["actual"] == pytest.approx(100 * mine.mean(), abs=0.006)
+        # the baseline beside his career total is what the average qualified batter adds over as many matches
+        assert r["primary_metric"]["baseline"] == pytest.approx(n * per100["baseline"] / 100, abs=0.02)
+        z = (mine.mean() - per100["baseline"] / 100) / (mine.std(ddof=1) / np.sqrt(n))
+        assert r["statistics"]["z_score"] == pytest.approx(z, abs=0.03)
+        # 13th of 208 on career total, but that is 263 matches' worth: not shown to be clutch, and no choker
+        assert cv.verify_claim("Kohli is clutch")["verdict"] in ("UNPROVEN", "PARTIALLY TRUE")
+        assert cv.verify_claim("Kohli chokes under pressure")["verdict"] == "BUSTED"
+
+    def test_a_count_of_wins_is_counted_in_whole_matches(self, cv):
+        """Toss and chasing claims rest on a count of wins in as few as 15 matches. Read straight off the
+        bell curve, 10 toss wins in 15 look like p = 0.20, enough for "partially true"; counted exactly it
+        is 0.30. With half a match taken off the gap the curve agrees with the exact count, and a ground
+        where the toss does nothing is told it helps less than one time in ten."""
+        from scipy import stats
+
+        from models.claim_verifier import MIN_MATCHES, _count_z, _z_to_p
+        assert _z_to_p(_count_z(10, 15, 0.5)) == pytest.approx(0.30, abs=0.005)
+        assert _count_z(7.5, 15, 0.5) == 0.0 and _count_z(5, 15, 0.5) == -_count_z(10, 15, 0.5)
+        for n in (15, 20, 30, 60, 130):
+            said = {"CONFIRMED": 0.0, "PARTIALLY TRUE": 0.0, "UNPROVEN": 0.0, "BUSTED": 0.0}
+            for k in range(n + 1):
+                pv = _z_to_p(_count_z(k, n, 0.5))
+                assert pv == pytest.approx(stats.binomtest(k, n, 0.5).pvalue, abs=0.02), (k, n)
+                verdict, _ = cv._decide(n, MIN_MATCHES, (k / n - 0.5) / 0.5, pv, 1, floor=0.10)
+                said[verdict] += stats.binom.pmf(k, n, 0.5)
+            assert said["CONFIRMED"] <= 0.025 and said["CONFIRMED"] + said["PARTIALLY TRUE"] <= 0.10, (n, said)
 
     def test_stratified_baseline(self):
         """The baseline is re-weighted to group A's mix: A is 3/4 powerplay, so the pool counts 3/4 too."""

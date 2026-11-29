@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-11-29T04:20:33",
+  "generated_at": "2026-11-29T17:36:21",
   "evaluation": "chronological holdout: a copy fitted on seasons <= 2023 is scored on 2024 onward; the saved models are then refitted on every season",
   "win_probability": {
     "train_seasons": [
@@ -485,8 +485,8 @@
     {
       "claim": "Chepauk is a spinners' paradise",
       "claim_type": "ground_pace_vs_spin",
-      "verdict": "CONFIRMED",
-      "confidence": "High"
+      "verdict": "UNPROVEN",
+      "confidence": "Medium"
     },
     {
       "claim": "Teams love chasing at the Chinnaswamy",
@@ -538,9 +538,9 @@
     }
   ],
   "train_seconds": {
-    "win_probability": 72.8,
-    "matchup": 6.8,
-    "impact": 21.9,
-    "claim_verifier_featured": 5.7
+    "win_probability": 156.5,
+    "matchup": 10.0,
+    "impact": 46.9,
+    "claim_verifier_featured": 9.6
   }
 }
