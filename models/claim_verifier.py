@@ -349,8 +349,10 @@ class ClaimVerifier:
         d["six"] = d["is_six"].astype(float)
         d["bwk"] = d["is_bowler_wicket"].astype(float)
         d["brun"] = d["bowler_runs"].astype(float)
+        d["rt"] = d["runs_total"].astype(float)
         self.d = d
         self.bat = d[d.is_batter_ball]
+        self.bowl = self._per_legal_ball(d)
         self.matches = load_matches(db_path)
         pl = load_players(db_path).set_index("player_id")
         self.pl = pl
@@ -361,6 +363,27 @@ class ClaimVerifier:
         self._featured: list[dict] | None = None
 
     # ------------------------------------------------------------------ aliases
+    @staticmethod
+    def _per_legal_ball(d: pd.DataFrame) -> pd.DataFrame:
+        """One row per legal ball, carrying what the wides and no-balls bowled before it cost.
+
+        An over is six legal balls however many deliveries it takes, so economy is runs per legal ball.
+        Averaging over deliveries flatters a bowler who bowls wides, because each wide is one more
+        "ball" to spread the runs over, and two bowlers cannot then be compared on one scale. With the
+        extras folded into the legal ball that followed them, six times the plain mean of `brun` is the
+        economy rate and 1 / mean of `bwk` is balls per wicket, so _Cmp and _rank apply as they are.
+        """
+        spell = [d.mcode, d.innings, d.bowler_id]          # rows arrive ball by ball, so "next" is in the same over
+        legal = d.is_legal_ball.astype(int)
+        before = legal.groupby(spell, sort=False).cumsum() - legal      # legal balls he has already bowled
+        last = legal.groupby(spell, sort=False).transform("sum") - 1
+        # a wide that ends the innings has no ball after it: it joins the bowler's last legal ball instead
+        slot = np.minimum(before, last).rename("slot")
+        cols = ["brun", "bwk", "rt"]
+        out = d[d.is_legal_ball].copy()
+        out[cols] = d[cols].groupby(spell + [slot], sort=False).transform("sum")[d.is_legal_ball]
+        return out
+
     def _build_aliases(self) -> None:
         involved = set(self.bat_balls[self.bat_balls >= 30].index) | set(self.bowl_balls[self.bowl_balls >= 30].index)
         alias: dict[str, str] = {}
@@ -831,18 +854,18 @@ class ClaimVerifier:
     def _bowler_at_ground(self, p: dict) -> dict:
         pid = p["players"][0]
         g = p["ground"]
-        mine = self._scope(self.d[self.d.bowler_id == pid], p, ground=False)
+        mine = self._scope(self.bowl[self.bowl.bowler_id == pid], p, ground=False)
         here, away = mine[mine.venue_canonical == g], mine[mine.venue_canonical != g]
         c = _Cmp(here, away, "brun", ["season"])
         w = _Cmp(here, away, "bwk", ["season"])
         want = self._want(p)
         verdict, conf = self._decide(c.n, MIN_BALLS, c.rel, c.p, -want, sec=[(w.rel, w.p, want)])
         name, gname = self._short(pid), g.split(",")[0]
-        econ = lambda x: 6 * x * len(here) / max(here.is_legal_ball.sum(), 1)
+        econ = lambda x: 6 * x
         headline = (f"{verdict.title() if verdict != 'SMALL SAMPLE' else 'Small sample'}: {name} concedes "
-                    f"{econ(c.a):.2f} an over at {gname} vs {econ(c.b):.2f} elsewhere ({c.n} deliveries).")
-        expl = (f"Over {c.n} deliveries at {gname}, {name} concedes {econ(c.a):.2f} runs an over and takes a wicket "
-                f"every {1 / w.a:.0f} balls" if w.a > 0 else f"Over {c.n} deliveries at {gname}, {name} concedes "
+                    f"{econ(c.a):.2f} an over at {gname} vs {econ(c.b):.2f} elsewhere ({c.n} balls).")
+        expl = (f"Over {c.n} balls at {gname}, {name} concedes {econ(c.a):.2f} runs an over and takes a wicket "
+                f"every {1 / w.a:.0f} balls" if w.a > 0 else f"Over {c.n} balls at {gname}, {name} concedes "
                 f"{econ(c.a):.2f} an over")
         expl += f", against a season-matched {econ(c.b):.2f} elsewhere (z = {c.z:.2f}, {self._fmt_p(c.p)})."
         top = mine.groupby("venue_canonical").agg(n=("brun", "size"), r=("brun", "mean")).query("n >= 60")
@@ -854,7 +877,7 @@ class ClaimVerifier:
             p["hypothesis"], verdict, conf, headline, expl,
             _metric("Economy", econ(c.a), econ(c.b), nd=2),
             [_metric("Balls per Wicket", 1 / w.a if w.a > 0 else None, 1 / w.b if w.b > 0 else None)],
-            self._stat_block(c.n, "deliveries", c.z, c.p, c.a, c.se_a, 6), chart, "Runs per 6 deliveries")
+            self._stat_block(c.n, "balls", c.z, c.p, c.a, c.se_a, 6), chart, "Economy (runs per over)")
 
     def _rank(self, df: pd.DataFrame, key: str, val: str, min_n: int, higher_better: bool, pid: str):
         """Rank on an era-adjusted rate: each ball minus that season's average, added back
@@ -1007,15 +1030,14 @@ class ClaimVerifier:
     def _bowler_in_phase(self, p: dict) -> dict:
         pid = p["players"][0]
         ph = p["phase"]
-        scope = self._scope(self.d, p)
+        scope = self._scope(self.bowl, p)
         mine = scope[scope.bowler_id == pid]
         others = scope[scope.bowler_id != pid]
         c = _Cmp(mine, others, "brun", ["season"])
         w = _Cmp(mine, others, "bwk", ["season"])
         dot = _Cmp(mine, others, "isdot", ["season"])
         want = self._want(p)
-        legal_ratio = len(mine) / max(mine.is_legal_ball.sum(), 1)
-        econ_a, econ_b = 6 * c.a * legal_ratio, 6 * c.b * legal_ratio
+        econ_a, econ_b = 6 * c.a, 6 * c.b
         min_q = 300
         agg, rank = self._rank(scope, "bowler_id", "brun", min_q, False, pid)
         rank_note = ""
@@ -1024,22 +1046,21 @@ class ClaimVerifier:
             verdict, conf, rank_note = self._superlative(p, want, rank, agg.m, agg.se, pid, False, c.n, MIN_BALLS,
                                                          (verdict, conf))
         name = self._short(pid)
-        rank_txt = (f"ranks #{rank} of {len(agg)} bowlers with {min_q}+ {ph.lower()} deliveries by era-adjusted economy"
-                    if rank else "is not ranked (too few deliveries)")
+        rank_txt = (f"ranks #{rank} of {len(agg)} bowlers with {min_q}+ {ph.lower()} balls by era-adjusted economy"
+                    if rank else "is not ranked (too few balls)")
         headline = (f"{verdict.title() if verdict != 'SMALL SAMPLE' else 'Small sample'}: {name} concedes "
                     f"{econ_a:.2f} an over in the {ph.lower()} overs vs a league {econ_b:.2f}, and {rank_txt}.")
-        expl = (f"In {c.n} {ph.lower()}-over deliveries {name} concedes {econ_a:.2f} runs an over and takes a wicket "
+        expl = (f"In {c.n} {ph.lower()}-over balls {name} concedes {econ_a:.2f} runs an over and takes a wicket "
                 f"every {1 / w.a:.0f} balls, against {econ_b:.2f} and every {1 / w.b:.0f} balls for other bowlers in the "
                 f"same phase and seasons (z = {c.z:.2f}, {self._fmt_p(c.p)}). He {rank_txt}."
-                if w.a > 0 else f"In {c.n} deliveries {name} concedes {econ_a:.2f} vs {econ_b:.2f} "
+                if w.a > 0 else f"In {c.n} balls {name} concedes {econ_a:.2f} vs {econ_b:.2f} "
                 f"(z = {c.z:.2f}, {self._fmt_p(c.p)}).")
         expl += rank_note
         top = agg.head(8).copy()
         if pid not in top.index and pid in agg.index:
             top.loc[pid] = agg.loc[pid]
-        lr_all = len(scope) / max(scope.is_legal_ball.sum(), 1)
-        lg_all = 6 * scope.brun.mean() * lr_all
-        chart = [{"label": self._short(i), "value": _r(6 * r.m * lr_all, 2), "baseline": _r(lg_all, 2),
+        lg_all = 6 * scope.brun.mean()
+        chart = [{"label": self._short(i), "value": _r(6 * r.m, 2), "baseline": _r(lg_all, 2),
                   "sample": int(r.n), "highlight": i == pid} for i, r in top.iterrows()]
         return self._result(
             {"player": self._name(pid), "player_id": pid, "phase": ph, "bowling_type": None, "ground": p["ground"]},
@@ -1047,8 +1068,7 @@ class ClaimVerifier:
             [_metric("Balls per Wicket", 1 / w.a if w.a > 0 else None, 1 / w.b if w.b > 0 else None),
              _metric("Dot Ball %", 100 * dot.a, 100 * dot.b, "%"),
              {"label": "Rank", "actual": rank, "baseline": len(agg), "delta": None, "unit": ""}],
-            self._stat_block(c.n, "deliveries", c.z, c.p, c.a, c.se_a, 6 * legal_ratio), chart,
-            "Era-adjusted Economy")
+            self._stat_block(c.n, "balls", c.z, c.p, c.a, c.se_a, 6), chart, "Era-adjusted Economy")
 
     def _innings_split(self, p: dict) -> dict:
         pid = p["players"][0]
@@ -1293,7 +1313,7 @@ class ClaimVerifier:
         else:
             fav = "Spin" if re.search(r"\b(spin|turn|turner|spinners?|slow)\w*", t) else "Pace"
         fav_cat = fav if fav in ("Pace", "Spin") else CATEGORY_OF[fav]
-        scope = self._scope(self.d, p, ground=False, phase=True)
+        scope = self._scope(self.bowl, p, ground=False, phase=True)
         scope = scope[scope.bowling_category.isin(["Pace", "Spin"])]
         here, rest = scope[scope.venue_canonical == g], scope[scope.venue_canonical != g]
         rest = rest[rest.season.isin(here.season.unique())]
@@ -1301,7 +1321,7 @@ class ClaimVerifier:
         o_mask = lambda df: df.bowling_category != fav_cat if fav in ("Pace", "Spin") else ~self._bowl_mask(df, fav)
         fh, oh = here[f_mask(here)], here[o_mask(here)]
         fr, orr = rest[f_mask(rest)], rest[o_mask(rest)]
-        # difference in differences of runs per delivery: (fav - other) here minus (fav - other) elsewhere
+        # difference in differences of runs per legal ball: (fav - other) here minus (fav - other) elsewhere
         gap_here = fh.brun.mean() - oh.brun.mean()
         gap_rest = fr.brun.mean() - orr.brun.mean()
         # a turning pitch moves every ball bowled on it, so the error is taken across matches (see _Cmp)
@@ -1324,14 +1344,14 @@ class ClaimVerifier:
         lab = self._bowl_label(fav)
         share_here = len(fh) / max(len(here), 1)
         share_rest = len(fr) / max(len(rest), 1)
-        econ = lambda x: 6 * x.brun.sum() / max(x.is_legal_ball.sum(), 1)
+        econ = lambda x: 6 * x.brun.sum() / max(len(x), 1)
         headline = (f"{verdict.title() if verdict != 'SMALL SAMPLE' else 'Small sample'}: {lab} goes for "
                     f"{econ(fh):.2f} an over at {gname} vs {econ(oh):.2f} for the rest; league-wide the gap is "
                     f"{econ(fr) - econ(orr):+.2f}.")
         expl = (f"At {gname}, {lab} concedes {econ(fh):.2f} runs an over and the other styles {econ(oh):.2f} "
                 f"(a gap of {econ(fh) - econ(oh):+.2f}); at other grounds in the same seasons the gap is "
                 f"{econ(fr) - econ(orr):+.2f}, so the ground shifts it by {6 * did:+.2f} runs an over "
-                f"(z = {z:.2f}, {self._fmt_p(pv)}). {lab.capitalize()} bowls {100 * share_here:.0f}% of deliveries here "
+                f"(z = {z:.2f}, {self._fmt_p(pv)}). {lab.capitalize()} bowls {100 * share_here:.0f}% of the balls here "
                 f"vs {100 * share_rest:.0f}% elsewhere, and takes wickets {abs(100 * wk_f):.0f}% "
                 f"{'more' if wk_f >= 0 else 'less'} often than it does elsewhere.")
         chart = []
@@ -1348,8 +1368,8 @@ class ClaimVerifier:
              _metric("Other styles economy", econ(oh), econ(orr), nd=2),
              _metric(f"{lab.capitalize()} balls per wicket", 1 / fh.bwk.mean() if fh.bwk.mean() else None,
                      1 / fr.bwk.mean() if fr.bwk.mean() else None),
-             _metric(f"{lab.capitalize()} share of deliveries", 100 * share_here, 100 * share_rest, "%")],
-            {"sample_size": int(len(fh)), "sample_unit": "deliveries", "p_value": _r(pv, 4), "z_score": _r(z, 2),
+             _metric(f"{lab.capitalize()} share of balls", 100 * share_here, 100 * share_rest, "%")],
+            {"sample_size": int(len(fh)), "sample_unit": "balls", "p_value": _r(pv, 4), "z_score": _r(z, 2),
              "ci_low": _r(6 * (did - 1.96 * se), 2), "ci_high": _r(6 * (did + 1.96 * se), 2)},
             chart, "Economy (runs per over)")
 
@@ -1390,15 +1410,11 @@ class ClaimVerifier:
         split = years[0] if years and not (p["seasons"] and p["seasons"][0] == 0) else 2023
         if p["seasons"] and p["seasons"][0] == 0:
             split = p["seasons"][1] + 1
-        d = self.d if not p["phase"] else self.d[self.d.phase == p["phase"]]
-        legal_ratio = len(d) / max(d.is_legal_ball.sum(), 1)
+        d = self.bowl if not p["phase"] else self.bowl[self.bowl.phase == p["phase"]]
         new, old = d[d.season >= split], d[d.season < split]
-        new = new.assign(rt=new.runs_total.astype(float))
-        old = old.assign(rt=old.runs_total.astype(float))
         c = _Cmp(new, old, "rt", None)
-        rpo_new = 6 * new.rt.sum() / max(new.is_legal_ball.sum(), 1)
-        rpo_old = 6 * old.rt.sum() / max(old.is_legal_ball.sum(), 1)
-        rel = rpo_new / rpo_old - 1
+        rpo_new, rpo_old = 6 * c.a, 6 * c.b
+        rel = rpo_new / rpo_old - 1 if rpo_old else 0.0
         want = self._want(p)
         verdict, conf = self._decide(c.n, 5000, rel, c.p, want)
         m = self.matches
@@ -1413,9 +1429,9 @@ class ClaimVerifier:
                 f"200 vs {100 * (i1o >= 200).mean():.0f}% before.")
         chart = []
         for s, g in d.groupby("season"):
-            chart.append({"label": str(int(s)), "value": _r(6 * g.runs_total.sum() / max(g.is_legal_ball.sum(), 1), 2),
-                          "baseline": _r(rpo_old, 2), "sample": int(g.is_legal_ball.sum()), "highlight": s >= split})
-        se_rpo = c.se_a * 6 * legal_ratio
+            chart.append({"label": str(int(s)), "value": _r(6 * g.rt.mean(), 2),
+                          "baseline": _r(rpo_old, 2), "sample": len(g), "highlight": s >= split})
+        se_rpo = c.se_a * 6
         return self._result(
             {"player": None, "ground": None, "bowling_type": None, "seasons": [split, int(self.d.season.max())]},
             p["hypothesis"], verdict, conf, headline, expl, _metric("Runs per Over", rpo_new, rpo_old, nd=2),
@@ -1423,7 +1439,7 @@ class ClaimVerifier:
              _metric("200+ first innings %", 100 * (i1n >= 200).mean(), 100 * (i1o >= 200).mean(), "%"),
              _metric("Boundary %", 100 * bn.bnd.mean(), 100 * bo.bnd.mean(), "%"),
              _metric("Sixes per 100 balls", 100 * bn.six.mean(), 100 * bo.six.mean())],
-            {"sample_size": int(new.is_legal_ball.sum()), "sample_unit": "balls", "p_value": _r(c.p, 4),
+            {"sample_size": len(new), "sample_unit": "balls", "p_value": _r(c.p, 4),
              "z_score": _r(c.z, 2), "ci_low": _r(rpo_new - 1.96 * se_rpo, 2), "ci_high": _r(rpo_new + 1.96 * se_rpo, 2)},
             chart, "Runs per Over")
 

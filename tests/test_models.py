@@ -430,7 +430,7 @@ class TestClaimVerifier:
         assert run(1, True, ("CONFIRMED", "Medium")) == ("CONFIRMED", "Medium")  # "is not the worst": clearly good
         assert run(-1, True, ("CONFIRMED", "High")) == ("CONFIRMED", "High")     # "is not the best": clearly bad
         assert run(-1, True, ("BUSTED", "High")) == ("UNPROVEN", "Low")          # good does not make "the best"
-        # end to end: #12 of 70 for economy cannot come back softer for "most expensive" than for "expensive"
+        # end to end: a top-ten economy cannot come back softer for "most expensive" than for "expensive"
         for text in ("Rashid Khan is expensive in the death overs", "Rashid Khan is the most expensive death bowler"):
             assert cv.verify_claim(text)["verdict"] == "BUSTED", text
 
@@ -510,6 +510,36 @@ class TestClaimVerifier:
             used = np.where((NB >= 2) & (NA > 0), NA, 0.0)
             gap = XA.sum(1) / NA.sum(1) - (used * YB / np.maximum(NB, 1)).sum(1) / used.sum(1)
             assert (c.a - c.b) / c.z == pytest.approx(gap.std(ddof=1), rel=0.15), claim
+
+    def test_economy_is_runs_per_legal_ball(self, cv):
+        """A wide costs a run but is not a ball. Economy for the bowler and for the league he is compared
+        with must both be runs per legal ball, or a bowler who rarely bowls wides is marked down."""
+        over = pd.DataFrame({
+            "mcode": 0, "innings": 1, "bowler_id": ["x"] * 5 + ["y"] * 3,
+            "is_legal_ball": [False, True, False, False, True, True, True, False],   # y ends the innings on a wide
+            "brun": [1.0, 4.0, 5.0, 1.0, 0.0, 6.0, 0.0, 1.0],
+            "bwk": [0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0],
+            "rt": [1.0, 4.0, 5.0, 1.0, 2.0, 6.0, 0.0, 1.0]})
+        folded = cv._per_legal_ball(over)
+        assert folded.bowler_id.tolist() == ["x", "x", "y", "y"]
+        assert folded.brun.tolist() == [5.0, 6.0, 6.0, 1.0]       # each legal ball carries the extras before it
+        assert folded.bwk.tolist() == [0.0, 2.0, 0.0, 0.0]        # a stumping off a wide is still his wicket
+        assert folded.rt.tolist() == [5.0, 8.0, 6.0, 1.0]
+        # on the real data nothing is lost: at most a stray wide by someone who never bowled a legal ball
+        assert cv.d.brun.sum() - cv.bowl.brun.sum() <= 2 and cv.d.bwk.sum() == cv.bowl.bwk.sum()
+        assert len(cv.bowl) == cv.d.is_legal_ball.sum()
+
+        r = cv.verify_claim("Rashid Khan is expensive in the death overs")
+        pid = r["parsed_intent"]["entities"]["player_id"]
+        death = cv.d[cv.d.phase == "Death"]
+        mine, rest = death[death.bowler_id == pid], death[death.bowler_id != pid]
+        econ = lambda x: 6 * x.brun.sum() / x.is_legal_ball.sum()
+        assert r["primary_metric"]["actual"] == pytest.approx(econ(mine), abs=0.006)
+        # the league figure is matched to his seasons, each season weighted by the legal balls he bowled in it
+        w = mine[mine.is_legal_ball].groupby("season").size()
+        per = rest.groupby("season").apply(econ, include_groups=False).reindex(w.index)
+        assert r["primary_metric"]["baseline"] == pytest.approx((per * w).sum() / w.sum(), abs=0.006)
+        assert r["statistics"]["sample_size"] == mine.is_legal_ball.sum()
 
     def test_stratified_baseline(self):
         """The baseline is re-weighted to group A's mix: A is 3/4 powerplay, so the pool counts 3/4 too."""

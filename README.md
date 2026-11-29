@@ -18,7 +18,7 @@ Type a claim in plain English. Nicknames work (*VK*, *MSD*, *SKY*, *Chepauk*, *K
 | The Chinnaswamy is a high-scoring ground | **Confirmed** | 8.89 runs an over vs 8.42 at other grounds in the same seasons (103 matches) |
 | Left-handers struggle against off-spin | **Confirmed** | Strike rate 117.4 vs 125.7 for right-handers in the same phases and seasons |
 | Kohli struggles against left-arm spin | **Partially true** | Strike rate 115.9 vs 134.5 against other bowling, but he is not dismissed more often |
-| Bumrah is the best death bowler | **Partially true** | 8.19 an over at the death vs a league 9.96; ranks #2 of 70, not #1 |
+| Bumrah is the best death bowler | **Partially true** | 8.19 an over at the death vs a league 10.12; ranks #2 of 68, not #1 |
 | Kohli struggles against right-arm pace | **Busted** | Strike rate 141.0 vs 131.1 against other bowling |
 | Suryakumar Yadav dominates spin | **Busted** | Strike rate 134.1 against spin vs 159.3 against other bowling in the same phases |
 | Rohit Sharma is weak against left-arm pace | **Unproven** | 131.7 vs 137.9 over 605 balls: a gap that size shows up by chance too often to call |
@@ -37,7 +37,7 @@ Type a claim in plain English. Nicknames work (*VK*, *MSD*, *SKY*, *Chepauk*, *K
 
 Every answer shows the actual number, the baseline it was compared against, the sample size, the p-value (how often a gap this big appears by chance) and a 95% interval, so you can disagree with the verdict and still use the numbers.
 
-Baselines are matched, not raw. "Struggles against spin" is compared within the same phases, because spin is mostly bowled in the middle overs where everyone scores slower. "Loves the Chinnaswamy" is compared within the same seasons, because IPL scoring has risen from 7.9 runs an over in 2008-12 to 9.5 in 2023-26.
+Baselines are matched, not raw. "Struggles against spin" is compared within the same phases, because spin is mostly bowled in the middle overs where everyone scores slower. "Loves the Chinnaswamy" is compared within the same seasons, because IPL scoring has risen from 7.9 runs an over in 2008-12 to 9.5 in 2023-26. A bowler's economy is runs per legal ball, for the bowler and for the league alike: a wide or no-ball costs runs but is not counted as a ball.
 
 ### How sure is sure
 
