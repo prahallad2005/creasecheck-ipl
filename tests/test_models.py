@@ -385,6 +385,67 @@ class TestClaimVerifier:
         assert rv(40, 128, 500, 60, -2.0)[0] == "UNPROVEN"
         assert rv(40, 128, 30, 60, -4.0)[0] == "SMALL SAMPLE"
 
+    def test_not_the_best_is_the_opposite_claim(self, cv):
+        """'X is not the best' is shown by a rival clearly ahead and refuted only by a clear #1."""
+        rv = cv._rank_verdict
+        assert rv(1, 128, 500, 60, 3.0, negated=True) == ("BUSTED", "High")
+        assert rv(1, 128, 500, 60, 0.5, negated=True)[0] == "UNPROVEN"       # top, but the lead could be luck
+        assert rv(2, 128, 500, 60, -4.0, negated=True) == ("CONFIRMED", "Medium")
+        assert rv(40, 128, 500, 60, -4.0, negated=True) == ("CONFIRMED", "High")
+        assert rv(40, 128, 500, 60, -2.0, negated=True)[0] == "UNPROVEN"     # no rival is clearly ahead
+        assert rv(40, 128, 30, 60, -4.0, negated=True)[0] == "SMALL SAMPLE"
+
+    def test_superlative_reads_the_end_of_the_table_it_names(self, cv):
+        """Four players 10, 8, 5, 1 (higher is better), each measured to +/- 0.5."""
+        m = pd.Series({"a": 10.0, "b": 8.0, "c": 5.0, "d": 1.0})
+        se = pd.Series(0.5, index=m.index)
+
+        def run(pid, rank, want, negated):
+            return cv._superlative({"negated_superlative": negated}, want, rank, m, se, pid, True, 500, 60)[0]
+
+        assert run("a", 1, 1, False) == "CONFIRMED"          # "a is the best"
+        assert run("a", 1, -1, True) == "BUSTED"             # "a is not the best"
+        assert run("d", 4, -1, False) == "CONFIRMED"         # "d is the worst": #1 counted from the bottom
+        assert run("d", 4, 1, True) == "BUSTED"              # "d is not the worst"
+        assert run("a", 1, 1, True) == "CONFIRMED"           # "a is not the worst": d is clearly further down
+        assert run("b", 2, 1, False) != "CONFIRMED"          # "b is the best"
+        big = pd.Series(np.arange(40, 0, -1.0), index=[f"p{i}" for i in range(40)])
+        out = cv._superlative({"negated_superlative": True}, 1, 1, big, pd.Series(0.1, index=big.index), "p0",
+                              True, 500, 60)
+        assert out[:2] == ("CONFIRMED", "High") and "from the bottom" in out[2]      # "p0 is not the worst"
+
+    def test_the_worst_is_never_let_off_more_lightly_than_bad(self, cv):
+        """Mid-table with wide error bars: no single rival is clearly past the player, so the table alone
+        says Unproven. The verdict on the plain claim ('is bad') then settles what it can."""
+        m = pd.Series(np.arange(40, 0, -1.0), index=[f"p{i}" for i in range(40)])
+        se = pd.Series(30.0, index=m.index)                  # so wide that no pair of players can be separated
+
+        def run(want, negated, plain):
+            return cv._superlative({"negated_superlative": negated}, want, 12, m, se, "p11", True, 500, 60, plain)[:2]
+
+        assert run(-1, False, ("UNPROVEN", "Low")) == ("UNPROVEN", "Low")        # "is the worst"
+        assert run(-1, False, ("BUSTED", "High")) == ("BUSTED", "High")          # "is bad" is busted, so "worst" is
+        assert run(1, False, ("BUSTED", "Medium")) == ("BUSTED", "Medium")       # "is the best", but not even good
+        assert run(1, False, ("CONFIRMED", "High")) == ("UNPROVEN", "Low")       # good does not make "the best"
+        assert run(1, True, ("CONFIRMED", "Medium")) == ("CONFIRMED", "Medium")  # "is not the worst": clearly good
+        assert run(-1, True, ("CONFIRMED", "High")) == ("CONFIRMED", "High")     # "is not the best": clearly bad
+        assert run(-1, True, ("BUSTED", "High")) == ("UNPROVEN", "Low")          # good does not make "the best"
+        # end to end: #12 of 70 for economy cannot come back softer for "most expensive" than for "expensive"
+        for text in ("Rashid Khan is expensive in the death overs", "Rashid Khan is the most expensive death bowler"):
+            assert cv.verify_claim(text)["verdict"] == "BUSTED", text
+
+    def test_negated_superlatives_end_to_end(self, cv):
+        """The same table cannot support both 'X is the best' and 'X is not the best'."""
+        for yes, no in [("Bumrah is the best death bowler", "Bumrah is not the best death bowler"),
+                        ("Kohli is the best death batsman", "Kohli is not the best death batsman"),
+                        ("Dhoni is the most clutch finisher", "Dhoni is not the most clutch finisher")]:
+            a, b = cv.verify_claim(yes), cv.verify_claim(no)
+            assert a["parsed_intent"]["hypothesis"] == "positive", yes
+            assert b["parsed_intent"]["hypothesis"] == "negative", no
+            assert b["verdict"] in ("CONFIRMED", "BUSTED", "UNPROVEN"), no
+            assert not (a["verdict"] == "CONFIRMED" and b["verdict"] == "CONFIRMED"), no
+            assert not (a["verdict"] == "BUSTED" and b["verdict"] == "BUSTED"), no
+
     def test_lead_z(self, cv):
         m = pd.Series({"a": 10.0, "b": 8.0, "c": 5.0})
         se = pd.Series({"a": 1.0, "b": 1.0, "c": 1.0})
@@ -417,6 +478,39 @@ class TestClaimVerifier:
         one = _Cmp(A[A.mcode == 0], B, "v", None)
         assert one.z == 0.0 and one.p == 1.0
 
+    def test_error_bars_match_a_match_bootstrap(self, cv, monkeypatch):
+        """The error bar from the formulas in _Cmp against one that owes them nothing: whole matches are
+        re-drawn with replacement 1,000 times and the matched gap is recomputed from scratch each time."""
+        seen = []
+        init = _Cmp.__init__
+
+        def spy(self, A, B, val, strata):
+            init(self, A, B, val, strata)
+            seen.append((self, A, B, val, strata))
+
+        monkeypatch.setattr(_Cmp, "__init__", spy)
+        rng = np.random.default_rng(11)
+        for claim in ("Kohli struggles against left-arm spin", "Bumrah is the best death bowler"):
+            seen.clear()
+            cv.verify_claim(claim)
+            c, A, B, val, strata = seen[0]
+            assert strata and c.z, claim
+            g, _ = pd.factorize(pd.concat([A.mcode, B.mcode]))
+            s, _ = pd.factorize(pd.concat([A[strata], B[strata]]).astype(str).agg("|".join, axis=1))
+            G, S = g.max() + 1, s.max() + 1
+            v = np.concatenate([A[val].to_numpy(float), B[val].to_numpy(float)])
+            in_a = np.arange(len(v)) < len(A)
+
+            def table(rows, w):                                  # one row per match, one column per stratum
+                return np.bincount((g * S + s)[rows], weights=w[rows], minlength=G * S).reshape(G, S)
+
+            W = rng.multinomial(G, np.full(G, 1 / G), size=1000).astype(float)       # times each match is drawn
+            NA, XA = W @ table(in_a, np.ones(len(v))), W @ table(in_a, v)
+            NB, YB = W @ table(~in_a, np.ones(len(v))), W @ table(~in_a, v)
+            used = np.where((NB >= 2) & (NA > 0), NA, 0.0)
+            gap = XA.sum(1) / NA.sum(1) - (used * YB / np.maximum(NB, 1)).sum(1) / used.sum(1)
+            assert (c.a - c.b) / c.z == pytest.approx(gap.std(ddof=1), rel=0.15), claim
+
     def test_stratified_baseline(self):
         """The baseline is re-weighted to group A's mix: A is 3/4 powerplay, so the pool counts 3/4 too."""
         A = pd.DataFrame({"v": [1.0, 2.0, 3.0, 4.0], "phase": ["P", "P", "P", "D"]})
@@ -425,6 +519,23 @@ class TestClaimVerifier:
         assert _Cmp(A, B, "v", None).b == pytest.approx(B.v.mean())
         # a stratum with a single baseline row has no spread to measure and is dropped
         assert _Cmp(A, B.drop(index=3), "v", ["phase"]).b == pytest.approx(2.0)
+
+    def test_matched_gap_ignores_spread_between_strata(self):
+        """A row is judged against the baseline for its own stratum. Here every powerplay ball is 0 and
+        every death ball is 2 in both groups, so the matched gap is exactly zero with no uncertainty;
+        the spread between phases belongs to A's own average, not to the comparison."""
+        A = pd.DataFrame({"v": [0.0] * 50 + [2.0] * 50, "phase": ["P"] * 50 + ["D"] * 50, "mcode": np.arange(100)})
+        B = A.assign(mcode=np.arange(100, 200))
+        c = _Cmp(A, B, "v", ["phase"])
+        assert c.a == pytest.approx(c.b) and c.z == 0.0 and c.p == 1.0
+        assert c.se_a == pytest.approx(0.1005, abs=1e-3)                   # A's own average is still uncertain
+        # a real shift inside each stratum is measured against the within-stratum noise alone
+        rng = np.random.default_rng(3)
+        A2 = A.assign(v=A.v + 0.2 + rng.normal(0, 0.1, 100))
+        B2 = B.assign(v=B.v + rng.normal(0, 0.1, 100))
+        matched, raw = _Cmp(A2, B2, "v", ["phase"]), _Cmp(A2, B2, "v", None)
+        assert matched.a - matched.b == pytest.approx(0.2, abs=0.05)
+        assert abs(matched.z) > 5 > abs(raw.z)
 
     @pytest.mark.parametrize("text,hypothesis", [
         ("Dhoni is not clutch", "negative"),
@@ -441,6 +552,18 @@ class TestClaimVerifier:
         ("Kohli is surprisingly weak against left-arm spin", "negative"),
         ("Russell is ruthless at the death", "positive"),
         ("The Impact Player rule has lowered scoring since 2023", "negative"),
+        ("Kohli is not the best death batsman", "negative"),
+        ("Russell is far from the best death batter", "negative"),
+        ("Dhoni is not the most clutch finisher", "negative"),
+        ("Bumrah is not the most economical death bowler", "negative"),
+        ("Rashid Khan is the worst death bowler", "negative"),
+        ("Rashid Khan is not the worst death bowler", "positive"),
+        ("Rashid Khan is the most expensive death bowler", "negative"),
+        ("Rashid Khan is not the most expensive death bowler", "positive"),
+        ("Hardik Pandya is the least economical death bowler", "negative"),
+        ("Rohit Sharma is the biggest choker", "negative"),
+        ("Rohit Sharma is not the biggest choker", "positive"),
+        ("Kohli is at least as good against spin", "positive"),
         ("Kohli is just as good against spin as pace", "null"),
         ("Kohli is no different against leg-spin", "null"),
         ("The toss makes no difference at the Wankhede", "null"),

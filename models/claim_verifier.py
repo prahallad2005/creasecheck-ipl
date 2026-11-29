@@ -166,7 +166,7 @@ NEG_WORDS = ["struggle", "weak", "poor", "can't", "cannot", "cant ", "fail", "vu
              "hard to", "difficult", "doesn't like", "does not like", "dislike", "liability", "overrated",
              "low-scoring", "low scoring", "harder", " less", "lower", "fewer", "decline", "drop", "down",
              "choke", "choking", "bottle", "bottling", "crumbl", "wilt", "buckle", "cracks", "cracked", "freez",
-             "froze", "expensive", "costly", "leak"]
+             "froze", "expensive", "costly", "leak", "worst"]
 # Words are matched as substrings, so a few carry a leading space to stay whole words: bare "king" sits
 # inside "choking" and "striking", "less" inside "ruthless", "rise" inside "surprisingly", "love" in "gloves".
 POS_WORDS = ["dominat", "destroy", " love", "feast", "thriv", "excel", "better", "best", "strong", "good",
@@ -179,13 +179,14 @@ POS_WORDS = ["dominat", "destroy", " love", "feast", "thriv", "excel", "better",
 NULL_WORDS = ["doesn't matter", "does not matter", "no advantage", "no difference", "makes no difference",
               "irrelevant", "is a myth", "lottery", "no impact", "no different", "just as good", "just as well",
               "equally good", "equally well", "equally effective"]
-# "is not clutch", "isn't that good against spin", "less effective": the judgement word after a negator
-# means its opposite
-NEGATED = re.compile(r"\b(?:not|never|isn't|aren't|wasn't|ain't|no longer|hardly|far from|anything but|less)\s+"
+# "is not clutch", "isn't that good against spin", "less effective", "least economical": the judgement
+# word after a negator means its opposite ("at least as good" is not a negation)
+NEGATED = re.compile(r"\b(?:not|never|isn't|aren't|wasn't|ain't|no longer|hardly|far from|anything but|less|"
+                     r"(?<!at )least)\s+"
                      r"(?:(?:a|an|the|that|so|very|really|as|been|exactly|particularly|especially|much of a)\s+)*"
                      r"([\w'-]+)")
 SUPERLATIVE = re.compile(r"\b(most|best|greatest|highest|top|no\.? ?1|number one|#1|biggest|deadliest|finest|"
-                         r"ultimate|unmatched|king of)\b")
+                         r"ultimate|unmatched|king of|worst|weakest|poorest|slowest|(?<!at )least)\b")
 BOWLER_WORDS = re.compile(r"\b(bowl|bowler|bowling|bowls|economy|economical|wickets?|spell|death bowler|"
                           r"concede|concedes|defend)\w*")
 # "Eden Gardens is a batting paradise" is a claim about how fast runs come, not about who wins the chase
@@ -273,6 +274,10 @@ class _Cmp:
         y = B[val].to_numpy(float)
         self.a = float(x.mean()) if self.n else float("nan")
         pull_a = (x - self.a) / self.n if self.n else x
+        # pull_d: each A row's pull on the gap a - b. It differs from pull_a once the baseline is matched,
+        # because A's own mix of strata sets the baseline's weights: a row is then judged against the
+        # baseline for its own stratum, so a gap that only reflects A's mix adds no uncertainty.
+        pull_d = pull_a
         # pull_b: each baseline row's pull on b; cnt_b: rows sharing its stratum (for the n/(n-1) correction)
         self.b, pull_b, cnt_b = float("nan"), np.zeros(len(y)), np.full(len(y), float(len(y)))
         if strata and self.n and len(y):
@@ -287,27 +292,35 @@ class _Cmp:
                 w_i = w_i / w_i.sum()
                 self.b = float((w_i * y).sum())
                 pull_b, cnt_b = w_i * (y - mean_i), cnt_i
+                # strata with fewer than two baseline rows are left out of b, so they pull only on a
+                per = grp.agg(["mean", "count"])
+                keys_a = A[strata[0]] if len(strata) == 1 else pd.MultiIndex.from_frame(A[strata])
+                used = np.nan_to_num(per["count"].reindex(keys_a).to_numpy(float)) >= 2
+                mu = np.where(used, per["mean"].reindex(keys_a).to_numpy(float), self.b)
+                pull_d = pull_a - (mu - self.b) / used.sum()
         if not np.isfinite(self.b) and len(y):
             self.b = float(y.mean())
             pull_b = (y - self.b) / len(y)
         units = self.n
-        va = float((pull_a ** 2).sum()) * self.n / (self.n - 1) if self.n > 1 else float("nan")
+        small = self.n / (self.n - 1) if self.n > 1 else float("nan")
+        va, vd = float((pull_a ** 2).sum()) * small, float((pull_d ** 2).sum()) * small
         vb = float((pull_b ** 2 * cnt_b / np.maximum(cnt_b - 1, 1)).sum())
         se_a = math.sqrt(va) if np.isfinite(va) else float("nan")
-        se = math.sqrt(va + vb) if np.isfinite(va) else float("nan")
+        se = math.sqrt(vd + vb) if np.isfinite(vd) else float("nan")
         if "mcode" in A.columns and self.n > 1:
             ca = A["mcode"].to_numpy()
             m_se_a, units = _match_se([(ca, pull_a)])
             if "mcode" in B.columns:
-                m_se, _ = _match_se([(ca, pull_a), (B["mcode"].to_numpy(), -pull_b)])
+                m_se, _ = _match_se([(ca, pull_d), (B["mcode"].to_numpy(), -pull_b)])
             else:
-                m_se = math.sqrt(m_se_a ** 2 + vb)
+                m_se = math.sqrt(_match_se([(ca, pull_d)])[0] ** 2 + vb)
             # one match is one reading: there is no spread to estimate, so nothing can be concluded
             se_a = max(se_a, m_se_a) if units >= 2 else float("nan")
             se = max(se, m_se) if units >= 2 else float("nan")
         self.units = units
         self.se_a = se_a
-        self.z = (self.a - self.b) / se if np.isfinite(se) and se > 0 and np.isfinite(self.b) else 0.0
+        # an error of 1e-12 is rounding left over from a spread of exactly zero, not a measurement
+        self.z = (self.a - self.b) / se if np.isfinite(se) and se > 1e-12 and np.isfinite(self.b) else 0.0
         self.p = _t_to_p(self.z, units) if self.z else 1.0
         self.rel = (self.a - self.b) / self.b if self.b and np.isfinite(self.b) else 0.0
 
@@ -461,20 +474,27 @@ class ClaimVerifier:
             else:
                 seasons = (years[0], years[0])
 
-        votes = t.replace("impact player", " ")     # the rule's name, not a judgement about impact
+        # "impact player" is the rule's name, and "biggest" only amplifies ("biggest choker"): neither is praise
+        votes = t.replace("impact player", " ").replace("biggest", "most")
         neg = sum(votes.count(w) for w in NEG_WORDS)
         pos_ = sum(votes.count(w) for w in POS_WORDS)
-        for word in NEGATED.findall(votes):
+        negated_sup = bare_sup = False
+        for m in NEGATED.finditer(votes):
             # move the negated word's votes to the other side
+            word = m.group(1)
             flip = sum(w.strip() in word for w in POS_WORDS) - sum(w.strip() in word for w in NEG_WORDS)
             neg, pos_ = neg + flip, pos_ - flip
+            if SUPERLATIVE.match(votes, m.start(1)):
+                negated_sup = True
+                # "not the most clutch": "most" carries no judgement itself, so the whole reading turns over
+                bare_sup = bare_sup or flip == 0
         null = any(w in t for w in NULL_WORDS)
-        hypothesis = "null" if null else ("negative" if neg > pos_ else "positive")
+        hypothesis = "null" if null else ("negative" if (neg > pos_) != bare_sup else "positive")
         return {
             "text": t, "players": [p for _, p in players], "ground": ground, "ground_pos": gpos,
             "bowling": [b for _, b in btypes], "phase": phase, "innings": innings, "hand": hand,
             "seasons": seasons, "hypothesis": hypothesis, "superlative": bool(SUPERLATIVE.search(t)),
-            "bowler_words": bool(BOWLER_WORDS.search(t)),
+            "negated_superlative": negated_sup, "bowler_words": bool(BOWLER_WORDS.search(t)),
         }
 
     def _is_bowler(self, pid: str, p: dict) -> bool:
@@ -487,7 +507,7 @@ class ClaimVerifier:
     def classify(self, p: dict) -> str | None:
         t = p["text"]
         if re.search(r"\b(clutch|finisher|match[- ]winner|highest[- ]impact|most impactful|impact player of|"
-                     r"pressure|big moments?|big[- ]match|win probability|wpa)\b", t) and p["players"]:
+                     r"pressure|big moments?|big[- ]match|win probability|wpa|chokers?)\b", t) and p["players"]:
             return "player_clutch_wpa"
         if re.search(r"\b(impact player|era|scoring|run rate|totals?|scores?|200|inflat\w*|batting has|"
                      r"high[- ]scoring|run[- ]fest)\b", t) and not p["players"] and not p["ground"] and not p["hand"]:
@@ -851,7 +871,7 @@ class ClaimVerifier:
         agg["se"] = np.maximum(agg.sd / np.sqrt(agg.n), m_se.reindex(agg.index))
         agg = agg[agg.n >= min_n].sort_values("m", ascending=not higher_better)
         rank = int(list(agg.index).index(pid)) + 1 if pid in agg.index else None
-        return agg, rank, self._lead_z(agg.m, agg.se, pid, higher_better)
+        return agg, rank
 
     @staticmethod
     def _lead_z(m: pd.Series, se: pd.Series, pid: str, higher_better: bool) -> float | None:
@@ -877,31 +897,76 @@ class ClaimVerifier:
         """
         return float(stats.norm.isf(0.05 / max(total - 1, 1)))
 
-    def _rank_verdict(self, rank, total, n, min_n, z_gap=None):
-        """Verdict for "X is the best": the observed rank, read with its uncertainty (`z_gap`, _lead_z)."""
+    def _rank_verdict(self, rank, total, n, min_n, z_gap=None, negated=False):
+        """Verdict for "X is the best", or with `negated` for "X is not the best".
+
+        `rank` counts from the end of the table the claim names and `z_gap` (_lead_z) is the lead towards
+        that end, so "X is the worst" is the same question asked from the bottom.
+        """
         if n < min_n or rank is None:
             return "SMALL SAMPLE", "Low"
+        clear_first = rank == 1 and z_gap is not None and z_gap >= 1.96
+        beaten = rank > 1 and z_gap is not None and -z_gap >= self._beaten_bar(total)
+        sure_first = "High" if clear_first and z_gap >= 2.58 and total >= 20 else "Medium"
+        sure_beaten = "High" if rank > max(15, 0.25 * total) else "Medium"
+        if negated:
+            # "not the best" is shown only when a rival is clearly ahead, and refuted only by a clear #1
+            if clear_first:
+                return "BUSTED", sure_first
+            return ("CONFIRMED", sure_beaten) if beaten else ("UNPROVEN", "Low")
         if rank == 1:
-            if z_gap is not None and z_gap >= 1.96:
-                return "CONFIRMED", "High" if z_gap >= 2.58 and total >= 20 else "Medium"
-            return "PARTIALLY TRUE", "Medium"       # tops the table, but the lead could be luck
+            # tops the table; without a clear lead that could be luck
+            return ("CONFIRMED", sure_first) if clear_first else ("PARTIALLY TRUE", "Medium")
         # "the best" is literally false at #2, but top five or top tenth of a big field is elite company
         if rank <= max(5, math.ceil(0.10 * total)):
             return "PARTIALLY TRUE", "Medium"
-        if z_gap is not None and -z_gap >= self._beaten_bar(total):
-            return "BUSTED", "High" if rank > max(15, 0.25 * total) else "Medium"
+        if beaten:
+            return "BUSTED", sure_beaten
         return "UNPROVEN", "Low"                    # down the table, yet no rival is clearly ahead
 
-    def _rank_note(self, rank, total, z_gap) -> str:
-        """One sentence on how settled a rank is, for the explanation of a "best ever" claim."""
+    def _rank_note(self, rank, total, z_gap, worst=False) -> str:
+        """One sentence on how settled a rank is, for the explanation of a "the best" / "the worst" claim."""
         if rank is None or z_gap is None:
             return ""
+        end, past = ("worst", "further down") if worst else ("best", "ahead")
+        count = f" Counting from the bottom of the table that is #{rank}." if worst else ""
         if rank == 1:
-            return (" The lead over the next best is too large to be luck." if z_gap >= 1.96 else
-                    " The lead over the next best is small enough to be luck, so 'the best' is not settled.")
+            return count + (f" The gap to the next {end} is too large to be luck." if z_gap >= 1.96 else
+                            f" The gap to the next {end} is small enough to be luck, so 'the {end}' is not settled.")
         if -z_gap >= self._beaten_bar(total):
-            return " At least one rival is ahead by more than luck can explain."
-        return " No rival is ahead by more than luck could explain, so the order at the top is not settled."
+            return count + f" At least one rival is {past} by more than luck can explain."
+        return count + (f" No rival is {past} by more than luck could explain, so the order at the "
+                        f"{'bottom' if worst else 'top'} is not settled.")
+
+    def _superlative(self, p: dict, want: int, rank, m: pd.Series, se: pd.Series, pid: str, higher_better: bool,
+                     n: int, min_n: int, plain: tuple[str, str] | None = None) -> tuple[str, str, str]:
+        """Verdict, confidence and closing note for a claim that names one end of a ranking table.
+
+        "The best" and "not the best" are about the top; "the most expensive" and "not the worst" are
+        about the bottom. `rank` arrives counted from the top and is turned round for the bottom, and
+        the lead over rivals is measured towards whichever end the claim names.
+
+        `plain` is the verdict on the same sentence without its superlative ("is the worst" -> "is
+        worse than average"). It settles what the table leaves open: singling out one rival who is
+        clearly past the player takes dozens of comparisons, the average takes one. A player the data
+        says is not even worse than average cannot be the worst, so "the worst" is never let off
+        more lightly than "bad" would be; and one clearly worse than average is not the best.
+        """
+        negated = p["negated_superlative"]
+        top = (want > 0) != negated
+        end = "best" if top else "worst"
+        if rank is not None and not top:
+            rank = len(m) - rank + 1
+        z_gap = self._lead_z(m, se, pid, higher_better == top)
+        verdict, conf = self._rank_verdict(rank, len(m), n, min_n, z_gap, negated)
+        note = self._rank_note(rank, len(m), z_gap, worst=not top)
+        if verdict == "UNPROVEN" and plain and plain[0] == ("CONFIRMED" if negated else "BUSTED"):
+            verdict, conf = plain
+            note += (f" Being clearly {'worse' if top else 'better'} than the average player is enough to rule out "
+                     f"'the {end}'." if negated else
+                     f" Against the average player even the weaker claim ({'better' if top else 'worse'} than "
+                     f"average) is ruled out, so 'the {end}' is too.")
+        return verdict, conf, note
 
     def _player_in_phase(self, p: dict) -> dict:
         pid = p["players"][0]
@@ -913,11 +978,12 @@ class ClaimVerifier:
         secs, c_out = self._bat_secondaries(mine, others, ["season"])
         want = self._want(p)
         min_q = 150 if ph == "Death" else 250
-        agg, rank, z_gap = self._rank(scope, "batter_id", "rpb", min_q, True, pid)
-        if p["superlative"]:
-            verdict, conf = self._rank_verdict(rank, len(agg), c.n, MIN_BALLS, z_gap)
-        else:
-            verdict, conf = self._decide(c.n, MIN_BALLS, c.rel, c.p, want, sec=[(-c_out.rel, c_out.p, want)])
+        agg, rank = self._rank(scope, "batter_id", "rpb", min_q, True, pid)
+        rank_note = ""
+        verdict, conf = self._decide(c.n, MIN_BALLS, c.rel, c.p, want, sec=[(-c_out.rel, c_out.p, want)])
+        if p["superlative"] and want:
+            verdict, conf, rank_note = self._superlative(p, want, rank, agg.m, agg.se, pid, True, c.n, MIN_BALLS,
+                                                         (verdict, conf))
         name = self._short(pid)
         rank_txt = (f"ranks #{rank} of {len(agg)} batters with {min_q}+ balls by era-adjusted strike rate" if rank
                     else "is not ranked (too few balls)")
@@ -926,7 +992,7 @@ class ClaimVerifier:
                     f"{100 * c.a:.1f} in the {ph.lower()} overs vs a league {100 * c.b:.1f} and {rank_txt}.")
         expl = (f"In {c.n} {ph.lower()}-over balls {name} scores at {100 * c.a:.1f}, against {100 * c.b:.1f} for all "
                 f"other batters in the same phase and seasons (z = {c.z:.2f}, {self._fmt_p(c.p)}). By strike rate he "
-                f"{rank_txt}." + (self._rank_note(rank, len(agg), z_gap) if p["superlative"] else ""))
+                f"{rank_txt}." + rank_note)
         top = agg.head(8).copy()
         if pid not in top.index and pid in agg.index:
             top.loc[pid] = agg.loc[pid]
@@ -951,11 +1017,12 @@ class ClaimVerifier:
         legal_ratio = len(mine) / max(mine.is_legal_ball.sum(), 1)
         econ_a, econ_b = 6 * c.a * legal_ratio, 6 * c.b * legal_ratio
         min_q = 300
-        agg, rank, z_gap = self._rank(scope, "bowler_id", "brun", min_q, False, pid)
-        if p["superlative"]:
-            verdict, conf = self._rank_verdict(rank, len(agg), c.n, MIN_BALLS, z_gap)
-        else:
-            verdict, conf = self._decide(c.n, MIN_BALLS, c.rel, c.p, -want, sec=[(w.rel, w.p, want)])
+        agg, rank = self._rank(scope, "bowler_id", "brun", min_q, False, pid)
+        rank_note = ""
+        verdict, conf = self._decide(c.n, MIN_BALLS, c.rel, c.p, -want, sec=[(w.rel, w.p, want)])
+        if p["superlative"] and want:
+            verdict, conf, rank_note = self._superlative(p, want, rank, agg.m, agg.se, pid, False, c.n, MIN_BALLS,
+                                                         (verdict, conf))
         name = self._short(pid)
         rank_txt = (f"ranks #{rank} of {len(agg)} bowlers with {min_q}+ {ph.lower()} deliveries by era-adjusted economy"
                     if rank else "is not ranked (too few deliveries)")
@@ -966,8 +1033,7 @@ class ClaimVerifier:
                 f"same phase and seasons (z = {c.z:.2f}, {self._fmt_p(c.p)}). He {rank_txt}."
                 if w.a > 0 else f"In {c.n} deliveries {name} concedes {econ_a:.2f} vs {econ_b:.2f} "
                 f"(z = {c.z:.2f}, {self._fmt_p(c.p)}).")
-        if p["superlative"]:
-            expl += self._rank_note(rank, len(agg), z_gap)
+        expl += rank_note
         top = agg.head(8).copy()
         if pid not in top.index and pid in agg.index:
             top.loc[pid] = agg.loc[pid]
@@ -1373,7 +1439,7 @@ class ClaimVerifier:
         im = self._impact_model()
         bowler = self._is_bowler(pid, p) or "bowler" in t
         role = "bowling" if bowler else "batting"
-        clutch = bool(re.search(r"\b(clutch|finisher|pressure|big moments?|nerve|big[- ]match)\w*", t))
+        clutch = bool(re.search(r"\b(clutch|finisher|pressure|big moments?|nerve|big[- ]match|choker)\w*", t))
         metric = "clutch_wpa" if clutch else "total_wpa"
         lo, hi = p["seasons"] if p["seasons"] else (None, None)
         board = im._filtered(role, QUALIFY_BALLS, lo, hi)
@@ -1403,15 +1469,7 @@ class ClaimVerifier:
             if np.isfinite(se_tot) and se_tot > 0:
                 z_own = float((val - vals.mean()) / se_tot)
                 pv = _t_to_p(z_own, n)
-            if p["superlative"]:
-                field = mp[(mp.role == role) & mp.player_id.isin(board.player_id)]
-                if lo is not None:
-                    field = field[(field.season >= lo) & (field.season <= (hi or 10_000))]
-                f = field.groupby("player_id")[col].agg(["std", "size"])
-                z_gap = self._lead_z(board.set_index("player_id")[metric], f["std"] * np.sqrt(f["size"]), pid, True)
-                verdict, conf = self._rank_verdict(rank, total, n, 10, z_gap)
-                rank_note = self._rank_note(rank, total, z_gap)
-            elif want == 0:
+            if want == 0:
                 verdict, conf = ("BUSTED", "High" if pv < 0.01 else "Medium") if pv < 0.05 else ("UNPROVEN", "Low")
             else:
                 # everything below is read in the claimed direction: "is clutch" looks up the table,
@@ -1431,6 +1489,18 @@ class ClaimVerifier:
                     verdict, conf = "PARTIALLY TRUE", "Low"     # sits in the claimed tenth, but could be there by luck
                 else:
                     verdict, conf = "UNPROVEN", "Low"           # not shown special, not shown ordinary
+                if p["superlative"]:
+                    # "the most clutch" is a claim about the end of the table, not about the claimed tenth
+                    field = mp[(mp.role == role) & mp.player_id.isin(board.player_id)]
+                    if lo is not None:
+                        field = field[(field.season >= lo) & (field.season <= (hi or 10_000))]
+                    f = field.groupby("player_id")[col].agg(["std", "size"])
+                    plain = (verdict, conf)
+                    verdict, conf, rank_note = self._superlative(
+                        p, want, rank, board.set_index("player_id")[metric], f["std"] * np.sqrt(f["size"]), pid,
+                        True, n, 10, plain)
+                    if (verdict, conf) != plain:
+                        edge = None                             # the tenth-of-the-field sentences no longer apply
         mean_val = float(board[metric].mean()) if total else None
         leader = board.iloc[0] if total else None
         what = "clutch" if clutch else "overall impact"
