@@ -97,6 +97,16 @@ PLAYER_ALIASES = {
 }
 # words that look like a surname match but are ordinary English in a claim
 AMBIGUOUS_WORDS = {"head", "jos", "kl", "boom", "russ", "mali", "polly", "viru", "surya"}
+# Surnames that are also everyday words in a cricket sentence: "scores more" (Ronit More), "a green top"
+# (Cameron Green), "little to offer" (Josh Little), "bats deep" (Akash Deep), "no hope" (Shai Hope), "white
+# ball" (Cameron White), "record holder" (Jason Holder). Lower-cased text cannot tell the word from the player,
+# so a bare one names the player only where the writer's capital letter says so (see _capital_names_player);
+# the full name always works. A miss is the cheaper mistake: an unrecognised surname gets asked again with the
+# first name, while a wrong match answers confidently about someone the reader never mentioned. The second
+# line is not in the league's data today, but would break "the chase", "the best" or "short ball" the day a
+# player of that name faces 30 balls.
+COMMON_WORD_SURNAMES = {"more", "little", "green", "deep", "hope", "hopes", "white", "cutting", "holder",
+                        "chase", "best", "short", "ball", "king", "young", "wood", "stone", "cook", "bell"}
 
 GROUND_ALIASES = {
     "M. Chinnaswamy Stadium": ["chinnaswamy", "bengaluru", "bangalore"],
@@ -212,6 +222,21 @@ def _norm(text: str) -> str:
 def _find(text: str, phrase: str) -> int:
     m = re.search(r"(?<![\w-])" + re.escape(phrase) + r"(?![\w-])", text)
     return m.start() if m else -1
+
+
+def _capital_names_player(raw: str, word: str) -> bool:
+    """Is `word` written with a capital letter somewhere a capital is a choice ("Kohli dominates Green")?
+
+    A capital at the start of a sentence is automatic ("More runs are scored at the Wankhede"), and so is every
+    capital in a headline or in all capitals, so neither is evidence that the writer meant a person.
+    """
+    if not any(w[:1].islower() for w in raw.split()):
+        return False
+    for m in re.finditer(r"(?<![\w-])" + re.escape(word.capitalize()) + r"(?![\w-])", raw):
+        before = raw[:m.start()].rstrip()
+        if before and before[-1] not in ".!?:;\"'(":
+            return True
+    return False
 
 
 def _z_to_p(z: float) -> float:
@@ -439,10 +464,16 @@ class ClaimVerifier:
         work = t
 
         players: list[tuple[int, str]] = []
+        unread: list[str] = []      # players whose surname turned up only as what reads like an everyday word
         for nm, pid in self.player_alias:
             if nm in AMBIGUOUS_WORDS and not re.search(r"(?<![\w-])" + re.escape(nm) + r"(?![\w-])", raw.lower()):
                 continue
             if nm in AMBIGUOUS_WORDS and nm == "head" and "travis" not in work:
+                continue
+            if nm in COMMON_WORD_SURNAMES and not (_capital_names_player(raw, nm)
+                                                   or self._given_name_before(work, nm, pid)):
+                if _find(work, nm) >= 0:
+                    unread.append(pid)
                 continue
             pos = _find(work, nm)
             if pos >= 0 and all(p != pid for _, p in players):
@@ -473,11 +504,21 @@ class ClaimVerifier:
                 phase = ph
                 break
 
-        innings = None
-        if re.search(r"\b(chas\w*|batting second|second innings|2nd innings|run chase|target)\b", t):
-            innings = 2
-        if re.search(r"\b(batting first|bat first|setting (a )?target|first innings|1st innings|defend\w*)\b", t):
-            innings = 1 if innings is None else innings
+        # `innings` is the innings the player's side bats in: "chasing" is 2, "defending" and "setting a target"
+        # are 1, and with a player named "bowling first" is 2 seen from the other side. Where a claim names
+        # both ("better batting first than chasing") the one said first is its subject. "Second innings" names
+        # the innings itself and is kept apart, because for a bowler that is the innings he bowls in (_as_bowler).
+        bats_1 = r"batting first|bat first|set\w* (?:a |the )?target|defend\w*"
+        bats_2 = r"chas\w*|batting second|bat second|run chase"
+        if players:
+            bats_1 += r"|bowl\w* second|field\w* second"
+            bats_2 += r"|bowl\w* first|field\w* first"
+        said = [(m.start(), n) for n, pat in ((1, bats_1), (2, bats_2))
+                for m in [re.search(rf"\b(?:{pat})\b", t)] if m]
+        role = min(said)[1] if said else (2 if re.search(r"\btarget\b", t) else None)
+        m = re.search(r"\b(first|1st|second|2nd) innings\b", t)
+        innings_named = None if not m else 1 if m.group(1) in ("first", "1st") else 2
+        innings = role or innings_named
 
         hand = None
         if re.search(r"\b(left[- ]?hand\w*|lefties|left[- ]handers|lhb|southpaws?)\b", t):
@@ -518,7 +559,16 @@ class ClaimVerifier:
             "bowling": [b for _, b in btypes], "phase": phase, "innings": innings, "hand": hand,
             "seasons": seasons, "hypothesis": hypothesis, "superlative": bool(SUPERLATIVE.search(t)),
             "negated_superlative": negated_sup, "bowler_words": bool(BOWLER_WORDS.search(t)),
+            "innings_named": innings_named, "unread_names": unread,
         }
+
+    def _given_name_before(self, work: str, surname: str, pid: str) -> bool:
+        """Is the surname preceded by the player's given name or a short form of it ("cameron green", "josh little")?"""
+        first = _norm(self._name(pid)).split()[0]
+        if len(first) < 3:
+            return False
+        return any(first.startswith(m.group(1)) or m.group(1).startswith(first)
+                   for m in re.finditer(r"(?<![\w-])([a-z]{3,}) " + re.escape(surname) + r"(?![\w-])", work))
 
     def _is_bowler(self, pid: str, p: dict) -> bool:
         bb = int(self.bowl_balls.get(pid, 0))
@@ -526,6 +576,20 @@ class ClaimVerifier:
         if p["bowler_words"] and bb >= 120:
             return True
         return bb > 1.5 * fb
+
+    @staticmethod
+    def _as_bowler(p: dict) -> dict:
+        """The same claim with `innings` turned into the innings the bowler bowls in.
+
+        A bowler bowls while the other side bats, so "defending" (his side batted first) is the second
+        innings of the match for him and "chasing" is the first. Filtering his balls by the batting
+        side's innings would answer the opposite question. "In the second innings" already names the
+        innings he bowls in, so it is kept as said.
+        """
+        inn = p["innings_named"] or (3 - p["innings"] if p["innings"] else None)
+        return {**p, "innings": inn, "innings_named": inn}      # named now, so a second call changes nothing
+
+    _BOWLING_INNINGS = {1: "bowling first", 2: "defending a total"}
 
     def classify(self, p: dict) -> str | None:
         t = p["text"]
@@ -738,6 +802,11 @@ class ClaimVerifier:
         }
 
     def _unsupported(self, claim_text: str, p: dict) -> dict:
+        hint = ""
+        for pid in p.get("unread_names", []):
+            given, *_, surname = self._name(pid).split()
+            hint += (f" If you meant the player {given} {surname}, write the first name too: '{surname.lower()}' "
+                     "on its own is read as the everyday word.")
         return {
             "claim": claim_text,
             "parsed_intent": {"claim_type": "unsupported", "entities": {
@@ -747,7 +816,7 @@ class ClaimVerifier:
             "verdict": "SMALL SAMPLE", "confidence": "Low",
             "headline": "This claim could not be matched to a testable pattern.",
             "explanation": ("Name a player, ground, bowling style, phase or era, e.g. 'Kohli struggles against "
-                            "left-arm spin', 'Chepauk favours spinners' or 'Bumrah is the best death bowler'."),
+                            "left-arm spin', 'Chepauk favours spinners' or 'Bumrah is the best death bowler'." + hint),
             "primary_metric": None, "secondary_metrics": [], "statistics": None, "comparison_chart": [],
             "chart_metric_label": None, "supported": False,
         }
@@ -852,6 +921,7 @@ class ClaimVerifier:
             self._stat_block(c.n, "balls", c.z, c.p, c.a, c.se_a, 100), chart, "Strike Rate")
 
     def _bowler_at_ground(self, p: dict) -> dict:
+        p = self._as_bowler(p)
         pid = p["players"][0]
         g = p["ground"]
         mine = self._scope(self.bowl[self.bowl.bowler_id == pid], p, ground=False)
@@ -861,6 +931,8 @@ class ClaimVerifier:
         want = self._want(p)
         verdict, conf = self._decide(c.n, MIN_BALLS, c.rel, c.p, -want, sec=[(w.rel, w.p, want)])
         name, gname = self._short(pid), g.split(",")[0]
+        if p["innings"]:
+            gname += " when " + self._BOWLING_INNINGS[p["innings"]]
         econ = lambda x: 6 * x
         headline = (f"{verdict.title() if verdict != 'SMALL SAMPLE' else 'Small sample'}: {name} concedes "
                     f"{econ(c.a):.2f} an over at {gname} vs {econ(c.b):.2f} elsewhere ({c.n} balls).")
@@ -873,7 +945,7 @@ class ClaimVerifier:
         chart = [{"label": v.split(",")[0], "value": _r(6 * r.r), "baseline": _r(6 * mine.brun.mean()),
                   "sample": int(r.n), "highlight": v == g} for v, r in top.iterrows()]
         return self._result(
-            {"player": self._name(pid), "player_id": pid, "ground": g, "bowling_type": None},
+            {"player": self._name(pid), "player_id": pid, "ground": g, "bowling_type": None, "innings": p["innings"]},
             p["hypothesis"], verdict, conf, headline, expl,
             _metric("Economy", econ(c.a), econ(c.b), nd=2),
             [_metric("Balls per Wicket", 1 / w.a if w.a > 0 else None, 1 / w.b if w.b > 0 else None)],
@@ -1028,8 +1100,10 @@ class ClaimVerifier:
             self._stat_block(c.n, "balls", c.z, c.p, c.a, c.se_a, 100), chart, "Era-adjusted Strike Rate")
 
     def _bowler_in_phase(self, p: dict) -> dict:
+        p = self._as_bowler(p)
         pid = p["players"][0]
         ph = p["phase"]
+        when = f" when {self._BOWLING_INNINGS[p['innings']]}" if p["innings"] else ""
         scope = self._scope(self.bowl, p)
         mine = scope[scope.bowler_id == pid]
         others = scope[scope.bowler_id != pid]
@@ -1049,11 +1123,11 @@ class ClaimVerifier:
         rank_txt = (f"ranks #{rank} of {len(agg)} bowlers with {min_q}+ {ph.lower()} balls by era-adjusted economy"
                     if rank else "is not ranked (too few balls)")
         headline = (f"{verdict.title() if verdict != 'SMALL SAMPLE' else 'Small sample'}: {name} concedes "
-                    f"{econ_a:.2f} an over in the {ph.lower()} overs vs a league {econ_b:.2f}, and {rank_txt}.")
-        expl = (f"In {c.n} {ph.lower()}-over balls {name} concedes {econ_a:.2f} runs an over and takes a wicket "
-                f"every {1 / w.a:.0f} balls, against {econ_b:.2f} and every {1 / w.b:.0f} balls for other bowlers in the "
-                f"same phase and seasons (z = {c.z:.2f}, {self._fmt_p(c.p)}). He {rank_txt}."
-                if w.a > 0 else f"In {c.n} balls {name} concedes {econ_a:.2f} vs {econ_b:.2f} "
+                    f"{econ_a:.2f} an over in the {ph.lower()} overs{when} vs a league {econ_b:.2f}, and {rank_txt}.")
+        expl = (f"In {c.n} {ph.lower()}-over balls{when} {name} concedes {econ_a:.2f} runs an over and takes a "
+                f"wicket every {1 / w.a:.0f} balls, against {econ_b:.2f} and every {1 / w.b:.0f} balls for other "
+                f"bowlers in the same phase and seasons (z = {c.z:.2f}, {self._fmt_p(c.p)}). He {rank_txt}."
+                if w.a > 0 else f"In {c.n} balls{when} {name} concedes {econ_a:.2f} vs {econ_b:.2f} "
                 f"(z = {c.z:.2f}, {self._fmt_p(c.p)}).")
         expl += rank_note
         top = agg.head(8).copy()
@@ -1063,7 +1137,8 @@ class ClaimVerifier:
         chart = [{"label": self._short(i), "value": _r(6 * r.m, 2), "baseline": _r(lg_all, 2),
                   "sample": int(r.n), "highlight": i == pid} for i, r in top.iterrows()]
         return self._result(
-            {"player": self._name(pid), "player_id": pid, "phase": ph, "bowling_type": None, "ground": p["ground"]},
+            {"player": self._name(pid), "player_id": pid, "phase": ph, "bowling_type": None, "ground": p["ground"],
+             "innings": p["innings"]},
             p["hypothesis"], verdict, conf, headline, expl, _metric("Economy", econ_a, econ_b, nd=2),
             [_metric("Balls per Wicket", 1 / w.a if w.a > 0 else None, 1 / w.b if w.b > 0 else None),
              _metric("Dot Ball %", 100 * dot.a, 100 * dot.b, "%"),
@@ -1072,6 +1147,12 @@ class ClaimVerifier:
 
     def _innings_split(self, p: dict) -> dict:
         pid = p["players"][0]
+        # "Better when defending" and "better when bowling first" say which innings, not which skill: both are
+        # as true of a batter. So those words alone do not make an all-rounder a bowler here; it takes a
+        # bowling word of its own ("economy", "his bowling") or a record that is mostly bowling.
+        own_words = re.sub(r"\b(defend\w*|(bowl|field)\w* (first|second))\b", " ", p["text"])
+        if self._is_bowler(pid, {**p, "bowler_words": bool(BOWLER_WORDS.search(own_words))}):
+            return self._bowler_innings_split(self._as_bowler(p))
         want_inn = p["innings"]
         mine = self._scope(self.bat[self.bat.batter_id == pid], p, innings=False)
         per = mine.groupby(["match_id", "innings"]).agg(runs=("rpb", "sum"), balls=("rpb", "size"),
@@ -1113,6 +1194,46 @@ class ClaimVerifier:
              _metric("Team Win %", 100 * won.get(want_inn, float("nan")),
                      100 * won.get(3 - want_inn, float("nan")), "%")],
             self._stat_block(c.n, "innings", c.z, c.p, c.a, c.se_a), chart, "Runs per Innings")
+
+    def _bowler_innings_split(self, p: dict) -> dict:
+        """A bowler's economy in one innings of the match against his own in the other.
+
+        The two halves are matched on season and phase, because a bowler used at the death when defending
+        and in the powerplay when bowling first would otherwise be compared across different jobs. The
+        league's own split is shown beside it: if everyone is cheaper in the second innings, his being
+        cheaper there says little about him.
+        """
+        pid, inn = p["players"][0], p["innings"]
+        scope = self._scope(self.bowl, p, innings=False)
+        mine = scope[scope.bowler_id == pid]
+        a, b = mine[mine.innings == inn], mine[mine.innings != inn]
+        c = _Cmp(a, b, "brun", ["season", "phase"])
+        w = _Cmp(a, b, "bwk", ["season", "phase"])
+        want = self._want(p)
+        verdict, conf = self._decide(c.n, MIN_BALLS, c.rel, c.p, -want, sec=[(w.rel, w.p, want)])
+        name = self._short(pid)
+        lab, other = self._BOWLING_INNINGS[inn], self._BOWLING_INNINGS[3 - inn]
+        rest = scope[scope.bowler_id != pid]
+        lg_a, lg_b = 6 * rest[rest.innings == inn].brun.mean(), 6 * rest[rest.innings != inn].brun.mean()
+        headline = (f"{verdict.title() if verdict != 'SMALL SAMPLE' else 'Small sample'}: {name} concedes "
+                    f"{6 * c.a:.2f} an over {lab} vs a like-for-like {6 * c.b:.2f} {other} "
+                    f"({c.n} vs {len(b)} balls).")
+        expl = (f"Over {c.n} balls {lab}, {name} concedes {6 * c.a:.2f} runs an over"
+                + (f" and takes a wicket every {1 / w.a:.0f} balls" if w.a > 0 else "")
+                + f". His balls {other} cost {6 * b.brun.mean():.2f} an over as bowled, and {6 * c.b:.2f} once they "
+                f"are weighted to the same seasons and phases of the innings, which is the fair comparison "
+                f"(z = {c.z:.2f}, {self._fmt_p(c.p)}). All other bowlers together concede {lg_a:.2f} {lab} and "
+                f"{lg_b:.2f} {other}.")
+        own = 6 * mine.brun.mean()
+        chart = [{"label": self._BOWLING_INNINGS[i].capitalize(), "value": _r(6 * mine[mine.innings == i].brun.mean(), 2),
+                  "baseline": _r(own, 2), "sample": int((mine.innings == i).sum()), "highlight": i == inn}
+                 for i in (1, 2)]
+        return self._result(
+            {"player": self._name(pid), "player_id": pid, "innings": inn, "bowling_type": None, "ground": p["ground"]},
+            p["hypothesis"], verdict, conf, headline, expl, _metric("Economy", 6 * c.a, 6 * c.b, nd=2),
+            [_metric("Balls per Wicket", 1 / w.a if w.a > 0 else None, 1 / w.b if w.b > 0 else None),
+             _metric("League Economy", lg_a, lg_b, nd=2)],
+            self._stat_block(c.n, "balls", c.z, c.p, c.a, c.se_a, 6), chart, "Economy (runs per over)")
 
     def _batter_vs_bowler(self, p: dict) -> dict:
         a_id, b_id = p["players"][:2]

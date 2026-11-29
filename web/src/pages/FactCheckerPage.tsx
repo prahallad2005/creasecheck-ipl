@@ -21,7 +21,7 @@ const CLAIM_TYPE_LABEL: Record<FactCheckResult["parsed_intent"]["claim_type"], s
   player_vs_bowling_type: "Player vs bowling type",
   player_at_ground: "Player at a ground",
   player_in_phase: "Player in a phase",
-  player_innings_split: "Batting first vs chasing",
+  player_innings_split: "First vs second innings",
   ground_chasing_bias: "Ground chasing bias",
   ground_toss_impact: "Toss impact",
   ground_pace_vs_spin: "Pace vs spin at a ground",

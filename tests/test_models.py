@@ -352,6 +352,68 @@ class TestClaimVerifier:
         assert cv.parse("Kohli is better when chasing")["innings"] == 2
         assert cv.parse("Kohli since 2020 vs spin")["seasons"] == (2020, 10_000)
 
+    @pytest.mark.parametrize("text,players", [
+        # "more", "little", "hope", "deep", "holder" and "green" are also the surnames of Ronit More, Josh
+        # Little, Shai Hope, Akash Deep, Jason Holder and Cameron Green
+        ("Kohli is more aggressive against spin", 1), ("Kohli scores more runs when chasing", 1),
+        ("Dhoni has little to offer against spin", 1), ("Kohli has no hope against left-arm spin", 1),
+        ("Dhoni bats deep and wins it at the death", 1), ("Kohli is the record holder at the Chinnaswamy", 1),
+        ("Spinners are more effective at Chepauk", 0), ("Chepauk is a green top", 0),
+        # a capital that the sentence start or a headline puts there says nothing about a person
+        ("More runs are scored at the Wankhede than anywhere else", 0),
+        ("KOHLI IS MORE AGGRESSIVE AGAINST SPIN", 1), ("Kohli Is More Aggressive Against Spin", 1),
+    ])
+    def test_everyday_words_are_not_players(self, cv, text, players):
+        assert len(cv.parse(text)["players"]) == players
+
+    @pytest.mark.parametrize("text,surname", [
+        ("Cameron Green struggles against spin", "Green"), ("kohli dominates cameron green", "Green"),
+        ("Kohli dominates Green", "Green"), ("josh little is expensive at the death", "Little"),
+        ("Bumrah has the better of Hope", "Hope"), ("ronit more is expensive at the death", "More"),
+        ("Akash Deep is expensive in the powerplay", "Deep"),
+    ])
+    def test_players_with_everyday_surnames_are_still_found(self, cv, text, surname):
+        assert surname in [cv._name(i).split()[-1] for i in cv.parse(text)["players"]]
+
+    def test_a_surname_read_as_a_word_is_explained(self, cv):
+        r = cv.verify_claim("Green is expensive at the death")
+        assert r["parsed_intent"]["claim_type"] == "unsupported"
+        assert "Cameron Green" in r["explanation"]
+        assert "Cameron Green" not in cv.verify_claim("Chahal is expensive at the death")["explanation"]
+
+    def test_innings_words_name_the_side_batting(self, cv):
+        inn = lambda text: cv.parse(text)["innings"]
+        assert inn("Kohli is better chasing a target") == 2
+        assert inn("Kohli is better when setting a target") == 1
+        assert inn("Kohli is better when defending a target") == 1
+        assert inn("Kohli is better batting first than chasing") == 1      # the one said first is the subject
+        assert inn("Rohit Sharma is better when bowling first") == 2       # his side bats second
+
+    def test_bowler_innings_split_is_about_his_bowling(self, cv):
+        # A bowler bowls while the other side bats, so "defending" is the second innings of the match for
+        # him. The figures are recounted here from the deliveries, not through the fact-checker's own table.
+        d = cv.verify_claim("Bumrah is better when defending")
+        assert d["parsed_intent"]["claim_type"] == "player_innings_split"
+        assert d["parsed_intent"]["entities"]["innings"] == 2
+        assert d["primary_metric"]["label"] == "Economy" and d["statistics"]["sample_unit"] == "balls"
+        b = cv.d[(cv.d.bowler_id == BUMRAH) & (cv.d.innings == 2)]
+        assert d["statistics"]["sample_size"] == int(b.is_legal_ball.sum())
+        assert d["primary_metric"]["actual"] == pytest.approx(6 * b.bowler_runs.sum() / b.is_legal_ball.sum(), abs=0.006)
+        named = cv.verify_claim("Bumrah is better in the second innings")
+        assert named["headline"] == d["headline"]
+        for text in ("Bumrah is better when chasing", "Bumrah is better bowling first"):
+            assert cv.verify_claim(text)["parsed_intent"]["entities"]["innings"] == 1
+        # a batter is still judged with the bat, and "defending" alone does not turn Kohli into a bowler
+        k = cv.verify_claim("Kohli is better when defending")
+        assert k["primary_metric"]["label"] == "Runs per Innings" and k["parsed_intent"]["entities"]["innings"] == 1
+
+    def test_bowler_claims_filter_on_the_innings_he_bowls_in(self, cv):
+        r = cv.verify_claim("Bumrah is the best death bowler when defending")
+        b = cv.d[(cv.d.bowler_id == BUMRAH) & (cv.d.innings == 2) & (cv.d.phase == "Death")]
+        assert r["statistics"]["sample_size"] == int(b.is_legal_ball.sum())
+        assert "defending a total" in r["headline"]
+        _check_schema(r)
+
     def test_verdict_directions(self, cv):
         # the same evidence must give opposite verdicts to opposite claims
         neg = cv.verify_claim("Kohli struggles against right-arm pace")
