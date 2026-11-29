@@ -20,8 +20,10 @@ Type a claim in plain English. Nicknames work (*VK*, *MSD*, *SKY*, *Chepauk*, *K
 | Kohli struggles against left-arm spin | **Partially true** | Strike rate 115.9 vs 134.5 against other bowling, but he is not dismissed more often |
 | Bumrah is the best death bowler | **Partially true** | 8.19 an over at the death vs a league 9.96; ranks #2 of 70, not #1 |
 | Kohli struggles against right-arm pace | **Busted** | Strike rate 141.0 vs 131.1 against other bowling |
+| Suryakumar Yadav dominates spin | **Busted** | Strike rate 134.1 against spin vs 159.3 against other bowling in the same phases |
 | Rohit Sharma is weak against left-arm pace | **Unproven** | 131.7 vs 137.9 over 605 balls: a gap that size shows up by chance too often to call |
 | Winning the toss is a big advantage at the Wankhede | **Unproven** | Toss winners won 68 of 131 (51.9%): cannot be told apart from a coin flip |
+| MS Dhoni is the most clutch finisher | **Unproven** | +0.20 wins added in high-pressure moments, #70 of 208 batters, but the error bar is wide enough to reach the top tenth |
 
 ### The five verdicts
 
@@ -36,6 +38,13 @@ Type a claim in plain English. Nicknames work (*VK*, *MSD*, *SKY*, *Chepauk*, *K
 Every answer shows the actual number, the baseline it was compared against, the sample size, the p-value (how often a gap this big appears by chance) and a 95% interval, so you can disagree with the verdict and still use the numbers.
 
 Baselines are matched, not raw. "Struggles against spin" is compared within the same phases, because spin is mostly bowled in the middle overs where everyone scores slower. "Loves the Chinnaswamy" is compared within the same seasons, because IPL scoring has risen from 7.9 runs an over in 2008-12 to 9.5 in 2023-26.
+
+### How sure is sure
+
+- **Matches, not balls, are the unit of evidence.** Thirty balls on one evening share a pitch, the dew and the batter's form that day, so they are not thirty separate pieces of evidence. The error bars are worked out across matches. Counting every ball as independent would make them too narrow: by 10-20% for one player's record and by 50-90% for a whole-ground comparison, measured on this data.
+- **"The best" needs a clear lead.** Whoever sits #1 of 128 in a table may be there partly by luck. "X is the best" is Confirmed only when X tops the table and is ahead of every rival by more than luck explains. Top of the table without that lead, or in the top tenth, is Partially true. It is Busted only when some rival is ahead by more than luck could explain across that many comparisons; otherwise it is Unproven.
+- **"No difference" has to be shown.** "The toss makes no difference here" is Confirmed only when the data can rule out a meaningful gap either way. Failing to find a gap in a small sample is Unproven.
+- **"Clutch" and "chokes" are read in the direction claimed.** The player's high-pressure record is tested against the average player's, using how much that player's own contribution swings from match to match.
 
 ## What is in the repo
 
@@ -105,9 +114,9 @@ Measured on 2024-2026, seasons the models were not trained on.
 
 - **Head-to-head records barely move the matchup model.** When the model was fitted, the data said a batter's record against one specific bowler predicts almost nothing beyond what their records against that *style* of bowling already say, so it leans on style and phase instead. "Bumrah has Kohli's number" style claims are tested directly on the raw head-to-head balls by the fact-checker, with small samples flagged.
 - **The win-probability model is not sharp in the middle.** When it says 35% in a chase, the side actually won 23% of the time in 2024-2026; when it says 75%, they won 88%. It is under-confident in recent seasons, most likely because scoring jumped after it was trained. Everything built on it (WPA, clutch, War Room) inherits this.
-- **WPA treats every batter as average.** It does not know that Dhoni is at the crease, so it measures results against what an average batter would be expected to do from that position. A player's career WPA is also noisy: Dhoni's clutch WPA is +0.20 wins with a 95% interval of roughly -4.6 to +5.0. Rankings in the middle of the table are not meaningful; the top and bottom are.
+- **WPA treats every batter as average.** It does not know that Dhoni is at the crease, so it measures results against what an average batter would be expected to do from that position. A player's career WPA is also noisy: Dhoni's clutch WPA is +0.20 wins with a 95% interval of roughly -4.6 to +5.0. Rankings in the middle of the table are not meaningful; the top and bottom are. That is why "most clutch" claims about mid-table players come back Unproven, not Busted.
 - **"Clutch" is one definition.** Here it means balls faced or bowled when the win probability was between 20% and 80%, or in a tight death-overs chase. Another reasonable definition would rank players differently.
-- **The fact-checker matches patterns, not meaning.** It handles 13 kinds of claim. Anything else comes back as "not a testable pattern" rather than a guess. It reads "best finisher in the death overs" as a clutch claim over the whole innings, not the death overs alone.
+- **The fact-checker matches patterns, not meaning.** It handles 13 kinds of claim. Anything else comes back as "not a testable pattern" rather than a guess. It reads "best finisher in the death overs" as a clutch claim over the whole innings, not the death overs alone. Whether a claim is praise or criticism is decided by keywords ("struggles", "dominates", "not good", "less effective"), so sarcasm and unusual wording can be read the wrong way round; the answer always states which way it read the claim.
 - **Ball-by-ball data has no fielding positions, pitch reports or ball tracking.** "Struggles against the short ball" or "weak outside off" cannot be checked.
 - **Impact tables cover 295,557 of the 295,732 deliveries.** Matches with no result or a revised target are left out, so dismissal counts there can differ by one or two from the main leaderboards.
 

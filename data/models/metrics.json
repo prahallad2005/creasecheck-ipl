@@ -467,8 +467,8 @@
     {
       "claim": "MS Dhoni is the most clutch finisher in IPL history",
       "claim_type": "player_clutch_wpa",
-      "verdict": "BUSTED",
-      "confidence": "High"
+      "verdict": "UNPROVEN",
+      "confidence": "Low"
     },
     {
       "claim": "Jasprit Bumrah is the best death bowler in the IPL",
@@ -480,7 +480,7 @@
       "claim": "Chepauk is a spinners' paradise",
       "claim_type": "ground_pace_vs_spin",
       "verdict": "CONFIRMED",
-      "confidence": "High"
+      "confidence": "Medium"
     },
     {
       "claim": "Teams love chasing at the Chinnaswamy",
@@ -513,9 +513,9 @@
       "confidence": "Low"
     },
     {
-      "claim": "AB de Villiers loves batting at the Chinnaswamy",
-      "claim_type": "player_at_ground",
-      "verdict": "UNPROVEN",
+      "claim": "Suryakumar Yadav dominates spin",
+      "claim_type": "player_vs_bowling_type",
+      "verdict": "BUSTED",
       "confidence": "Medium"
     },
     {

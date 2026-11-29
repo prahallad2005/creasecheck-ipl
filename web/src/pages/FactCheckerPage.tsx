@@ -34,6 +34,13 @@ const CLAIM_TYPE_LABEL: Record<FactCheckResult["parsed_intent"]["claim_type"], s
   unsupported: "Not a testable pattern",
 };
 
+/** Which way the keyword parser read the claim, shown so a misread ("not good" taken as praise) is visible. */
+const HYPOTHESIS_LABEL: Record<FactCheckResult["parsed_intent"]["hypothesis"], string> = {
+  positive: "praise / more than usual",
+  negative: "criticism / less than usual",
+  null: "no difference",
+};
+
 export default function FactCheckerPage({ route }: { route: Route }) {
   const urlClaim = route.query.get("claim") ?? "";
   const [text, setText] = useState(urlClaim);
@@ -277,6 +284,9 @@ function VerdictReport({ r, dim }: { r: FactCheckResult; dim?: boolean }) {
           <div className="mt-4 flex flex-wrap items-center gap-1.5">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">Parsed as</span>
             <Pill tone="ink">{CLAIM_TYPE_LABEL[r.parsed_intent.claim_type] ?? String(r.parsed_intent.claim_type).replace(/_/g, " ")}</Pill>
+            <Pill>
+              <span className="text-slate-400">read as:</span> {HYPOTHESIS_LABEL[r.parsed_intent.hypothesis] ?? r.parsed_intent.hypothesis}
+            </Pill>
             {entities.map(([k, v]) => (
               <Pill key={k}>
                 <span className="text-slate-400">{k.replace(/_/g, " ")}:</span> {String(v)}

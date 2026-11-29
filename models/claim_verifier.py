@@ -164,15 +164,26 @@ PHASE_ALIASES = [
 NEG_WORDS = ["struggle", "weak", "poor", "can't", "cannot", "cant ", "fail", "vulnerab", "trouble", "bad ",
              "worse", "slow", "falls to", "bunny", "nemesis", "suffer", "flop", "woeful", "tough",
              "hard to", "difficult", "doesn't like", "does not like", "dislike", "liability", "overrated",
-             "low-scoring", "low scoring", "harder", "less", "lower", "fewer", "decline", "drop", "down"]
-POS_WORDS = ["dominat", "destroy", "love", "feast", "thriv", "excel", "better", "best", "strong", "good",
-             "flourish", "murder", "smash", "king", "master", "great", "brilliant", "boss", "owns", "owner",
+             "low-scoring", "low scoring", "harder", " less", "lower", "fewer", "decline", "drop", "down",
+             "choke", "choking", "bottle", "bottling", "crumbl", "wilt", "buckle", "cracks", "cracked", "freez",
+             "froze", "expensive", "costly", "leak"]
+# Words are matched as substrings, so a few carry a leading space to stay whole words: bare "king" sits
+# inside "choking" and "striking", "less" inside "ruthless", "rise" inside "surprisingly", "love" in "gloves".
+POS_WORDS = ["dominat", "destroy", " love", "feast", "thriv", "excel", "better", "best", "strong", "good",
+             "flourish", "murder", "smash", " king", "master", "great", "brilliant", "boss", " owns", "owner",
+             "high-scoring", "high scoring", "economical", "miserly",
              "has the wood", "has the number", "number over", "favour", "favor", "paradise", "heaven", "advantage",
-             "more", "higher", "inflat", "increas", "rise", "rising", "up ", "explod", "clutch", "match-winner",
+             "more", "higher", "inflat", "increas", " rise", " rising", "up ", "explod", "clutch", "match-winner",
              "match winner", "impact", "elite", "deadly", "lethal", "effective", "superb", "prefer", "easier",
              "loves", "tears", "dangerous", "destructive", "devastating", "crucial", "matters", "key", "big"]
 NULL_WORDS = ["doesn't matter", "does not matter", "no advantage", "no difference", "makes no difference",
-              "irrelevant", "is a myth", "lottery", "no impact"]
+              "irrelevant", "is a myth", "lottery", "no impact", "no different", "just as good", "just as well",
+              "equally good", "equally well", "equally effective"]
+# "is not clutch", "isn't that good against spin", "less effective": the judgement word after a negator
+# means its opposite
+NEGATED = re.compile(r"\b(?:not|never|isn't|aren't|wasn't|ain't|no longer|hardly|far from|anything but|less)\s+"
+                     r"(?:(?:a|an|the|that|so|very|really|as|been|exactly|particularly|especially|much of a)\s+)*"
+                     r"([\w'-]+)")
 SUPERLATIVE = re.compile(r"\b(most|best|greatest|highest|top|no\.? ?1|number one|#1|biggest|deadliest|finest|"
                          r"ultimate|unmatched|king of)\b")
 BOWLER_WORDS = re.compile(r"\b(bowl|bowler|bowling|bowls|economy|economical|wickets?|spell|death bowler|"
@@ -216,33 +227,89 @@ def _r(x, nd=1):
     return None if not math.isfinite(f) else round(f, nd)
 
 
+def _t_to_p(z: float, units: int) -> float:
+    """Two-sided p-value for a statistic built on `units` independent units (matches, innings).
+
+    Student's t rather than the normal curve: with 8 matches a z of 2.1 is p = 0.07, not 0.04.
+    """
+    if not np.isfinite(z) or units < 2:
+        return 1.0
+    return float(2 * stats.t.sf(abs(z), units - 1))
+
+
+def _match_se(parts: list[tuple[np.ndarray, np.ndarray]]) -> tuple[float, int]:
+    """Standard error of an estimate with matches, not balls, as the independent unit.
+
+    `parts` holds (match codes, each row's pull on the estimate) for every group of rows feeding it.
+    The pulls are summed inside a match before squaring, so whatever the balls of one match share
+    (the pitch, the dew, a batter's form that day) is counted once instead of once per ball.
+    Returns the standard error and the number of matches.
+    """
+    codes = np.concatenate([c for c, _ in parts])
+    pull = np.concatenate([i for _, i in parts])
+    if not len(codes):
+        return float("nan"), 0
+    per_match = np.bincount(codes, weights=pull)
+    g = int((np.bincount(codes) > 0).sum())
+    if g < 2:
+        return float("nan"), g
+    return math.sqrt(g / (g - 1) * float((per_match ** 2).sum())), g
+
+
 class _Cmp:
-    """Mean of `val` in group A against a baseline pool matched on `strata` mix."""
+    """Mean of `val` in group A against a baseline pool matched on `strata` mix.
+
+    When the rows carry a match code (`mcode`, set on every delivery), the standard errors treat
+    matches as the independent unit. Measured on this data, the ball-level formula understated them
+    by 10-20% for one player's balls and by 50-90% for whole-ground or whole-era comparisons, which
+    is the difference between "significant" and not for a borderline claim. The larger of the two
+    errors is used, so a lucky run of matches cannot make a result look tighter than the balls allow.
+    Frames with one row per match or innings have no `mcode` and each row is its own unit.
+    """
 
     def __init__(self, A: pd.DataFrame, B: pd.DataFrame, val: str, strata: list[str] | None):
         self.n = len(A)
         x = A[val].to_numpy(float)
+        y = B[val].to_numpy(float)
         self.a = float(x.mean()) if self.n else float("nan")
-        va = float(x.var(ddof=1)) / self.n if self.n > 1 else float("nan")
-        if strata and self.n:
-            w = A.groupby(strata).size() / self.n
-            g = B.groupby(strata)[val].agg(["mean", "var", "count"])
-            g = g.reindex(w.index)
-            ok = g["count"].fillna(0) >= 2
-            if ok.sum() == 0:
-                self.b, vb = float(B[val].mean()), float(B[val].var(ddof=1)) / max(len(B), 1)
-            else:
-                ww = w[ok] / w[ok].sum()
-                self.b = float((ww * g.loc[ok, "mean"]).sum())
-                vb = float((ww ** 2 * g.loc[ok, "var"] / g.loc[ok, "count"]).sum())
-        else:
-            self.b = float(B[val].mean()) if len(B) else float("nan")
-            vb = float(B[val].var(ddof=1)) / len(B) if len(B) > 1 else 0.0
-        self.se_a = math.sqrt(va) if np.isfinite(va) else float("nan")
+        pull_a = (x - self.a) / self.n if self.n else x
+        # pull_b: each baseline row's pull on b; cnt_b: rows sharing its stratum (for the n/(n-1) correction)
+        self.b, pull_b, cnt_b = float("nan"), np.zeros(len(y)), np.full(len(y), float(len(y)))
+        if strata and self.n and len(y):
+            # weight each baseline row by group A's share of its stratum, spread over the rows in it
+            share = A.groupby(strata, observed=True).size() / self.n
+            grp = B.groupby(strata, observed=True)[val]
+            mean_i, cnt_i = grp.transform("mean").to_numpy(float), grp.transform("count").to_numpy(float)
+            keys = B[strata[0]] if len(strata) == 1 else pd.MultiIndex.from_frame(B[strata])
+            w_i = np.nan_to_num(share.reindex(keys).to_numpy(float))
+            w_i = np.where(cnt_i >= 2, w_i / np.maximum(cnt_i, 1), 0.0)
+            if w_i.sum() > 0:
+                w_i = w_i / w_i.sum()
+                self.b = float((w_i * y).sum())
+                pull_b, cnt_b = w_i * (y - mean_i), cnt_i
+        if not np.isfinite(self.b) and len(y):
+            self.b = float(y.mean())
+            pull_b = (y - self.b) / len(y)
+        units = self.n
+        va = float((pull_a ** 2).sum()) * self.n / (self.n - 1) if self.n > 1 else float("nan")
+        vb = float((pull_b ** 2 * cnt_b / np.maximum(cnt_b - 1, 1)).sum())
+        se_a = math.sqrt(va) if np.isfinite(va) else float("nan")
         se = math.sqrt(va + vb) if np.isfinite(va) else float("nan")
-        self.z = (self.a - self.b) / se if se and np.isfinite(se) and se > 0 else 0.0
-        self.p = _z_to_p(self.z)
-        self.rel = (self.a - self.b) / self.b if self.b else 0.0
+        if "mcode" in A.columns and self.n > 1:
+            ca = A["mcode"].to_numpy()
+            m_se_a, units = _match_se([(ca, pull_a)])
+            if "mcode" in B.columns:
+                m_se, _ = _match_se([(ca, pull_a), (B["mcode"].to_numpy(), -pull_b)])
+            else:
+                m_se = math.sqrt(m_se_a ** 2 + vb)
+            # one match is one reading: there is no spread to estimate, so nothing can be concluded
+            se_a = max(se_a, m_se_a) if units >= 2 else float("nan")
+            se = max(se, m_se) if units >= 2 else float("nan")
+        self.units = units
+        self.se_a = se_a
+        self.z = (self.a - self.b) / se if np.isfinite(se) and se > 0 and np.isfinite(self.b) else 0.0
+        self.p = _t_to_p(self.z, units) if self.z else 1.0
+        self.rel = (self.a - self.b) / self.b if self.b and np.isfinite(self.b) else 0.0
 
 
 def _metric(label, actual, baseline, unit="", nd=1):
@@ -261,6 +328,7 @@ class ClaimVerifier:
                 "runs_total", "bowler_runs", "is_legal_ball", "is_batter_ball", "is_four", "is_six", "is_dot",
                 "is_boundary", "batter_out", "is_bowler_wicket", "is_wicket"]
         d = d[keep].copy()
+        d["mcode"] = pd.factorize(d["match_id"])[0]      # integer match code: the unit for standard errors
         d["rpb"] = d["runs_batter"].astype(float)
         d["out"] = d["batter_out"].astype(float)
         d["isdot"] = d["is_dot"].astype(float)
@@ -393,8 +461,13 @@ class ClaimVerifier:
             else:
                 seasons = (years[0], years[0])
 
-        neg = sum(t.count(w) for w in NEG_WORDS)
-        pos_ = sum(t.count(w) for w in POS_WORDS)
+        votes = t.replace("impact player", " ")     # the rule's name, not a judgement about impact
+        neg = sum(votes.count(w) for w in NEG_WORDS)
+        pos_ = sum(votes.count(w) for w in POS_WORDS)
+        for word in NEGATED.findall(votes):
+            # move the negated word's votes to the other side
+            flip = sum(w.strip() in word for w in POS_WORDS) - sum(w.strip() in word for w in NEG_WORDS)
+            neg, pos_ = neg + flip, pos_ - flip
         null = any(w in t for w in NULL_WORDS)
         hypothesis = "null" if null else ("negative" if neg > pos_ else "positive")
         return {
@@ -498,7 +571,7 @@ class ClaimVerifier:
         "Left-handers struggle against off-spin",
         "The Impact Player era since 2023 has inflated IPL scoring",
         "Sandeep Sharma has Virat Kohli's number",
-        "AB de Villiers loves batting at the Chinnaswamy",
+        "Suryakumar Yadav dominates spin",
         "Virat Kohli is a better batter when chasing",
         "Andre Russell is the most destructive batter at the death",
     ]
@@ -541,12 +614,14 @@ class ClaimVerifier:
         if want == 0:
             if p_val < 0.05 and abs(cmp_rel) >= floor:
                 return "BUSTED", "High" if p_val < 0.01 else "Medium"
-            if p_val < 0.20:
-                return "PARTIALLY TRUE", "Low"
-            # a big gap that is still within noise neither shows a difference nor rules one out
-            if abs(cmp_rel) >= floor:
-                return "UNPROVEN", "Low"
-            return "CONFIRMED", "Medium" if n >= 3 * min_n else "Low"
+            # "No difference" is confirmed only when the 95% interval sits inside +/- floor, i.e. the data
+            # can rule out a gap that size either way. Merely failing to find a gap in a noisy sample
+            # would confirm "no difference" for any player with few enough balls.
+            if self._rules_out(abs(cmp_rel), p_val, floor):
+                return "CONFIRMED", "Medium" if n >= 3 * min_n else "Low"
+            if p_val < 0.05:
+                return "PARTIALLY TRUE", "Low"      # a real gap, but one smaller than the floor
+            return "UNPROVEN", "Low"
         s = np.sign(cmp_rel) * want
         support = s > 0 and p_val < 0.05 and abs(cmp_rel) >= floor
         weak = s > 0 and p_val < 0.20
@@ -767,20 +842,66 @@ class ClaimVerifier:
         because a death-overs strike rate of 180 was elite in 2012 and ordinary in 2025."""
         excess = df[val] - df.groupby("season")[val].transform("mean")
         df = df.assign(_adj=excess + df[val].mean())
-        agg = df.groupby(key).agg(n=(val, "size"), m=("_adj", "mean"), raw=(val, "mean"))
+        by = df.groupby(key, observed=True)
+        agg = by.agg(n=(val, "size"), m=("_adj", "mean"), raw=(val, "mean"), sd=("_adj", "std"))
+        # each player's standard error, across matches (see _Cmp) and never below the ball-level one
+        dev = (df["_adj"] - by["_adj"].transform("mean")).groupby([df[key], df["mcode"]], observed=True).sum()
+        g = dev.groupby(level=0, observed=True).size()
+        m_se = np.sqrt(g / (g - 1).clip(lower=1) * (dev ** 2).groupby(level=0, observed=True).sum()) / agg.n
+        agg["se"] = np.maximum(agg.sd / np.sqrt(agg.n), m_se.reindex(agg.index))
         agg = agg[agg.n >= min_n].sort_values("m", ascending=not higher_better)
         rank = int(list(agg.index).index(pid)) + 1 if pid in agg.index else None
-        return agg, rank
+        return agg, rank, self._lead_z(agg.m, agg.se, pid, higher_better)
 
-    def _rank_verdict(self, rank, total, n, min_n):
+    @staticmethod
+    def _lead_z(m: pd.Series, se: pd.Series, pid: str, higher_better: bool) -> float | None:
+        """How clearly `pid` is separated from the rest of a ranking table.
+
+        The gap to each rival is divided by its standard error; the smallest is returned, signed so
+        positive means `pid` is ahead of everybody. Above +1.96 the player is clear of every rival;
+        when negative, its size says how convincingly the strongest rival beats them.
+        """
+        if pid not in m.index or len(m) < 2:
+            return None
+        gap = (m[pid] - m.drop(pid)) * (1 if higher_better else -1)
+        z = (gap / np.sqrt(se[pid] ** 2 + se.drop(pid) ** 2)).to_numpy(float)
+        z = z[np.isfinite(z)]
+        return float(z.min()) if len(z) else None
+
+    @staticmethod
+    def _beaten_bar(total: int) -> float:
+        """z a rival must lead by before the subject counts as clearly beaten.
+
+        Somebody in a table of 70 is ahead of anyone by luck alone, so the usual 1.96 would call almost
+        every player "clearly beaten". The bar is raised for the number of rivals looked at (Bonferroni).
+        """
+        return float(stats.norm.isf(0.05 / max(total - 1, 1)))
+
+    def _rank_verdict(self, rank, total, n, min_n, z_gap=None):
+        """Verdict for "X is the best": the observed rank, read with its uncertainty (`z_gap`, _lead_z)."""
         if n < min_n or rank is None:
             return "SMALL SAMPLE", "Low"
         if rank == 1:
-            return "CONFIRMED", "High" if total >= 20 else "Medium"
+            if z_gap is not None and z_gap >= 1.96:
+                return "CONFIRMED", "High" if z_gap >= 2.58 and total >= 20 else "Medium"
+            return "PARTIALLY TRUE", "Medium"       # tops the table, but the lead could be luck
         # "the best" is literally false at #2, but top five or top tenth of a big field is elite company
         if rank <= max(5, math.ceil(0.10 * total)):
             return "PARTIALLY TRUE", "Medium"
-        return "BUSTED", "High" if rank > max(15, 0.25 * total) else "Medium"
+        if z_gap is not None and -z_gap >= self._beaten_bar(total):
+            return "BUSTED", "High" if rank > max(15, 0.25 * total) else "Medium"
+        return "UNPROVEN", "Low"                    # down the table, yet no rival is clearly ahead
+
+    def _rank_note(self, rank, total, z_gap) -> str:
+        """One sentence on how settled a rank is, for the explanation of a "best ever" claim."""
+        if rank is None or z_gap is None:
+            return ""
+        if rank == 1:
+            return (" The lead over the next best is too large to be luck." if z_gap >= 1.96 else
+                    " The lead over the next best is small enough to be luck, so 'the best' is not settled.")
+        if -z_gap >= self._beaten_bar(total):
+            return " At least one rival is ahead by more than luck can explain."
+        return " No rival is ahead by more than luck could explain, so the order at the top is not settled."
 
     def _player_in_phase(self, p: dict) -> dict:
         pid = p["players"][0]
@@ -792,9 +913,9 @@ class ClaimVerifier:
         secs, c_out = self._bat_secondaries(mine, others, ["season"])
         want = self._want(p)
         min_q = 150 if ph == "Death" else 250
-        agg, rank = self._rank(scope, "batter_id", "rpb", min_q, True, pid)
+        agg, rank, z_gap = self._rank(scope, "batter_id", "rpb", min_q, True, pid)
         if p["superlative"]:
-            verdict, conf = self._rank_verdict(rank, len(agg), c.n, MIN_BALLS)
+            verdict, conf = self._rank_verdict(rank, len(agg), c.n, MIN_BALLS, z_gap)
         else:
             verdict, conf = self._decide(c.n, MIN_BALLS, c.rel, c.p, want, sec=[(-c_out.rel, c_out.p, want)])
         name = self._short(pid)
@@ -805,7 +926,7 @@ class ClaimVerifier:
                     f"{100 * c.a:.1f} in the {ph.lower()} overs vs a league {100 * c.b:.1f} and {rank_txt}.")
         expl = (f"In {c.n} {ph.lower()}-over balls {name} scores at {100 * c.a:.1f}, against {100 * c.b:.1f} for all "
                 f"other batters in the same phase and seasons (z = {c.z:.2f}, {self._fmt_p(c.p)}). By strike rate he "
-                f"{rank_txt}.")
+                f"{rank_txt}." + (self._rank_note(rank, len(agg), z_gap) if p["superlative"] else ""))
         top = agg.head(8).copy()
         if pid not in top.index and pid in agg.index:
             top.loc[pid] = agg.loc[pid]
@@ -830,9 +951,9 @@ class ClaimVerifier:
         legal_ratio = len(mine) / max(mine.is_legal_ball.sum(), 1)
         econ_a, econ_b = 6 * c.a * legal_ratio, 6 * c.b * legal_ratio
         min_q = 300
-        agg, rank = self._rank(scope, "bowler_id", "brun", min_q, False, pid)
+        agg, rank, z_gap = self._rank(scope, "bowler_id", "brun", min_q, False, pid)
         if p["superlative"]:
-            verdict, conf = self._rank_verdict(rank, len(agg), c.n, MIN_BALLS)
+            verdict, conf = self._rank_verdict(rank, len(agg), c.n, MIN_BALLS, z_gap)
         else:
             verdict, conf = self._decide(c.n, MIN_BALLS, c.rel, c.p, -want, sec=[(w.rel, w.p, want)])
         name = self._short(pid)
@@ -845,6 +966,8 @@ class ClaimVerifier:
                 f"same phase and seasons (z = {c.z:.2f}, {self._fmt_p(c.p)}). He {rank_txt}."
                 if w.a > 0 else f"In {c.n} deliveries {name} concedes {econ_a:.2f} vs {econ_b:.2f} "
                 f"(z = {c.z:.2f}, {self._fmt_p(c.p)}).")
+        if p["superlative"]:
+            expl += self._rank_note(rank, len(agg), z_gap)
         top = agg.head(8).copy()
         if pid not in top.index and pid in agg.index:
             top.loc[pid] = agg.loc[pid]
@@ -1115,10 +1238,18 @@ class ClaimVerifier:
         # difference in differences of runs per delivery: (fav - other) here minus (fav - other) elsewhere
         gap_here = fh.brun.mean() - oh.brun.mean()
         gap_rest = fr.brun.mean() - orr.brun.mean()
-        se = math.sqrt(sum(x.brun.var(ddof=1) / max(len(x), 1) for x in (fh, oh, fr, orr)))
+        # a turning pitch moves every ball bowled on it, so the error is taken across matches (see _Cmp)
+        parts, ball_var = [], 0.0
+        for x, sign in ((fh, 1), (oh, -1), (fr, -1), (orr, 1)):
+            v = x.brun.to_numpy(float)
+            if len(v) > 1:
+                parts.append((x.mcode.to_numpy(), sign * (v - v.mean()) / len(v)))
+                ball_var += float(v.var(ddof=1)) / len(v)
+        m_se = _match_se(parts)[0] if len(parts) == 4 else float("nan")
+        se = max(math.sqrt(ball_var), m_se) if np.isfinite(m_se) else float("nan")
         did = gap_here - gap_rest
-        z = did / se if se > 0 else 0.0
-        pv = _z_to_p(z)
+        z = did / se if np.isfinite(se) and se > 0 and np.isfinite(did) else 0.0
+        pv = _t_to_p(z, here.mcode.nunique()) if z else 1.0
         want = self._want(p)  # positive: favoured style is relatively cheaper here
         rel = -did / max(orr.brun.mean(), 1e-9)
         wk_f = fh.bwk.mean() / max(fr.bwk.mean(), 1e-9) - 1
@@ -1258,28 +1389,48 @@ class ClaimVerifier:
         name = self._short(pid)
         label = "Clutch WPA" if clutch else "Total WPA"
         se_tot = float(mine[col].std(ddof=1) * math.sqrt(n)) if n > 1 else float("nan")
-        q90 = None
+        want = self._want(p)
+        edge, z_own, pv, rank_note = None, 0.0, 1.0, ""
         if row.empty:
-            verdict, conf, rank, val, pct, z = "SMALL SAMPLE", "Low", None, float(mine[col].sum()), None, 0.0
+            verdict, conf, rank, val, z = "SMALL SAMPLE", "Low", None, float(mine[col].sum()), 0.0
         else:
             rank = int(row.index[0]) + 1
             val = float(row.iloc[0][metric])
             vals = board[metric].to_numpy()
             z = float((val - vals.mean()) / vals.std()) if vals.std() > 0 else 0.0
-            pct = float((vals < val).mean())
-            q90 = float(np.quantile(vals, 0.90))
+            # the test: is this player's total distinguishable from the field average, given how much
+            # the player's own match-to-match WPA swings? A rank alone cannot say, because WPA is noisy.
+            if np.isfinite(se_tot) and se_tot > 0:
+                z_own = float((val - vals.mean()) / se_tot)
+                pv = _t_to_p(z_own, n)
             if p["superlative"]:
-                verdict, conf = self._rank_verdict(rank, total, n, 10)
-            elif pct >= 0.70:
-                verdict = "CONFIRMED" if pct >= 0.90 else "PARTIALLY TRUE"
-                conf = "High" if pct >= 0.97 else "Medium"
-            elif np.isfinite(se_tot) and val + 1.96 * se_tot >= q90:
-                # WPA is noisy: a mid-table total whose own interval still reaches the top tenth
-                # has not been shown to be ordinary, only not shown to be special
-                verdict, conf = "UNPROVEN", "Low"
+                field = mp[(mp.role == role) & mp.player_id.isin(board.player_id)]
+                if lo is not None:
+                    field = field[(field.season >= lo) & (field.season <= (hi or 10_000))]
+                f = field.groupby("player_id")[col].agg(["std", "size"])
+                z_gap = self._lead_z(board.set_index("player_id")[metric], f["std"] * np.sqrt(f["size"]), pid, True)
+                verdict, conf = self._rank_verdict(rank, total, n, 10, z_gap)
+                rank_note = self._rank_note(rank, total, z_gap)
+            elif want == 0:
+                verdict, conf = ("BUSTED", "High" if pv < 0.01 else "Medium") if pv < 0.05 else ("UNPROVEN", "Low")
             else:
-                verdict, conf = "BUSTED", "High" if pct < 0.4 else "Medium"
-        pv = (1 - pct) if pct is not None else 1.0
+                # everything below is read in the claimed direction: "is clutch" looks up the table,
+                # "chokes under pressure" looks down it
+                ahead_of = float((vals < val).mean() if want > 0 else (vals > val).mean())
+                edge = float(np.quantile(vals, 0.90 if want > 0 else 0.10))      # where the claimed tenth starts
+                proven = pv < 0.05 and (val - vals.mean()) * want > 0
+                refuted = pv < 0.05 and (val - vals.mean()) * want < 0
+                reaches = np.isfinite(se_tot) and (val + want * 1.96 * se_tot - edge) * want >= 0
+                if proven:
+                    verdict = "CONFIRMED" if ahead_of >= 0.90 else "PARTIALLY TRUE"
+                    conf = "High" if ahead_of >= 0.97 and pv < 0.01 else "Medium"
+                elif refuted or not reaches:
+                    # clearly on the wrong side of average, or measured tightly enough to rule out the claimed tenth
+                    verdict, conf = "BUSTED", "High" if refuted else "Medium"
+                elif ahead_of >= 0.90:
+                    verdict, conf = "PARTIALLY TRUE", "Low"     # sits in the claimed tenth, but could be there by luck
+                else:
+                    verdict, conf = "UNPROVEN", "Low"           # not shown special, not shown ordinary
         mean_val = float(board[metric].mean()) if total else None
         leader = board.iloc[0] if total else None
         what = "clutch" if clutch else "overall impact"
@@ -1293,8 +1444,14 @@ class ClaimVerifier:
                 + (f" (95% CI {val - 1.96 * se_tot:+.2f} to {val + 1.96 * se_tot:+.2f})" if np.isfinite(se_tot) else "")
                 + f", against a qualified-player average of {mean_val:+.2f}; that is {abs(z):.1f} standard deviations "
                 f"{'above' if z >= 0 else 'below'} the field and ranks #{rank} of {total}."
-                + (f" That interval is wide enough to reach the top tenth of the field ({q90:+.2f} and up), so the "
-                   f"numbers neither show {name} is special here nor show the opposite." if verdict == "UNPROVEN" else "")
+                + (f" That interval includes the field average and also reaches the "
+                   f"{'top' if want > 0 else 'bottom'} tenth of the field ({edge:+.2f} and {'up' if want > 0 else 'down'}), "
+                   f"so the numbers neither show {name} stands out here nor show the opposite."
+                   if verdict == "UNPROVEN" and edge is not None else "")
+                + (f" The rank is in the {'top' if want > 0 else 'bottom'} tenth, but the interval still includes the "
+                   f"field average, so luck alone could have put {name} there."
+                   if verdict == "PARTIALLY TRUE" and conf == "Low" and edge is not None else "")
+                + rank_note
                 if rank else
                 f"{name} has fewer than {QUALIFY_BALLS} balls in this role, so no ranking is possible.")
         top = board.head(8)
@@ -1320,7 +1477,7 @@ class ClaimVerifier:
         return self._result(
             {"player": self._name(pid), "player_id": pid, "role": role, "bowling_type": None, "ground": None},
             p["hypothesis"], verdict, conf, headline, expl, _metric(label, val, mean_val, nd=2), secs,
-            {"sample_size": n, "sample_unit": "matches", "p_value": _r(pv, 4), "z_score": _r(z, 2),
+            {"sample_size": n, "sample_unit": "matches", "p_value": _r(pv, 4), "z_score": _r(z_own, 2),
              "ci_low": _r(val - 1.96 * se_tot, 2) if np.isfinite(se_tot) else None,
              "ci_high": _r(val + 1.96 * se_tot, 2) if np.isfinite(se_tot) else None},
             chart, label)

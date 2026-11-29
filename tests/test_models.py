@@ -9,8 +9,10 @@ from __future__ import annotations
 import json
 
 import numpy as np
+import pandas as pd
 import pytest
 
+from models.claim_verifier import _Cmp
 from models.common import DEFAULT_DB, DEFAULT_MODEL_DIR
 
 KOHLI, DHONI, BUMRAH, ABD, RUSSELL = "ba607b88", "4a8a2e3b", "462411b3", "c4487b84", "bbd41817"
@@ -352,13 +354,110 @@ class TestClaimVerifier:
         assert d(600, 60, -0.12, 0.001, 1) == ("BUSTED", "High")
         assert d(600, 60, 0.12, 0.001, 1) == ("CONFIRMED", "High")
         assert d(20, 60, 0.12, 0.001, 1)[0] == "SMALL SAMPLE"
-        # "no difference" claims: a large but noisy gap neither confirms nor busts them
+
+    def test_no_difference_needs_a_tight_interval(self, cv):
+        """"No difference" is confirmed by ruling a gap out, not by failing to find one in a small sample."""
+        d = cv._decide
+        # a large but noisy gap neither confirms nor busts
         assert d(600, 60, 0.08, 0.50, 0)[0] == "UNPROVEN"
-        assert d(600, 60, 0.01, 0.70, 0)[0] == "CONFIRMED"
-        # top tenth of a big field is elite company even at #6; mid-table is not
-        assert cv._rank_verdict(6, 128, 500, 60)[0] == "PARTIALLY TRUE"
-        assert cv._rank_verdict(40, 128, 500, 60)[0] == "BUSTED"
-        assert cv._rank_verdict(1, 128, 500, 60) == ("CONFIRMED", "High")
+        # 1% observed, but the interval runs far past 5% either way: nothing is ruled out
+        assert d(600, 60, 0.01, 0.70, 0)[0] == "UNPROVEN"
+        # 0.5% observed and the interval stays inside +/- 5%
+        assert d(50_000, 60, 0.005, 0.60, 0)[0] == "CONFIRMED"
+        # a real gap that is smaller than the 5% floor
+        assert d(600, 60, 0.03, 0.01, 0) == ("PARTIALLY TRUE", "Low")
+        assert d(600, 60, 0.12, 0.001, 0) == ("BUSTED", "High")
+
+    def test_best_needs_a_clear_lead(self, cv):
+        """A rank is one draw from a noisy table; 'the best' is settled only by the gaps to rivals."""
+        rv = cv._rank_verdict
+        # top of the table and clear of every rival (z_gap is the smallest standardised lead)
+        assert rv(1, 128, 500, 60, 3.0) == ("CONFIRMED", "High")
+        assert rv(1, 128, 500, 60, 2.1) == ("CONFIRMED", "Medium")
+        # top of the table, but the runner-up is within luck
+        assert rv(1, 128, 500, 60, 0.5)[0] == "PARTIALLY TRUE"
+        assert rv(1, 128, 500, 60)[0] == "PARTIALLY TRUE"
+        # top tenth of a big field is elite company even at #6
+        assert rv(6, 128, 500, 60, -4.0)[0] == "PARTIALLY TRUE"
+        # mid-table is busted only when some rival is ahead by more than 127 comparisons could throw up
+        assert 3.2 < cv._beaten_bar(128) < 3.5
+        assert rv(40, 128, 500, 60, -4.0) == ("BUSTED", "High")
+        assert rv(40, 128, 500, 60, -2.0)[0] == "UNPROVEN"
+        assert rv(40, 128, 30, 60, -4.0)[0] == "SMALL SAMPLE"
+
+    def test_lead_z(self, cv):
+        m = pd.Series({"a": 10.0, "b": 8.0, "c": 5.0})
+        se = pd.Series({"a": 1.0, "b": 1.0, "c": 1.0})
+        # leader: the closest rival is 2 runs back with a combined error of sqrt(2)
+        assert cv._lead_z(m, se, "a", True) == pytest.approx(2 / np.sqrt(2))
+        # second: the leader is ahead of it, so the smallest gap is negative
+        assert cv._lead_z(m, se, "b", True) == pytest.approx(-2 / np.sqrt(2))
+        # lower-is-better tables (economy) flip the sign
+        assert cv._lead_z(m, se, "c", False) == pytest.approx(3 / np.sqrt(2))
+        assert cv._lead_z(m, se, "zzz", True) is None
+
+    def test_matches_are_the_independent_unit(self):
+        """Balls in one match share a pitch and a day's form, so 1,200 balls from 40 matches are
+        not 1,200 independent readings: the match-level error must be the wider one."""
+        rng = np.random.default_rng(7)
+
+        def balls(n_matches, per_match, lift, first_code):
+            day = np.repeat(rng.normal(0, 1, n_matches), per_match)        # shared within a match
+            return pd.DataFrame({"v": lift + day + rng.normal(0, 1, n_matches * per_match),
+                                 "mcode": np.repeat(np.arange(first_code, first_code + n_matches), per_match)})
+
+        A, B = balls(40, 30, 0.3, 0), balls(200, 30, 0.0, 1000)
+        by_match = _Cmp(A, B, "v", None)
+        by_ball = _Cmp(A.drop(columns="mcode"), B.drop(columns="mcode"), "v", None)
+        assert (by_match.a, by_match.b) == (by_ball.a, by_ball.b)          # same estimate, different error
+        assert by_match.units == 40 and by_ball.units == 1200
+        assert by_match.se_a > 3 * by_ball.se_a
+        assert abs(by_match.z) < abs(by_ball.z) and by_match.p > by_ball.p
+        # every ball from one match: there is no match-to-match spread, so nothing can be concluded
+        one = _Cmp(A[A.mcode == 0], B, "v", None)
+        assert one.z == 0.0 and one.p == 1.0
+
+    def test_stratified_baseline(self):
+        """The baseline is re-weighted to group A's mix: A is 3/4 powerplay, so the pool counts 3/4 too."""
+        A = pd.DataFrame({"v": [1.0, 2.0, 3.0, 4.0], "phase": ["P", "P", "P", "D"]})
+        B = pd.DataFrame({"v": [1.0, 3.0, 10.0, 20.0, 100.0, 100.0], "phase": ["P", "P", "D", "D", "M", "M"]})
+        assert _Cmp(A, B, "v", ["phase"]).b == pytest.approx(0.75 * 2 + 0.25 * 15)
+        assert _Cmp(A, B, "v", None).b == pytest.approx(B.v.mean())
+        # a stratum with a single baseline row has no spread to measure and is dropped
+        assert _Cmp(A, B.drop(index=3), "v", ["phase"]).b == pytest.approx(2.0)
+
+    @pytest.mark.parametrize("text,hypothesis", [
+        ("Dhoni is not clutch", "negative"),
+        ("Kohli is not good against left-arm spin", "negative"),
+        ("Kohli isn't that good against spin", "negative"),
+        ("Dhoni is no longer a great finisher", "negative"),
+        ("Rohit is not weak against pace", "positive"),
+        ("AB de Villiers chokes under pressure", "negative"),
+        ("Kohli keeps choking in chases", "negative"),
+        ("Chepauk is not a high-scoring ground", "negative"),
+        ("Rashid Khan is expensive in the death overs", "negative"),
+        ("Bumrah is never expensive at the death", "positive"),
+        ("Kohli is less effective against spin", "negative"),
+        ("Kohli is surprisingly weak against left-arm spin", "negative"),
+        ("Russell is ruthless at the death", "positive"),
+        ("The Impact Player rule has lowered scoring since 2023", "negative"),
+        ("Kohli is just as good against spin as pace", "null"),
+        ("Kohli is no different against leg-spin", "null"),
+        ("The toss makes no difference at the Wankhede", "null"),
+    ])
+    def test_claim_direction_parsing(self, cv, text, hypothesis):
+        assert cv.parse(text)["hypothesis"] == hypothesis
+
+    def test_clutch_reads_the_claimed_direction(self, cv):
+        """'Clutch' and 'chokes' about the same player are opposite claims and cannot both be right."""
+        up = cv.verify_claim("AB de Villiers is clutch")
+        down = cv.verify_claim("AB de Villiers chokes under pressure")
+        assert up["verdict"] == "CONFIRMED" and down["verdict"] == "BUSTED"
+        # the p-value is a test of the player's own match-to-match spread, not a rank percentile
+        assert up["statistics"]["p_value"] < 0.05
+        for text in ("Dhoni is clutch", "Dhoni chokes under pressure"):
+            r = cv.verify_claim(text)
+            assert r["verdict"] == "UNPROVEN" and r["statistics"]["p_value"] > 0.5, text
 
     def test_ground_scoring(self, cv):
         """A claim about how fast runs come at a ground is not answered with who wins the chase."""
