@@ -15,7 +15,7 @@
   "wpa_matches_not_scored": 42,
   "wpa_deliveries_scored": 288978,
   "wpa_conservation_check": 0.0,
-  "wpa_unassigned_wides_per_match": 0.0814,
-  "wpa_handover_mean": -0.0089,
-  "wpa_handover_mean_abs": 0.044
+  "wpa_unassigned_wides_per_match": 0.0768,
+  "wpa_handover_mean": -0.0018,
+  "wpa_handover_mean_abs": 0.0523
 }

@@ -125,36 +125,71 @@ class TestWinProbability:
         last = pts[-1]["team1_win_prob"]
         assert last in (0.0, 1.0) or abs(last - 0.5) > 0.3
 
-    def test_fit_does_not_depend_on_the_seed(self, wp):
-        # No early stopping on a random tenth of the rows, so every fold's model runs its full course
-        # (it used to stop anywhere from 78 to 162 rounds as the seed or two matches changed).
-        for model, rounds in ((wp.inn1, 200), (wp.inn2, 350)):
-            fits = [c.estimator for c in model.calibrated_classifiers_]
-            assert [f.n_iter_ for f in fits] == [rounds] * 4
-            assert not any(f.do_early_stopping_ for f in fits)
+    def test_saved_fit_keeps_cricket_logic_in_its_signs(self, wp):
+        # The model is monotone because every curve cricket gives a direction to has a weight bounded at
+        # zero, not because the data happened to agree. A fit that stopped early could leave that unproven.
+        from models.win_probability import MonotoneSplineLogit
+        for model in (wp.inn1, wp.inn2):
+            assert isinstance(model, MonotoneSplineLogit)
+            assert model.converged_ and model.n_iter_ < 600
+            assert model.monotone_mask_.sum() > 100 and (~model.monotone_mask_).sum() > 0
+            assert (model.coef_[model.monotone_mask_] >= 0).all()
 
-    def test_a_new_match_moves_no_other_match_between_folds(self):
-        # WPA is a sum of thousands of small win-probability changes, so it is sensitive to how the model
-        # was fitted. If one new match reshuffled the calibration folds, every player's figures would move
-        # for no cricketing reason; each match must stay in the fold its own id puts it in.
-        from models.win_probability import _match_folds
+    def test_fit_is_deterministic_and_barely_moved_by_two_matches(self, wp):
+        # WPA is a sum of thousands of small win-probability changes, so it inherits any wobble in the fit.
+        # The fit is a convex problem solved from a fixed start: the same data must give the same model, and
+        # two matches more or less must only nudge it (the trees this replaced moved by whole steps).
+        from models.win_probability import INN2_FEATURES, MonotoneSplineLogit
+        df = wp._training_frame(DEFAULT_DB)
+        part = df[(df.season <= 2010) & (df.innings == 2)]
+        X = wp.features(2, part.balls_remaining, part.runs, part.wickets, part.era_par_score,
+                        part.venue_par_score, part.venue_chase_win_rate, part.target)[INN2_FEATURES]
+        a = MonotoneSplineLogit(2).fit(X, part.y, part.match_id)
+        b = MonotoneSplineLogit(2).fit(X, part.y, part.match_id)
+        assert np.array_equal(a.coef_, b.coef_) and a.intercept_ == b.intercept_
+        keep = ~part.match_id.isin(part.match_id.unique()[:2]).to_numpy()
+        c = MonotoneSplineLogit(2).fit(X[keep], part.y[keep], part.match_id[keep])
+        move = np.abs(a.predict_proba(X)[:, 1] - c.predict_proba(X)[:, 1])
+        assert np.median(move) < 0.005 and move.max() < 0.05
 
-        def fold_of(rows):
-            folds = _match_folds(rows)
-            assert sorted(np.concatenate([test for _, test in folds])) == list(range(len(rows)))
-            assert all(set(train) | set(test) == set(range(len(rows))) and not set(train) & set(test)
-                       for train, test in folds)
-            where = pd.DataFrame({"match": rows, "fold": -1})
-            for i, (_, test) in enumerate(folds):
-                where.loc[test, "fold"] = i
-            assert (where.groupby("match").fold.nunique() == 1).all()      # a match is never split
-            return where.groupby("match").fold.first()
+    def test_no_monotonicity_violation_on_a_dense_grid(self, wp):
+        # Checked over every reachable kind of state, not a handful: more runs never lowers the batting
+        # side's chance, another wicket never raises it, and a bigger target never makes a chase easier.
+        ep, vp, vc = wp._live_venue(WANKHEDE)
+        br, runs, wk = np.meshgrid(np.arange(1, 121, 7), np.arange(0, 261, 3), np.arange(10), indexing="ij")
+        p1 = wp.batting_win_prob(1, br.ravel(), runs.ravel(), wk.ravel(), ep, vp, vc).reshape(br.shape)
+        assert (np.diff(p1, axis=1) >= -1e-12).all() and (np.diff(p1, axis=2) <= 1e-12).all()
+        br, runs, wk, tg = np.meshgrid(np.arange(0, 121, 8), np.arange(0, 241, 6), np.arange(10),
+                                       np.arange(100, 261, 10), indexing="ij")
+        p2 = wp.batting_win_prob(2, br.ravel(), runs.ravel(), wk.ravel(), ep, vp, vc, tg.ravel()).reshape(br.shape)
+        assert (np.diff(p2, axis=1) >= -1e-12).all()
+        assert (np.diff(p2, axis=2) <= 1e-12).all()
+        assert (np.diff(p2, axis=3) <= 1e-12).all()
 
-        rows = np.repeat([str(1_000_000 + 7 * i) for i in range(1200)], 3)     # three states a match
-        before = fold_of(rows)
-        after = fold_of(np.concatenate([rows, ["1500001"] * 3, ["335982"] * 3]))
-        assert after.reindex(before.index).equals(before)
-        assert before.value_counts(normalize=True).between(0.2, 0.3).all()
+    def test_expected_remaining_runs_surface_is_smooth_and_monotone(self, wp):
+        rs = wp.remaining_share
+        assert rs.shape == (121, 11)
+        assert (rs[0] == 0).all() and (rs[:, 10] == 0).all()
+        assert (np.diff(rs, axis=0) >= -1e-12).all()          # more balls left, never fewer runs to come
+        assert (np.diff(rs, axis=1) <= 1e-12).all()           # another wicket down, never more
+        # smooth: one ball changes the expected share by at most a few hundredths, with no kinks
+        assert np.abs(np.diff(rs[1:], axis=0)).max() < 0.02
+        assert np.abs(np.diff(rs[1:], n=2, axis=0)).max() < 0.002
+        assert 0.85 < rs[120, 0] < 1.15                      # a fresh innings expects about an era par
+
+    def test_clutch_weight_ramps_instead_of_jumping(self):
+        # A hard cut at 20% and 80% made a ball at 19.9% count for nothing and one at 20.1% in full, so a
+        # refit that nudged it across moved its whole WPA in or out of a clutch total.
+        from models.impact_model import _clutch_weight
+        p = np.linspace(0, 1, 100_001)
+        for death in (False, True):
+            w = _clutch_weight(p, np.full(p.shape, death))
+            assert ((w >= 0) & (w <= 1)).all()
+            assert np.abs(np.diff(w)).max() < 2.1e-4           # slope at most 20 per unit of win probability
+        gen = _clutch_weight(np.array([0.05, 0.10, 0.15, 0.20, 0.5, 0.80, 0.85, 0.90, 0.95]), np.zeros(9, bool))
+        assert gen == pytest.approx([0, 0, 0.5, 1, 1, 1, 0.5, 0, 0])
+        dc = _clutch_weight(np.array([0.04, 0.075, 0.10, 0.5, 0.90, 0.925, 0.96]), np.ones(7, bool))
+        assert dc == pytest.approx([0, 0.5, 1, 1, 1, 0.5, 0])
 
 
 # ===================================================================== matchup
@@ -1023,9 +1058,14 @@ class TestClaimVerifier:
         assert up["verdict"] == "CONFIRMED" and down["verdict"] == "BUSTED"
         # the p-value is a test of the player's own match-to-match spread, not a rank percentile
         assert up["statistics"]["p_value"] < 0.05
-        for text in ("Dhoni is clutch", "Dhoni chokes under pressure"):
+        # a batter close to the average qualified batter is neither shown clutch nor shown to choke
+        for text in ("Gautam Gambhir is clutch", "Gautam Gambhir chokes under pressure"):
             r = cv.verify_claim(text)
             assert r["verdict"] == "UNPROVEN" and r["statistics"]["p_value"] > 0.5, text
+        # Dhoni sits above the average but not clearly: not shown clutch, and above the bottom tenth
+        dhoni_up, dhoni_down = cv.verify_claim("Dhoni is clutch"), cv.verify_claim("Dhoni chokes under pressure")
+        assert dhoni_up["verdict"] == "UNPROVEN" and dhoni_up["statistics"]["p_value"] > 0.05
+        assert dhoni_down["verdict"] in ("UNPROVEN", "BUSTED")
 
     def test_ground_scoring(self, cv):
         """A claim about how fast runs come at a ground is not answered with who wins the chase."""

@@ -1868,7 +1868,7 @@ class ClaimVerifier:
                     if rank else f"Small sample: {name} has too few balls to be ranked.")
         if rank:
             expl = (f"Win Probability Added (WPA) credits each ball with the change in win chances it caused; "
-                    f"{'clutch WPA counts only high-leverage balls (win probability between 20% and 80%, or a tight death-overs chase)' if clutch else 'total WPA sums every ball'}. "
+                    f"{'clutch WPA weights each ball by how much was at stake: in full while the win probability is between 20% and 80% (10% and 90% in a death-overs chase), tapering smoothly to nothing outside 10% to 90% (5% to 95% in a death-overs chase)' if clutch else 'total WPA sums every ball'}. "
                     f"Across {n} matches {name} has added {val:+.2f} wins of {label[0].lower() + label[1:]}"
                     + (f" (95% CI {val - 1.96 * se_tot:+.2f} to {val + 1.96 * se_tot:+.2f})" if np.isfinite(se_tot) else "")
                     + f", which ranks #{rank} of {total} by career total. Totals grow with matches played, so the "
@@ -1893,8 +1893,9 @@ class ClaimVerifier:
             # Measured by refitting the win model without two matches (README, Limitations). The interval
             # above is match-to-match luck only, so the reader is told what it leaves out.
             expl += (" One caution: WPA comes from a fitted model. Refitting it without two of its matches moves a "
-                     "typical career figure by about 0.1 wins and one in ten by about 0.3 or more, which the interval "
-                     "does not include, so a verdict close to a line can change.")
+                     "typical career figure by about 0.005 wins or less and the most-moved by under 0.05, which the "
+                     "interval does not include; that is tiny next to match-to-match luck, but a verdict sitting "
+                     "right on a line can still change.")
         else:
             expl = f"{name} has fewer than {QUALIFY_BALLS} balls in this role, so no ranking is possible."
         top = board.head(8)

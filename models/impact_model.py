@@ -12,7 +12,9 @@ are a pandas filter away:
   model's expected-remaining-runs grid, so losing a wicket in over 3 costs more
   than in over 19.
 * WPA: change in batting-side win probability across each ball, credited to
-  the striker (+) and the bowler (-). Clutch WPA keeps only high-leverage balls.
+  the striker (+) and the bowler (-). Clutch WPA weights each ball by its
+  leverage: in full between 20% and 80% win probability (10%-90% in a
+  death-overs chase), tapering smoothly to nothing outside 10%-90% (5%-95%).
   Two swings are credited to no player and kept in a per-match ledger so the
   books still balance: wides (the bowler is charged, no batter earned them) and
   the innings break, where the first-innings model hands over to the chase
@@ -42,11 +44,30 @@ from models.common import (
 )
 
 XR_SMOOTHING_BALLS = 150.0   # pseudo-balls pulling a venue cell toward its all-venue parent
-CLUTCH_LO, CLUTCH_HI = 0.20, 0.80
 STRIKER_SHARE = 0.58         # share of an over a set striker typically faces after rotation
 
 TABLES = ("impact_batting", "impact_bowling", "impact_batting_season", "impact_bowling_season",
           "impact_match_performances", "impact_match_ledger", "impact_eras")
+
+
+def _clutch_weight(pre: np.ndarray, is_death_chase: np.ndarray) -> np.ndarray:
+    """How much of a ball's WPA counts as clutch, from the batting side's win probability before it.
+
+    A ball counts in full when the match is genuinely in the balance, between 20% and 80% win probability,
+    and its weight falls in a straight line to zero between 20% and 10% (and between 80% and 90%). In a
+    death-overs chase, where even a 10% side can still win it, the full band widens to 10%-90% and the
+    ramp runs out at 5% and 95%.
+
+    Why a ramp and not a hard cut at 20% and 80%: clutch WPA sums thousands of balls, and a hard cut puts a
+    cliff in that sum. A ball at 19.9% counted nothing and one at 20.1% counted in full, so any refit that
+    nudged a state across the line (two matches fewer in training is enough) moved its whole WPA in or out
+    of a player's clutch total. With the ramp, a small change in win probability makes a small change in
+    weight, so clutch figures move as little as the win model does.
+    """
+    pre = np.asarray(pre, dtype=float)
+    gen = np.clip((pre - 0.10) / 0.10, 0.0, 1.0) * np.clip((0.90 - pre) / 0.10, 0.0, 1.0)
+    dc = np.clip((pre - 0.05) / 0.05, 0.0, 1.0) * np.clip((0.95 - pre) / 0.05, 0.0, 1.0)
+    return np.where(np.asarray(is_death_chase, dtype=bool), np.maximum(gen, dc), gen)
 
 
 def _wickets_bucket(w: pd.Series) -> np.ndarray:
@@ -179,8 +200,8 @@ class ImpactModel:
         d["wp_before"], d["wp_after"] = pre, post
         d["wpa_scored"] = scored
         d["wpa"] = np.where(scored, post - pre, 0.0)
-        lever = scored & (((pre >= CLUTCH_LO) & (pre <= CLUTCH_HI)) | (
-            (d["phase"] == "Death").to_numpy() & (d["innings"] == 2).to_numpy() & (pre >= 0.1) & (pre <= 0.9)))
+        is_death_chase = (d["phase"] == "Death").to_numpy() & (d["innings"] == 2).to_numpy()
+        lever = np.where(scored, _clutch_weight(pre, is_death_chase), 0.0)
         d["clutch"] = lever
 
         # --- run value of a wicket at this point of the innings
@@ -208,9 +229,9 @@ class ImpactModel:
         d["raa_bowl"] = (d.xr_bowl - d.bowler_runs) + wicket_runs(
             d["is_bowler_wicket"].to_numpy(float), d["xw_bowl"].to_numpy(float))
         d["bat_wpa"] = np.where(bat_ball, d["wpa"], 0.0)
-        d["bat_clutch"] = np.where(bat_ball & lever, d["wpa"], 0.0)
+        d["bat_clutch"] = np.where(bat_ball, d["wpa"] * lever, 0.0)
         d["bowl_wpa"] = -d["wpa"]
-        d["bowl_clutch"] = np.where(lever, -d["wpa"], 0.0)
+        d["bowl_clutch"] = -d["wpa"] * lever
         d["extras_charged"] = d["bowler_runs"] - d["runs_batter"]
 
         self.players = player_lookup(db_path)

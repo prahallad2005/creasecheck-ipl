@@ -1,26 +1,36 @@
 """Ball-by-ball IPL win probability (ARCHITECTURE.md Section 3.1).
 
-Two calibrated gradient-boosted classifiers, one per innings, trained on the
+Two monotone spline logistic regressions, one per innings, trained on the
 pre-ball state of every delivery in full-length matches with a result.
 
 Every venue/era context feature is computed leak-free: for a match on date D it
 only uses matches finished before D. So the same feature code serves the
 2024-2026 out-of-sample test, historical replays and WPA without peeking at the
 result it is predicting.
+
+Why splines and not boosted trees. Win Probability Added (WPA) sums the change
+in win probability across every ball, so it inherits every wobble in the model.
+Trees plus isotonic calibration are step functions: refitting without two of
+1,185 matches moved the step edges, and a career's WPA by up to 1.2 wins. Here
+every input enters through smooth cubic spline curves whose coefficients are
+bounded at zero where cricket logic says which way a feature must push (more
+wickets in hand never hurts, a steeper chase never helps). The fitted surface is
+therefore smooth, monotone by construction rather than by luck, and the same
+data always gives the same model: the fit is a convex problem with one answer.
 """
 
 from __future__ import annotations
 
 import json
-import zlib
+from functools import lru_cache
 from pathlib import Path
 
 import joblib
 import numpy as np
 import pandas as pd
-from sklearn.calibration import CalibratedClassifierCV
-from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor
+from scipy.optimize import lsq_linear, minimize
 from sklearn.metrics import brier_score_loss, roc_auc_score
+from sklearn.preprocessing import SplineTransformer
 
 from models.common import (
     DEFAULT_DB,
@@ -35,9 +45,9 @@ from models.common import (
 )
 
 # Innings 1 uses the spec's concepts (balls left, wickets in hand, runs, run rate,
-# venue/era par, pace against par, phase) but feeds the trees only the
+# venue/era par, pace against par, phase) but feeds the model only the
 # combinations that generalise across eras. Raw runs, run rate and par are
-# per-era numbers: 160 was winning in 2010 and losing in 2025, so trees given
+# per-era numbers: 160 was winning in 2010 and losing in 2025, so a model given
 # them memorise eras and matches (2024-26 AUC fell to 0.69). Dividing by the
 # rolling era par makes "on track" mean the same thing in every season. The
 # venue offset is left out of the benchmark because, out of sample, it made
@@ -62,51 +72,182 @@ INN2_FEATURES = [
     "need_vs_era_expectation",   # (runs required - era par x share usually still to come) / era par
     "target_vs_era_par",         # (target - era par) / era par
 ]
-# Monotonic constraints encode cricket logic the trees must respect: more
-# wickets in hand or more runs on the board never lowers the batting side's
-# chances; a higher par or a tougher chase never raises them.
-INN1_MONOTONIC = [0, 1, 0, 1, 1]
-INN2_MONOTONIC = [1, 1, -1, -1, 0, -1, -1, 1, -1, -1, -1]
-
 ERA_WINDOW = 60          # recent clean first innings that define "par" for the era
 PRIOR_PAR = 160.0        # par used before any history exists (2008 opener)
 VENUE_PAR_K = 6.0        # pseudo-matches pulling a venue's offset toward 0
 VENUE_CHASE_K = 12.0     # pseudo-matches pulling venue chase rate toward league
 
 
-def _hgb(innings: int) -> HistGradientBoostingClassifier:
-    # Innings 1 has one outcome per match and ~140 states per outcome, so big
-    # leaves stop the trees fitting individual matches; innings 2 states carry
-    # far more signal (the target is known) and support a finer model.
-    #
-    # Early stopping is switched off on purpose. Left alone, scikit-learn turns it
-    # on above 10,000 rows and stops when a random tenth of the rows stops
-    # improving. Those rows come from the same matches as the rest, so the check
-    # says little, and where it stopped depended on the draw: the same first-innings
-    # fit ended anywhere from 78 to 162 rounds as the seed or two matches changed.
-    # A fixed number of rounds scores the same on the hold-out seasons and takes the
-    # seed out of the result.
-    if innings == 1:
-        return HistGradientBoostingClassifier(
-            learning_rate=0.05, max_iter=200, max_leaf_nodes=31, min_samples_leaf=3000,
-            l2_regularization=1.0, early_stopping=False, random_state=7,
-        )
-    return HistGradientBoostingClassifier(
-        learning_rate=0.06, max_iter=350, max_leaf_nodes=31, min_samples_leaf=300,
-        l2_regularization=1.0, early_stopping=False, random_state=7,
-    )
+# ------------------------------------------------------------------ spline bases
+# Every feature enters the win model through cubic B-spline curves on fixed knots. A B-spline basis
+# is a row of small bumps that sum to one; a weighted sum of them draws any smooth curve. Summing the
+# bumps from one end gives an I-spline ("integrated" spline): each column rises (or falls) from 0 to
+# 1 and never turns back, so a weighted sum with non-negative weights can only rise (or fall). That
+# is how cricket logic is built in: the fit is free to choose the shape of "more wickets in hand
+# helps", but not to make it hurt anywhere.
 
+@lru_cache(maxsize=None)
+def _spline_transformer(lo: float, hi: float, nk: int) -> SplineTransformer:
+    """Fitted cubic B-spline transformer on nk equally spaced knots over [lo, hi], cached per range.
 
-def _match_folds(match_ids, k: int = 4) -> list[tuple[np.ndarray, np.ndarray]]:
-    """Calibration folds that keep every match whole and in the same fold from one fit to the next.
-
-    A match goes to the fold its own id hashes to. Balancing the folds by size instead (GroupKFold)
-    lets one new match reshuffle most of the others, so each fold's model is refitted on a different
-    three quarters of the matches and every player's WPA moves for no reason in the cricket.
+    The knots are given explicitly, so fitting only records them; the cache keeps inference to one
+    vectorised transform. Outside [lo, hi] every column holds its boundary value (constant
+    extrapolation), so a state beyond anything seen in training reads as the nearest edge.
     """
-    fold = pd.Series(np.asarray(match_ids, dtype=object)).map(
-        lambda m: zlib.crc32(str(m).encode()) % k).to_numpy()
-    return [(np.flatnonzero(fold != i), np.flatnonzero(fold == i)) for i in range(k)]
+    st = SplineTransformer(n_knots=nk, degree=3, knots=np.linspace(lo, hi, nk)[:, None],
+                           include_bias=True, extrapolation="constant")
+    return st.fit(np.array([[lo], [hi]], dtype=float))
+
+
+def _bspline_basis(x, lo: float, hi: float, nk: int) -> np.ndarray:
+    """Cubic B-spline basis of x: nk + 2 non-negative columns that sum to one on every row."""
+    x = np.asarray(x, dtype=float).reshape(-1, 1)
+    return _spline_transformer(float(lo), float(hi), int(nk)).transform(x)
+
+
+def _ispline_inc(x, lo: float, hi: float, nk: int) -> np.ndarray:
+    """Rising I-spline basis: nk + 1 columns, each non-decreasing in x and between 0 and 1.
+
+    Column j is the sum of B-spline columns j..end. The derivative of that tail sum telescopes to one
+    lower-degree B-spline times a positive constant, so it is >= 0 everywhere. The first tail sum is
+    all ones (it would duplicate the intercept) and is dropped.
+    """
+    B = _bspline_basis(x, lo, hi, nk)
+    return np.cumsum(B[:, ::-1], axis=1)[:, ::-1][:, 1:]
+
+
+def _ispline_dec(x, lo: float, hi: float, nk: int) -> np.ndarray:
+    """Falling I-spline basis: nk + 1 columns, each non-increasing in x and between 0 and 1.
+
+    Column j is the sum of B-spline columns 0..j, the mirror image of _ispline_inc. The last head sum
+    is all ones and is dropped.
+    """
+    B = _bspline_basis(x, lo, hi, nk)
+    return np.cumsum(B, axis=1)[:, :-1]
+
+
+def _tensor(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Row-wise products of every column of a with every column of b (an interaction surface)."""
+    return np.einsum("ni,nj->nij", a, b).reshape(a.shape[0], -1)
+
+
+def _col(X, name: str) -> np.ndarray:
+    return np.asarray(X[name], dtype=float)
+
+
+class MonotoneSplineLogit:
+    """Logistic regression on spline bases, with cricket logic enforced through sign bounds.
+
+    The log-odds of the batting side winning are a sum of smooth curves: an unconstrained baseline in
+    time left (log of balls remaining), one I-spline curve per feature whose direction cricket fixes,
+    and products of those curves with each other or with the time basis, so a feature's pull can grow
+    as the innings runs out. Every I-spline column, and every product of non-negative columns that are
+    each monotone the right way, has its coefficient bounded at >= 0. The predicted probability then
+    moves the right way in each constrained feature at every point of the input space, not only where
+    the data happened to fall.
+
+    Each match counts once per innings: a ball's loss is weighted by 1 / (balls that match has in this
+    innings' training frame), so a long innings does not outvote a short one and the weight matches
+    the ~1,200 results the model is really learning from. A ridge penalty (reg, coefficients only)
+    keeps rarely seen corners of the surface flat instead of fitted to one match. The problem is
+    convex with box bounds, so L-BFGS-B reaches its one optimum from a fixed start and the same data
+    always gives the same model.
+
+    Picklable by joblib: plain attributes only; the bases are rebuilt from the fixed knot ranges.
+    """
+
+    def __init__(self, inn: int, reg: float = 2.0) -> None:
+        if inn not in (1, 2):
+            raise ValueError("inn must be 1 or 2")
+        self.inn = inn
+        self.reg = reg
+
+    # Knot ranges cover the real spread of each feature in IPL states (log1p(120) = 4.80,
+    # log1p(90) = 4.51, log1p(150) = 5.02); beyond them a feature reads as its edge value.
+    def _design(self, X) -> tuple[np.ndarray, np.ndarray]:
+        """Design matrix and a mask of the columns whose coefficient must be >= 0."""
+        br = np.clip(_col(X, "balls_remaining"), 0, 120)
+        lb = np.log1p(br)
+        wih = _col(X, "wickets_in_hand")
+        base = _bspline_basis(lb, 0.0, 4.8, 6)[:, 1:]       # one column dropped: the full set sums to one
+        if self.inn == 1:
+            pve = _col(X, "projected_vs_era_par")
+            rap = _col(X, "runs_above_par_pace")
+            bu4 = _bspline_basis(lb, 0.0, 4.8, 4)
+            ipve4 = _ispline_inc(pve, -0.7, 0.9, 4)
+            irap4 = _ispline_inc(rap, -0.5, 0.6, 4)
+            iw4 = _ispline_inc(wih, 0, 10, 4)
+            mono = [
+                _ispline_inc(wih, 0, 10, 5),
+                _ispline_inc(pve, -0.7, 0.9, 7),
+                _ispline_inc(rap, -0.5, 0.6, 5),
+                _tensor(ipve4, bu4), _tensor(irap4, bu4), _tensor(iw4, bu4), _tensor(ipve4, iw4),
+            ]
+        else:
+            req = _col(X, "runs_required")
+            rr = np.log1p(np.clip(req * 6 / np.maximum(br, 1), 0, 90))
+            rpw = np.log1p(np.clip(_col(X, "runs_per_wicket_needed"), 0, 150))
+            nee = _col(X, "need_vs_era_expectation")
+            tve = _col(X, "target_vs_era_par")
+            vcw = _col(X, "venue_chase_win_rate")
+            bu4, bu5 = _bspline_basis(lb, 0.0, 4.8, 4), _bspline_basis(lb, 0.0, 4.8, 5)
+            iw4 = _ispline_inc(wih, 0, 10, 4)
+            drr4, drr5 = _ispline_dec(rr, 0, 4.52, 4), _ispline_dec(rr, 0, 4.52, 5)
+            dnee4, dnee5 = _ispline_dec(nee, -1.0, 1.5, 4), _ispline_dec(nee, -1.0, 1.5, 5)
+            mono = [
+                _ispline_inc(wih, 0, 10, 5),
+                _ispline_dec(rr, 0, 4.52, 8),
+                _ispline_dec(nee, -1.0, 1.5, 8),
+                _ispline_dec(tve, -0.6, 0.7, 5),
+                _ispline_dec(rpw, 0, 5.02, 5),
+                _ispline_inc(vcw, 0.3, 0.7, 4),
+                _tensor(drr5, bu5), _tensor(dnee5, bu5), _tensor(iw4, bu4), _tensor(drr4, iw4),
+                _tensor(dnee4, iw4),
+            ]
+        M = np.hstack(mono)
+        mask = np.r_[np.zeros(base.shape[1], dtype=bool), np.ones(M.shape[1], dtype=bool)]
+        return np.hstack([base, M]), mask
+
+    def fit(self, X, y, groups=None) -> "MonotoneSplineLogit":
+        A, mask = self._design(X)
+        y = np.asarray(y, dtype=float)
+        if groups is None:
+            w = np.ones(len(y))
+        else:
+            g = pd.Series(np.asarray(groups, dtype=object))
+            w = 1.0 / g.map(g.value_counts()).to_numpy(dtype=float)
+
+        def loss(theta: np.ndarray) -> tuple[float, np.ndarray]:
+            b, beta = theta[0], theta[1:]
+            z = A @ beta + b
+            r = w * (1.0 / (1.0 + np.exp(-z)) - y)
+            value = np.sum(w * (np.logaddexp(0.0, z) - y * z)) + 0.5 * self.reg * beta @ beta
+            return float(value), np.r_[r.sum(), A.T @ r + self.reg * beta]
+
+        ybar = float(np.clip(np.sum(w * y) / np.sum(w), 1e-3, 1 - 1e-3))
+        theta0 = np.r_[np.log(ybar / (1 - ybar)), np.zeros(A.shape[1])]
+        bounds = [(None, None)] + [(0.0, None) if m else (None, None) for m in mask]
+        res = minimize(loss, theta0, method="L-BFGS-B", jac=True, bounds=bounds,
+                       options={"maxiter": 600, "ftol": 1e-10, "gtol": 1e-6})
+        self.intercept_ = float(res.x[0])
+        self.coef_ = res.x[1:].copy()
+        self.n_iter_ = int(res.nit)
+        self.converged_ = bool(res.success)
+        self.monotone_mask_ = mask
+        self.classes_ = np.array([0, 1])
+        return self
+
+    def decision_function(self, X) -> np.ndarray:
+        A, _ = self._design(X)
+        return A @ self.coef_ + self.intercept_
+
+    def predict_proba(self, X) -> np.ndarray:
+        p = 1.0 / (1.0 + np.exp(-self.decision_function(X)))
+        return np.column_stack([1 - p, p])
+
+def _par_design(balls_remaining, wickets) -> np.ndarray:
+    """Basis for the expected-remaining-runs surface: rising in balls remaining x falling in wickets down."""
+    return _tensor(_ispline_inc(balls_remaining, 0, 120, 6), _ispline_dec(wickets, 0, 10, 5))
 
 
 class WinProbabilityModel:
@@ -325,35 +466,36 @@ class WinProbabilityModel:
 
         ctx = self.match_context.set_index("match_id")["era_par_score"]
         rem = (legal["match_id"].map(final) - legal["team_runs_before"]) / legal["match_id"].map(ctx)
-        X = np.column_stack([legal["balls_remaining_before"], legal["team_wickets_before"]])
-        # Fixed number of rounds, for the reason given in _hgb: with early stopping left on, this fit
-        # ended at 94, 108 or 117 rounds depending on which two matches were in the data.
-        reg = HistGradientBoostingRegressor(max_iter=200, learning_rate=0.08, min_samples_leaf=200,
-                                            monotonic_cst=[1, -1], early_stopping=False, random_state=7)
-        reg.fit(X, rem.to_numpy())
-        grid = np.array([[b, w] for b in range(121) for w in range(11)])
-        pred = reg.predict(grid).reshape(121, 11).clip(0)
+        # Smooth monotone surface: cell means over (balls remaining, wickets down), fitted as a sum of
+        # products of a rising curve in balls remaining and a falling curve in wickets down, all with
+        # non-negative weights. More balls left never means fewer runs to come and another wicket never
+        # means more, at every cell, and two matches more or less nudge the surface instead of moving a
+        # tree split. Cells are weighted by how many balls they hold (rows scaled by sqrt(n)); the small
+        # ridge (lambda = 2) keeps thinly seen corners such as 9 down with 100 balls left from chasing noise.
+        cells = pd.DataFrame({"br": legal["balls_remaining_before"].to_numpy(),
+                              "wk": legal["team_wickets_before"].to_numpy(),
+                              "rem": rem.to_numpy()}).dropna()
+        cells = cells.groupby(["br", "wk"]).rem.agg(["mean", "size"]).reset_index()
+        design = _par_design(cells["br"], cells["wk"])
+        sw = np.sqrt(cells["size"].to_numpy(float))[:, None]
+        ridge = np.sqrt(2.0) * np.eye(design.shape[1])
+        fit = lsq_linear(np.vstack([design * sw, ridge]),
+                         np.r_[cells["mean"].to_numpy() * sw[:, 0], np.zeros(design.shape[1])],
+                         bounds=(0.0, np.inf), method="bvls")
+        bb, ww = np.meshgrid(np.arange(121), np.arange(11), indexing="ij")
+        pred = (_par_design(bb.ravel(), ww.ravel()) @ fit.x).reshape(121, 11).clip(0)
         pred[0, :] = 0
         pred[:, 10] = 0
         self.remaining_share = pred
 
     def _fit_pair(self, df: pd.DataFrame):
         models = {}
-        for inn, feats, mono in ((1, INN1_FEATURES, INN1_MONOTONIC), (2, INN2_FEATURES, INN2_MONOTONIC)):
+        for inn, feats in ((1, INN1_FEATURES), (2, INN2_FEATURES)):
             part = df[df.innings == inn]
             X = self.features(inn, part.balls_remaining, part.runs, part.wickets, part.era_par_score,
                               part.venue_par_score, part.venue_chase_win_rate,
                               part.target if inn == 2 else None)[feats]
-            y = part["y"].to_numpy()
-            groups = part["match_id"].to_numpy()
-            est = _hgb(inn).set_params(monotonic_cst=mono)
-            splits = _match_folds(groups)
-            # sigmoid for innings 1: isotonic's step function cost ~0.002 AUC on
-            # that smoother, lower-signal problem; isotonic suits innings 2
-            method = "sigmoid" if inn == 1 else "isotonic"
-            cal = CalibratedClassifierCV(estimator=est, method=method, cv=splits)
-            cal.fit(X, y)
-            models[inn] = cal
+            models[inn] = MonotoneSplineLogit(inn).fit(X, part["y"].to_numpy(), part["match_id"].to_numpy())
         return models[1], models[2]
 
     def train(self, db_path: str | Path = DEFAULT_DB, out_dir: str | Path = DEFAULT_MODEL_DIR) -> dict:

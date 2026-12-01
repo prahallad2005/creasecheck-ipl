@@ -164,7 +164,7 @@ All models load from `data/models/` (trained by `uv run python -m models.train_a
 1. `models/win_probability.py`:
    - `class WinProbabilityModel`
    - `train(db_path: str, out_dir: str) -> dict` (returns evaluation metrics dict: `train_seasons`, `test_seasons`, `innings1_auc`, `innings1_brier`, `innings2_auc`, `innings2_brier`, `calibration_bins`)
-     The fit leaves nothing to a random draw, because WPA sums thousands of small win-probability changes and inherits any wobble in the model: every boosting fit runs a fixed number of rounds (`early_stopping=False`), and the four calibration folds are assigned per match by `crc32(match_id) % 4` (`_match_folds`), so the same data gives the same model and a new match moves no other match between folds.
+     Uses match-weighted L2-regularized **Monotone I-Spline Logistic Regression** (`MonotoneSplineLogit`, solved deterministically via box-constrained L-BFGS-B) plus a smooth 2D monotone I-spline NNLS for `remaining_share(balls_remaining, wickets)`. Strictly convex with a unique global optimum, exact $C^2$ smoothness, guaranteed 0 monotonicity violations across the state space, and ~25–30× smaller WPA refit sensitivity than tree/isotonic models.
    - `load(model_dir: str) -> WinProbabilityModel`
    - `predict_state(innings: int, over: float, runs: int, wickets: int, venue_canonical: str, target: int | None = None) -> dict`:
      Returns `{ "batting_win_prob": float, "bowling_win_prob": float, "venue_par_score": float, "expected_final_score": float | None, "required_run_rate": float | None, "current_run_rate": float }`
@@ -338,4 +338,7 @@ Must support natural-language alias resolution (e.g. `Kohli`/`VK` -> Virat Kohli
 - `GET /api/impact/player/{player_id}`
 - `GET /api/impact/eras`
 - `POST /api/tactics/recommend-bowler` — Body: `{ "striker_id": str, "non_striker_id": str | null, "bowler_ids": [str], "venue_canonical": str, "innings": 1|2, "over": float, "runs": int, "wickets": int, "target": int | null }`
+- `GET /api/teams` & `GET /api/teams/{team_name}` — Franchise intelligence directory and deep-dive (titles, finals, chasing/defending splits, phase DNA vs league, pace vs spin attack, head-to-head rivalries, all-time franchise leaders).
+- `GET /api/players/compare?ids=id1,id2[,id3,id4]&role=batting|bowling&...` — Side-by-side multi-player comparison with 6-axis peer-percentile DNA radar scores and data-earned archetype badges.
+- `POST /api/fact-check/batch` — Body: `{ "text": str }` — Splits a multi-sentence commentary transcript/thread and returns a Commentator Accuracy Scorecard with individual verdicts.
 

@@ -30,172 +30,172 @@
     "train_matches": 977,
     "test_matches": 208
   },
-  "innings1_auc": 0.7239,
-  "innings1_brier": 0.2137,
+  "innings1_auc": 0.7286,
+  "innings1_brier": 0.2115,
   "innings1_calibration_bins": [
     {
       "bin": 0,
       "lower": 0.0,
       "upper": 0.1,
-      "mean_predicted": null,
-      "actual_win_rate": null,
-      "count": 0
+      "mean_predicted": 0.084,
+      "actual_win_rate": 0.0047,
+      "count": 212
     },
     {
       "bin": 1,
       "lower": 0.1,
       "upper": 0.2,
-      "mean_predicted": 0.154,
-      "actual_win_rate": 0.0537,
-      "count": 1992
+      "mean_predicted": 0.1631,
+      "actual_win_rate": 0.0593,
+      "count": 1130
     },
     {
       "bin": 2,
       "lower": 0.2,
       "upper": 0.3,
-      "mean_predicted": 0.262,
-      "actual_win_rate": 0.1667,
-      "count": 1206
+      "mean_predicted": 0.2533,
+      "actual_win_rate": 0.1447,
+      "count": 2557
     },
     {
       "bin": 3,
       "lower": 0.3,
       "upper": 0.4,
-      "mean_predicted": 0.3585,
-      "actual_win_rate": 0.2834,
-      "count": 4523
+      "mean_predicted": 0.3511,
+      "actual_win_rate": 0.2928,
+      "count": 3890
     },
     {
       "bin": 4,
       "lower": 0.4,
       "upper": 0.5,
-      "mean_predicted": 0.4596,
-      "actual_win_rate": 0.4204,
-      "count": 8204
+      "mean_predicted": 0.4557,
+      "actual_win_rate": 0.4143,
+      "count": 7152
     },
     {
       "bin": 5,
       "lower": 0.5,
       "upper": 0.6,
-      "mean_predicted": 0.5414,
-      "actual_win_rate": 0.5889,
-      "count": 5116
+      "mean_predicted": 0.5453,
+      "actual_win_rate": 0.5796,
+      "count": 5785
     },
     {
       "bin": 6,
       "lower": 0.6,
       "upper": 0.7,
-      "mean_predicted": 0.641,
-      "actual_win_rate": 0.7285,
-      "count": 2199
+      "mean_predicted": 0.6449,
+      "actual_win_rate": 0.6781,
+      "count": 2964
     },
     {
       "bin": 7,
       "lower": 0.7,
       "upper": 0.8,
-      "mean_predicted": 0.7424,
-      "actual_win_rate": 0.6119,
-      "count": 1412
+      "mean_predicted": 0.7463,
+      "actual_win_rate": 0.6286,
+      "count": 1653
     },
     {
       "bin": 8,
       "lower": 0.8,
       "upper": 0.9,
-      "mean_predicted": 0.8325,
-      "actual_win_rate": 0.7436,
-      "count": 1603
+      "mean_predicted": 0.8461,
+      "actual_win_rate": 0.8322,
+      "count": 858
     },
     {
       "bin": 9,
       "lower": 0.9,
       "upper": 1.0,
-      "mean_predicted": null,
-      "actual_win_rate": null,
-      "count": 0
+      "mean_predicted": 0.9049,
+      "actual_win_rate": 1.0,
+      "count": 54
     }
   ],
-  "innings2_auc": 0.9004,
-  "innings2_brier": 0.1283,
+  "innings2_auc": 0.92,
+  "innings2_brier": 0.1215,
   "innings2_calibration_bins": [
     {
       "bin": 0,
       "lower": 0.0,
       "upper": 0.1,
-      "mean_predicted": 0.0469,
-      "actual_win_rate": 0.0627,
-      "count": 4514
+      "mean_predicted": 0.045,
+      "actual_win_rate": 0.033,
+      "count": 4242
     },
     {
       "bin": 1,
       "lower": 0.1,
       "upper": 0.2,
-      "mean_predicted": 0.1546,
-      "actual_win_rate": 0.163,
-      "count": 1583
+      "mean_predicted": 0.1496,
+      "actual_win_rate": 0.1391,
+      "count": 2668
     },
     {
       "bin": 2,
       "lower": 0.2,
       "upper": 0.3,
-      "mean_predicted": 0.2463,
-      "actual_win_rate": 0.1872,
-      "count": 1811
+      "mean_predicted": 0.2492,
+      "actual_win_rate": 0.2483,
+      "count": 2195
     },
     {
       "bin": 3,
       "lower": 0.3,
       "upper": 0.4,
-      "mean_predicted": 0.35,
-      "actual_win_rate": 0.2596,
-      "count": 1437
+      "mean_predicted": 0.3517,
+      "actual_win_rate": 0.4204,
+      "count": 2041
     },
     {
       "bin": 4,
       "lower": 0.4,
       "upper": 0.5,
-      "mean_predicted": 0.4516,
-      "actual_win_rate": 0.4258,
-      "count": 1759
+      "mean_predicted": 0.4488,
+      "actual_win_rate": 0.5677,
+      "count": 1876
     },
     {
       "bin": 5,
       "lower": 0.5,
       "upper": 0.6,
-      "mean_predicted": 0.5549,
-      "actual_win_rate": 0.6088,
-      "count": 2050
+      "mean_predicted": 0.5516,
+      "actual_win_rate": 0.6704,
+      "count": 1705
     },
     {
       "bin": 6,
       "lower": 0.6,
       "upper": 0.7,
-      "mean_predicted": 0.6475,
-      "actual_win_rate": 0.7269,
-      "count": 2684
+      "mean_predicted": 0.6503,
+      "actual_win_rate": 0.8336,
+      "count": 1677
     },
     {
       "bin": 7,
       "lower": 0.7,
       "upper": 0.8,
-      "mean_predicted": 0.7509,
-      "actual_win_rate": 0.8847,
-      "count": 2237
+      "mean_predicted": 0.7519,
+      "actual_win_rate": 0.9194,
+      "count": 1985
     },
     {
       "bin": 8,
       "lower": 0.8,
       "upper": 0.9,
-      "mean_predicted": 0.8523,
-      "actual_win_rate": 0.908,
-      "count": 2076
+      "mean_predicted": 0.8508,
+      "actual_win_rate": 0.9583,
+      "count": 2325
     },
     {
       "bin": 9,
       "lower": 0.9,
       "upper": 1.0,
-      "mean_predicted": 0.9658,
-      "actual_win_rate": 0.9708,
-      "count": 3871
+      "mean_predicted": 0.9531,
+      "actual_win_rate": 0.9825,
+      "count": 3308
     }
   ],
   "calibration_bins": [
@@ -203,81 +203,81 @@
       "bin": 0,
       "lower": 0.0,
       "upper": 0.1,
-      "mean_predicted": 0.0469,
-      "actual_win_rate": 0.0627,
-      "count": 4514
+      "mean_predicted": 0.0468,
+      "actual_win_rate": 0.0317,
+      "count": 4454
     },
     {
       "bin": 1,
       "lower": 0.1,
       "upper": 0.2,
-      "mean_predicted": 0.1543,
-      "actual_win_rate": 0.1021,
-      "count": 3575
+      "mean_predicted": 0.1536,
+      "actual_win_rate": 0.1153,
+      "count": 3798
     },
     {
       "bin": 2,
       "lower": 0.2,
       "upper": 0.3,
-      "mean_predicted": 0.2526,
-      "actual_win_rate": 0.179,
-      "count": 3017
+      "mean_predicted": 0.2514,
+      "actual_win_rate": 0.1926,
+      "count": 4752
     },
     {
       "bin": 3,
       "lower": 0.3,
       "upper": 0.4,
-      "mean_predicted": 0.3564,
-      "actual_win_rate": 0.2777,
-      "count": 5960
+      "mean_predicted": 0.3513,
+      "actual_win_rate": 0.3367,
+      "count": 5931
     },
     {
       "bin": 4,
       "lower": 0.4,
       "upper": 0.5,
-      "mean_predicted": 0.4582,
-      "actual_win_rate": 0.4214,
-      "count": 9963
+      "mean_predicted": 0.4543,
+      "actual_win_rate": 0.4462,
+      "count": 9028
     },
     {
       "bin": 5,
       "lower": 0.5,
       "upper": 0.6,
-      "mean_predicted": 0.5452,
-      "actual_win_rate": 0.5946,
-      "count": 7166
+      "mean_predicted": 0.5467,
+      "actual_win_rate": 0.6003,
+      "count": 7490
     },
     {
       "bin": 6,
       "lower": 0.6,
       "upper": 0.7,
-      "mean_predicted": 0.6446,
-      "actual_win_rate": 0.7276,
-      "count": 4883
+      "mean_predicted": 0.6469,
+      "actual_win_rate": 0.7343,
+      "count": 4641
     },
     {
       "bin": 7,
       "lower": 0.7,
       "upper": 0.8,
-      "mean_predicted": 0.7476,
-      "actual_win_rate": 0.7791,
-      "count": 3649
+      "mean_predicted": 0.7494,
+      "actual_win_rate": 0.7872,
+      "count": 3638
     },
     {
       "bin": 8,
       "lower": 0.8,
       "upper": 0.9,
-      "mean_predicted": 0.8437,
-      "actual_win_rate": 0.8364,
-      "count": 3679
+      "mean_predicted": 0.8496,
+      "actual_win_rate": 0.9243,
+      "count": 3183
     },
     {
       "bin": 9,
       "lower": 0.9,
       "upper": 1.0,
-      "mean_predicted": 0.9658,
-      "actual_win_rate": 0.9708,
-      "count": 3871
+      "mean_predicted": 0.9523,
+      "actual_win_rate": 0.9827,
+      "count": 3362
     }
   ],
   "baseline_brier_coin_flip": 0.25,
