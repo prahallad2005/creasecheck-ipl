@@ -61,16 +61,21 @@ def _is_spin(series):
 
 
 def _roles(players):
+    """Classify IPL primary role from actual IPL workload (falling back to profile metadata only for tiny samples)."""
     metadata = players.playing_role.fillna("").str.lower()
-    inferred_bowler = players.bowling_balls > 2 * players.batting_balls
-    inferred_allrounder = (
-        (players.bowling_balls >= 100) & (players.batting_balls >= 100)
-        & (players.bowling_balls > 0.35 * players.batting_balls)
-    )
+    bat = players.batting_balls
+    bowl = players.bowling_balls
+    total = (bat + bowl).clip(lower=1)
+    secondary_share = np.minimum(bat, bowl) / total
+    real_allrounder = (bat >= 150) & (bowl >= 150) & (secondary_share >= 0.15)
+    real_bowler = (bowl >= 60) & (bowl > 2.0 * bat)
+    real_batter = (bat >= 60) & (bat > 2.0 * bowl)
+    fallback_allrounder = (bat + bowl < 150) & metadata.str.contains("allrounder")
+    fallback_bowler = (bat + bowl < 60) & metadata.eq("bowler")
     return np.select(
-        [metadata.str.contains("allrounder"), metadata.eq("bowler"), metadata.ne(""),
-         inferred_bowler, inferred_allrounder],
-        ["All-Rounder", "Bowler", "Batter", "Bowler", "All-Rounder"], default="Batter",
+        [real_allrounder, real_bowler, real_batter, bowl > bat, fallback_allrounder, fallback_bowler],
+        ["All-Rounder", "Bowler", "Batter", "Bowler", "All-Rounder", "Bowler"],
+        default="Batter",
     )
 
 
@@ -257,38 +262,36 @@ class IPLMoneyballModel:
         war["balls"] = (war.batting_balls + war.bowling_balls).astype(int)
         war["primary_role"] = _roles(war)
         recent_rpw, innings_rpw, calibration_matches = _win_calibration(self.db_path, directory)
-        run_transfer = recent_rpw / innings_rpw
         seasons = pd.concat([data[k][["player_id", "season"]] for k in ("batting_season", "bowling_season")])
         seasons = seasons.drop_duplicates()
         war["seasons_active"] = war.player_id.map(seasons.groupby("player_id").size()).fillna(0).astype(int)
         war["recent_seasons"] = war.player_id.map(seasons[seasons.season >= RECENT].groupby("player_id").size())
         war["recent_seasons"] = war.recent_seasons.fillna(0).astype(int)
         replacement_levels = {}
-        for kind, allowed in (("batting", ["Batter", "All-Rounder"]), ("bowling", ["Bowler", "All-Rounder"])):
+        # Measure every player's batting against the unified batting replacement bar and every player's
+        # bowling against the unified bowling replacement bar (stratified by domestic vs overseas only).
+        # Using a separate, weaker bowling bar for all-rounders double-counted their value and inflated
+        # part-time/bowling-allrounder WAR on top of the scarcity multiplier.
+        for kind in ("batting", "bowling"):
             balls_col, raa_col = f"{kind}_balls", f"{kind}_raa"
             season_stats = data[f"{kind}_season"]
             recent = season_stats[season_stats.season >= RECENT].groupby("player_id")[["balls", raa_col]].sum()
             recent["rate"] = recent[raa_col] / recent.balls.clip(lower=1)
             qualified = war.join(recent[["balls", "rate"]].rename(columns={"balls": "qualification_balls"}),
                                  on="player_id")
-            qualified = qualified[(qualified.qualification_balls >= 150) & qualified.primary_role.isin(allowed)]
+            qualified = qualified[qualified.qualification_balls >= 150]
             war[f"recent_{balls_col}"] = war.player_id.map(recent.balls).fillna(0).astype(int)
-            role_rate = {}
-            for role in allowed:
-                pool = qualified[qualified.primary_role == role]
-                fallback = float((pool if len(pool) >= 10 else qualified).rate.quantile(.2))
-                for overseas in (False, True):
-                    group = pool[pool.is_overseas == overseas]
-                    level = float(group.rate.quantile(.2)) if len(group) >= 10 else fallback
-                    role_rate[role, overseas] = level
-                    replacement_levels[f"{kind}:{role}:{'overseas' if overseas else 'domestic'}"] = round(level, 5)
-            base_role = allowed[0]
-            level = np.array([role_rate.get((role, os), role_rate[base_role, os])
-                              for role, os in zip(war.primary_role, war.is_overseas)])
+            fallback = float(qualified.rate.quantile(.2))
+            nat_rate = {}
+            for overseas in (False, True):
+                group = qualified[qualified.is_overseas == overseas]
+                level = float(group.rate.quantile(.2)) if len(group) >= 10 else fallback
+                nat_rate[overseas] = level
+                replacement_levels[f"{kind}:{'overseas' if overseas else 'domestic'}"] = round(level, 5)
+            level = np.array([nat_rate[os] for os in war.is_overseas])
             war[f"{kind}_replacement_raa_per_ball"] = level
-            war[f"{kind}_raw_rar"] = war[raa_col] - level * war[balls_col]
-            war[f"{kind}_rar"] = war[f"{kind}_raw_rar"] * run_transfer
-            war[f"{kind}_war"] = war[f"{kind}_rar"] / recent_rpw
+            war[f"{kind}_rar"] = war[raa_col] - level * war[balls_col]
+            war[f"{kind}_war"] = war[f"{kind}_rar"] / innings_rpw
             recent_raa = war.player_id.map(recent[raa_col]).fillna(0)
             war[f"recent_{kind}_war"] = (recent_raa - level * war[f"recent_{balls_col}"]) / innings_rpw
         war["recent_balls"] = war.recent_batting_balls + war.recent_bowling_balls
@@ -314,10 +317,10 @@ class IPLMoneyballModel:
         self.metrics = {
             "players": len(war), "recent_from": RECENT, "qualified_recent_balls": 150,
             "replacement_percentile": 0.20, "replacement_raa_per_ball": replacement_levels,
-            "runs_per_win": round(recent_rpw, 4), "innings_break_runs_per_win": round(innings_rpw, 4),
-            "raw_run_transfer": round(run_transfer, 5), "calibration_matches": calibration_matches,
-            "run_calibration": "Half-win swing at 50% from venue-weighted win probability slopes at 21 balls remaining "
-                               "and at innings break; raw RAR is transferred from innings-break to death-run equivalents.",
+            "runs_per_win": round(innings_rpw, 4), "death_runs_per_win": round(recent_rpw, 4),
+            "calibration_matches": calibration_matches,
+            "run_calibration": "Half-win swing at 50% from venue-weighted win probability slopes at the innings break "
+                               "(with unified domestic/overseas replacement bars per discipline).",
             "nationality_unknown": int((~war.nationality_known).sum()),
             "league_purse_cr": 1200, "target_core_purse_cr": CORE_PURSE, "core_slots": CORE_SLOTS,
             "max_core_overseas": OVERSEAS_SLOTS, "recent_core_overseas": overseas,

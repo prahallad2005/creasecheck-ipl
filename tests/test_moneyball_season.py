@@ -47,7 +47,11 @@ def test_war_artifact_schema_calibration_and_auction_values(moneyball):
     assert frame[["fair_auction_cr", "recent_fair_cr"]].min().min() >= 0.30
     assert 14 <= frame.recent_fair_cr.max() <= 25
     assert 1.5 <= frame.set_index("player_id").loc[BUMRAH, "recent_war_per_season"] <= 3
-    assert 18 <= moneyball.metrics["runs_per_win"] <= 20
+    assert 60 <= moneyball.metrics["runs_per_win"] <= 90
+    assert 15 <= moneyball.metrics["death_runs_per_win"] <= 25
+    assert set(moneyball.metrics["replacement_raa_per_ball"]) == {
+        "batting:domestic", "batting:overseas", "bowling:domestic", "bowling:overseas",
+    }
     assert moneyball.metrics["recent_core_spend_cr"] == pytest.approx(950, abs=0.1)
     assert moneyball.metrics["recent_core_overseas"] <= 40
     for nationality, expected in (("india", False), ("overseas", True)):
