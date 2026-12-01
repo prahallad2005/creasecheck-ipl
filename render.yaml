@@ -1,0 +1,27 @@
+# Render Blueprint: one Docker web service with a persistent disk for the database and trained models.
+#
+# The first deploy builds data/unified/ipl.duckdb and trains the models onto the disk (about 6 minutes);
+# later deploys and restarts find them there and start in seconds. Training needs about 2 GB of memory,
+# so the plan is "standard"; smaller plans run out during the first start.
+services:
+  - type: web
+    name: creasecheck
+    runtime: docker            # Render's current name for the older `env: docker`
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    plan: standard
+    region: singapore
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      # Render sets PORT itself; the entrypoint reads it
+      - key: TYPESAFE_API_KEY
+        sync: false            # optional: enter in the dashboard to route claims through Jev
+      - key: JEV_API_KEY
+        sync: false
+      - key: CREASECHECK_REBUILD
+        value: "0"             # set to 1 and redeploy to re-download Cricsheet and retrain
+    disk:
+      name: creasecheck-data
+      mountPath: /app/data
+      sizeGB: 1

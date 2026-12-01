@@ -1,0 +1,84 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  frontend:
+    name: Web UI (type-check and build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+
+  backend:
+    name: Pipeline, models and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      # Cricsheet downloads are cached for a week: CI stays fast and polite to cricsheet.org,
+      # and a new week picks up any matches played since.
+      - name: Week stamp for caches
+        id: week
+        run: echo "stamp=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Cricsheet raw archive
+        uses: actions/cache@v4
+        with:
+          path: data/raw
+          key: cricsheet-raw-${{ steps.week.outputs.stamp }}
+          restore-keys: cricsheet-raw-
+
+      - name: Build the unified database
+        run: uv run python -m pipeline.ingest
+
+      - name: Pipeline contract tests
+        run: uv run pytest tests/test_pipeline.py -q
+
+      # data/models/metrics.json is committed, so the model tests do not skip themselves on a fresh
+      # checkout; they need the trained artefacts. Training takes about 5 minutes, so its outputs are
+      # cached against the model and pipeline code plus the week's data.
+      - name: Cache trained models
+        id: models-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            data/models/*.joblib
+            data/models/*.parquet
+          key: models-${{ steps.week.outputs.stamp }}-${{ hashFiles('models/**/*.py', 'pipeline/**/*.py', 'uv.lock') }}
+
+      - name: Train models
+        if: steps.models-cache.outputs.cache-hit != 'true'
+        run: uv run python -m models.train_all
+
+      - name: Unit and API tests
+        run: uv run pytest tests -q --ignore=tests/test_pipeline.py

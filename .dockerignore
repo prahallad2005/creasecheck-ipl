@@ -1,0 +1,38 @@
+# Version control, editors and local environments
+.git
+.github
+.gitignore
+.venv
+.vscode
+.idea
+.claude
+**/__pycache__
+**/*.py[cod]
+.pytest_cache
+*.egg-info
+*.log
+.DS_Store
+Thumbs.db
+
+# Node: the image runs its own `npm ci` and `npm run build`
+web/node_modules
+web/dist
+web/.vite
+
+# Generated data: rebuilt inside the container on first start (see Dockerfile).
+# manifest.json and data/models/*.json stay, as the image copies them.
+data/raw
+data/unified/*.duckdb
+data/unified/*.duckdb.wal
+data/unified/*.parquet
+data/unified/player_stats
+data/models/*.joblib
+data/models/*.pkl
+data/models/*.parquet
+
+# Not needed at runtime
+tests
+dev.ps1
+Dockerfile
+docker-compose.yml
+render.yaml

@@ -1,0 +1,20 @@
+# docker compose up --build    then open http://localhost:8000
+#
+# ./data is mounted into the container, so a checkout that has already run the pipeline and trained the
+# models starts in seconds; a fresh checkout builds both on first start and keeps them for next time.
+services:
+  creasecheck:
+    build: .
+    image: creasecheck:latest
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/app/data
+    environment:
+      PORT: "8000"
+      # optional: routes fact-check claims through Jev (TypeSafe); empty means the deterministic router
+      TYPESAFE_API_KEY: ${TYPESAFE_API_KEY:-}
+      JEV_API_KEY: ${JEV_API_KEY:-}
+      # set to 1 for one start to re-download Cricsheet and retrain the models
+      CREASECHECK_REBUILD: ${CREASECHECK_REBUILD:-0}
+    restart: unless-stopped

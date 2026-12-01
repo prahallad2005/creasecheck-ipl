@@ -1,0 +1,64 @@
+name: Refresh IPL data
+
+# Every Monday at 04:00 UTC during the IPL window (March to June), re-download Cricsheet, rebuild the
+# unified data, check it against the pipeline contract, and commit the tracked outputs when the data
+# changed. Run it by hand from the Actions tab at any other time.
+on:
+  schedule:
+    - cron: "0 4 * 3-6 1"
+  workflow_dispatch:
+
+concurrency:
+  group: refresh-ipl-data
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Re-download Cricsheet and rebuild
+        run: uv run python -m pipeline.ingest --force
+
+      - name: Pipeline contract tests
+        run: uv run pytest tests/test_pipeline.py -q
+
+      # manifest.json carries a generated_at timestamp that changes on every run, so the comparison
+      # drops it: only a change in matches, deliveries, players, grounds or coverage counts as new data.
+      - name: Detect new data
+        id: diff
+        run: |
+          git show HEAD:data/unified/manifest.json | jq -S 'del(.generated_at)' > /tmp/manifest.old.json
+          jq -S 'del(.generated_at)' data/unified/manifest.json > /tmp/manifest.new.json
+          if cmp -s /tmp/manifest.old.json /tmp/manifest.new.json; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "No new IPL data since the last refresh."
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            diff /tmp/manifest.old.json /tmp/manifest.new.json || true
+          fi
+
+      - name: Commit refreshed data
+        if: steps.diff.outputs.changed == 'true'
+        run: |
+          matches=$(jq .total_matches data/unified/manifest.json)
+          last=$(jq -r .last_match_date data/unified/manifest.json)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/unified/manifest.json data/unified/player_stats/*.csv
+          git commit -m "chore(data): refresh IPL data to ${last} (${matches} matches)"
+          git push
