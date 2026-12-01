@@ -17,12 +17,15 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 from starlette.routing import Match
 
 from models.jev_router import jev_enabled
 
 from . import compare as cmp
+from . import match_center
 from . import queries as q
+from . import statsguru
 from . import teams as tm
 from .batch_claims import fact_check_batch
 from .db import DB_PATH, MANIFEST_PATH, METRICS_PATH, DatabaseUnavailable, dumps, read_json
@@ -174,9 +177,17 @@ def players(
     season_from: int | None = None,
     season_to: int | None = None,
     limit: int = Query(50, ge=1, le=500),
+    team: str | None = None,
+    opposition: str | None = None,
+    stage: str | None = None,
+    result: str | None = None,
+    batter_hand: str | None = None,
+    over_from: int | None = None,
+    over_to: int | None = None,
 ) -> dict[str, Any]:
     f = _filters(ground=ground, bowling_type=bowling_type, bowling_category=bowling_category, innings=innings,
-                 phase=phase, season_from=season_from, season_to=season_to)
+                 phase=phase, season_from=season_from, season_to=season_to, team=team, opposition=opposition,
+                 stage=stage, result=result, batter_hand=batter_hand, over_from=over_from, over_to=over_to)
     return q.leaderboard(role.strip().lower(), sort, min_balls, f, limit)
 
 
@@ -214,13 +225,73 @@ def player_profile(
     phase: str | None = None,
     season_from: int | None = None,
     season_to: int | None = None,
+    team: str | None = None,
+    opposition: str | None = None,
+    stage: str | None = None,
+    result: str | None = None,
+    batter_hand: str | None = None,
+    over_from: int | None = None,
+    over_to: int | None = None,
 ) -> dict[str, Any]:
     f = _filters(ground=ground, bowling_type=bowling_type, bowling_category=bowling_category, innings=innings,
-                 phase=phase, season_from=season_from, season_to=season_to)
+                 phase=phase, season_from=season_from, season_to=season_to, team=team, opposition=opposition,
+                 stage=stage, result=result, batter_hand=batter_hand, over_from=over_from, over_to=over_to)
     profile = q.player_profile(player_id, f)
     if profile is None:
         raise HTTPException(404, detail=f"Unknown player id '{player_id}'")
     return profile
+
+
+# --------------------------------------------------------------------------- Statsguru
+
+
+class StatsguruParams(BaseModel):
+    discipline: str = "batting"
+    group_by: str | None = None
+    player_id: str | None = None
+    min_balls: int = 0
+    min_innings: int = 0
+    sort: str | None = None
+    order: str = "desc"
+    limit: int = 100
+    ground: str | None = None
+    bowling_type: str | None = None
+    bowling_category: str | None = None
+    innings: int | None = None
+    phase: str | None = None
+    season_from: int | None = None
+    season_to: int | None = None
+    team: str | None = None
+    opposition: str | None = None
+    stage: str | None = None
+    result: str | None = None
+    batter_hand: str | None = None
+    over_from: int | None = None
+    over_to: int | None = None
+
+
+def _statsguru(params: StatsguruParams, *, export: bool = False) -> dict[str, Any]:
+    options = params.model_dump()
+    filters = _filters(**{field.name: options.pop(field.name) for field in dataclasses.fields(q.Filters)})
+    return statsguru.run_query(filters, **options, export=export)
+
+
+@app.get("/api/statsguru/presets")
+def statsguru_presets() -> list[dict[str, Any]]:
+    return statsguru.PRESETS
+
+
+@app.get("/api/statsguru/query")
+def statsguru_query(params: Annotated[StatsguruParams, Query()]) -> dict[str, Any]:
+    return _statsguru(params)
+
+
+@app.get("/api/statsguru/export.csv")
+def statsguru_export(params: Annotated[StatsguruParams, Query()]) -> Response:
+    result = _statsguru(params, export=True)
+    filename = f"creasecheck-statsguru-{result['discipline']}-{result['group_by']}.csv"
+    return Response(result["csv"], media_type="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
 
 # --------------------------------------------------------------------------- grounds
@@ -396,6 +467,22 @@ def fact_check_featured() -> Any:
 # --------------------------------------------------------------------------- matches & win probability
 
 
+@app.get("/api/matches")
+def matches(
+    season: int | None = None,
+    season_from: int | None = None,
+    season_to: int | None = None,
+    team: str | None = None,
+    ground: str | None = None,
+    stage: str | None = None,
+    search: str | None = None,
+    limit: int = 40,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> dict[str, Any]:
+    return match_center.archive(season=season, season_from=season_from, season_to=season_to, team=team, ground=ground,
+                                stage=stage, search=search, limit=limit, offset=offset)
+
+
 @app.get("/api/matches/recent")
 def matches_recent(
     limit: int = Query(30, ge=1, le=500),
@@ -403,6 +490,14 @@ def matches_recent(
     close_only: bool = False,
 ) -> dict[str, Any]:
     return q.recent_matches(limit, season, close_only)
+
+
+@app.get("/api/matches/{match_id}/scorecard")
+def match_scorecard(match_id: str) -> dict[str, Any]:
+    card = match_center.scorecard(match_id)
+    if card is None:
+        raise HTTPException(404, detail=f"Unknown match id '{match_id}'")
+    return card
 
 
 @app.get("/api/matches/{match_id}/win-curve")

@@ -107,6 +107,7 @@ export default function BowlerQuadrantsView() {
         ) : (
           <div className={cx(board.loading && "opacity-60 transition-opacity")}>
             <DataTable
+              columnPickerId="bowler-quadrants"
               key={sort}
               rows={rows}
               columns={COLUMNS}
@@ -115,7 +116,6 @@ export default function BowlerQuadrantsView() {
               initialDir={ASCENDING.has(sort) ? "asc" : "desc"}
               onRowClick={(r) => navigate("players", [r.player_id], { role: "bowling" })}
               maxHeight="640px"
-              dense
             />
           </div>
         )}

@@ -1,3 +1,4 @@
+import { usePrefs } from "../lib/prefs";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Area, Bar, BarChart, CartesianGrid, Cell, ComposedChart, ErrorBar, Line, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { ChevronDown, Crosshair, Dices, Trophy, Loader2, Play, Sparkles, Users } from "lucide-react";
@@ -127,7 +128,9 @@ function MatchSimulator() {
   const [presetId, setPresetId] = useState<string | null>(null);
   const [xi, setXi] = useState<XI | null>(null);
   const [venue, setVenue] = useState("");
-  const [era, setEra] = useState<SimulationEra>("impact_sub");
+  const { defaultEra } = usePrefs();
+  const [selectedEra, setEra] = useState<SimulationEra | null>(null);
+  const era = selectedEra ?? defaultEra;
   const [nSims, setNSims] = useState("2000");
   const [editOpen, setEditOpen] = useState(false);
   const [names, setNames] = useState<Record<string, string>>({});
@@ -578,7 +581,9 @@ function EntryPointOptimizer({ initialBatter }: { initialBatter: string | null }
     return { id: initialBatter, name: QUICK_PICKS.find((q) => q.id === initialBatter)?.name ?? null };
   });
   const [venue, setVenue] = useState("Wankhede Stadium, Mumbai");
-  const [era, setEra] = useState<SimulationEra>("impact_sub");
+  const { defaultEra } = usePrefs();
+  const [selectedEra, setEra] = useState<SimulationEra | null>(null);
+  const era = selectedEra ?? defaultEra;
   const [innings, setInnings] = useState<InningsNum>(1);
   const opt = useRunner<EntryPointResponse>();
 

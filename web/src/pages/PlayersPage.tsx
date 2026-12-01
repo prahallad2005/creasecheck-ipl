@@ -1,12 +1,12 @@
-import { useState } from "react";
+import { stringParams } from "../lib/prefs";
 import { Users } from "lucide-react";
-import { EMPTY_SPLIT, SplitFilterBar, toApiFilters, useMeta, type SplitFilterState } from "../components/Filters";
+import { filtersFromQuery, SplitFilterBar, toApiFilters, useMeta, type SplitFilterState } from "../components/Filters";
 import { initials } from "../components/SearchCombobox";
 import { AsyncBlock, Card, DataTable, EmptyState, Field, PageHeader, Segmented, Select, SkeletonRows, inputCls, type Column } from "../components/ui";
 import { api } from "../lib/api";
 import { fmtInt, fmtNum, fmtPct } from "../lib/format";
 import { useAsync, useDebounced } from "../lib/hooks";
-import { navigate, type Route } from "../lib/router";
+import { navigate, replaceRoute, type Route } from "../lib/router";
 import type { BattingSort, BowlingSort, LeaderboardSort, PlayerListRow, Role } from "../types/api";
 import PlayerDetailView from "./PlayerDetailView";
 
@@ -34,27 +34,31 @@ const SORTS: { batting: { value: BattingSort; label: string }[]; bowling: { valu
 
 export default function PlayersPage({ route }: { route: Route }) {
   const playerId = route.rest[0];
-  if (playerId) return <PlayerDetailView playerId={playerId} route={route} />;
-  return <Leaderboard />;
+  if (playerId) return <PlayerDetailView key={playerId} playerId={playerId} route={route} />;
+  return <Leaderboard route={route} />;
 }
 
-function Leaderboard() {
+function Leaderboard({ route }: { route: Route }) {
   const meta = useMeta();
-  const [role, setRole] = useState<Role>("batting");
-  const [sort, setSort] = useState<LeaderboardSort>("runs");
-  const [minBalls, setMinBalls] = useState("100");
-  const [filters, setFilters] = useState<SplitFilterState>(EMPTY_SPLIT);
+  const role: Role = route.query.get("role") === "bowling" ? "bowling" : "batting";
+  const sort = SORTS[role].find(s => s.value === route.query.get("sort"))?.value ?? SORTS[role][0].value;
+  const minBalls = route.query.get("min_balls") ?? "100";
+  const filters = filtersFromQuery(route.query);
+  const controls = { role, sort, min_balls: minBalls };
+  const selection = stringParams({ ...controls, ...toApiFilters(filters) });
+  const setFilters = (f: SplitFilterState) => replaceRoute("players", [], { ...controls, ...toApiFilters(f) });
+  const setSort = (sort: LeaderboardSort) => replaceRoute("players", [], { ...selection, sort });
+  const setMinBalls = (min: string) => replaceRoute("players", [], { ...selection, min_balls: Math.min(10000, Number(min) || 0) });
   const debMin = useDebounced(minBalls, 350);
 
   const params = { role, sort, min_balls: Number(debMin) || 0, limit: 100, ...toApiFilters(filters) };
   const list = useAsync((s) => api.players(params, s), JSON.stringify(params));
 
   const switchRole = (r: Role) => {
-    setRole(r);
-    setSort(r === "batting" ? "runs" : "wickets");
+    replaceRoute("players", [], { ...selection, role: r, sort: SORTS[r][0].value });
   };
 
-  const open = (row: PlayerListRow) => navigate("players", [row.player_id], Object.fromEntries(Object.entries(filters).filter(([, v]) => v)));
+  const open = (row: PlayerListRow) => navigate("players", [row.player_id], selection);
 
   const playerCol: Column<PlayerListRow> = {
     key: "name",
@@ -131,7 +135,7 @@ function Leaderboard() {
             <input className={inputCls + " num"} inputMode="numeric" value={minBalls} onChange={(e) => setMinBalls(e.target.value.replace(/\D/g, "").slice(0, 5))} />
           </Field>
         </div>
-        <SplitFilterBar value={filters} onChange={setFilters} meta={meta} />
+        <SplitFilterBar value={filters} onChange={setFilters} meta={meta} save={{ route: "#/players", params: selection }} />
       </Card>
 
       <AsyncBlock
@@ -154,6 +158,7 @@ function Leaderboard() {
               <span>Click column headers to re-sort · click a row to open the profile</span>
             </div>
             <DataTable
+              columnPickerId={`players-${role}`} primaryColumn="name"
               key={role}
               rows={d.players}
               columns={[rank, ...cols]}

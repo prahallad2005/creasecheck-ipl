@@ -66,7 +66,9 @@ export interface MetaFilters {
   bowling_categories: string[];
   phases: Phase[];
   seasons: number[];
-  teams: string[];
+  teams?: string[];
+  stages?: string[];
+  batter_hands?: string[];
 }
 
 // ---------- GET /api/search ----------
@@ -99,6 +101,13 @@ export interface SearchResponse {
 
 /** Query filters shared by `/api/players` and `/api/players/{id}`. */
 export interface PlayerFilters {
+  team?: string;
+  opposition?: string;
+  stage?: string;
+  result?: string;
+  batter_hand?: string;
+  over_from?: number;
+  over_to?: number;
   ground?: string;
   bowling_type?: string;
   bowling_category?: string;
@@ -1915,4 +1924,66 @@ export interface SimulateSeasonResponse {
   standings: SeasonStanding[];
   baseline_comparison?: SeasonDelta[];
   runtime_ms: number;
+}
+
+export type Discipline = "batting" | "bowling" | "partnerships" | "team";
+export interface StatsguruParams extends PlayerFilters {
+  discipline?: Discipline;
+  group_by?: string;
+  player_id?: string;
+  sort?: string;
+  order?: "asc" | "desc";
+  min_balls?: number;
+  min_innings?: number;
+  limit?: number;
+}
+export interface StatsguruPreset { id: string; title: string; description: string; params: StatsguruParams }
+export type StatsRow = Record<string, string | number | boolean | null>;
+export interface StatsguruResult {
+  discipline: Discipline;
+  group_by: string;
+  sort: string;
+  order: "asc" | "desc";
+  filters: StatsguruParams;
+  total_rows: number;
+  rows: StatsRow[];
+  summary: StatsRow;
+  chart_hint: { type: "line" | "bar" | "none"; x_key: string; y_key: string; y_label: string };
+}
+export interface ArchiveParams {
+  season?: number; season_from?: number; season_to?: number; team?: string; ground?: string;
+  search?: string; stage?: string; limit?: number; offset?: number;
+}
+export interface ArchiveMatch extends Omit<RecentMatch, "balls_remaining" | "is_final" | "closeness_score" | "is_thriller" | "tag"> {
+  stage: string;
+  is_playoff: boolean;
+}
+export interface MatchArchive { total: number; offset: number; limit: number; matches: ArchiveMatch[] }
+interface ScorePlayer { player_id: string; full_name: string; runs: number; fours: number; sixes: number; dots: number }
+export interface ScoreBatter extends ScorePlayer {
+  balls: number; strike_rate: Num; dot_pct: Num; dismissal_text: string; not_out: boolean;
+}
+export interface ScoreBowler extends ScorePlayer {
+  overs: string; wickets: number; maidens: number; economy: Num; wides: number; noballs: number;
+}
+export interface InningsTotal {
+  innings_num: number; batting_team: string; bowling_team: string; runs: number;
+  wickets: number; overs: string; legal_balls: number;
+}
+export interface ScoreInnings extends InningsTotal {
+  run_rate: Num;
+  extras: { total: number; wides: number; noballs: number; byes: number; legbyes: number; penalty: number; unclassified?: number };
+  batting: ScoreBatter[];
+  bowling: ScoreBowler[];
+  fall_of_wickets: { wicket_num: number; score: number; batter_name: string; over: string }[];
+  partnerships: { wicket_num: number; batter1_name: string; batter2_name: string; runs: number; balls: number; start_score: number; end_score: number }[];
+  overs_summary: { over: number; runs: number; wickets: number; cumulative_runs: number; wicket_batters: string[]; bowler_name: string }[];
+  phases: { phase: string; runs: number; wickets: number; overs: string; run_rate: Num }[];
+}
+export interface MatchScorecard {
+  match: ArchiveMatch & { result_text: string };
+  innings: ScoreInnings[];
+  worm: { over: number; inn1_runs: Num; inn2_runs: Num; inn1_over_runs: Num; inn2_over_runs: Num; inn1_wickets: Num; inn2_wickets: Num }[];
+  has_super_over: boolean;
+  super_over_summary?: InningsTotal[];
 }

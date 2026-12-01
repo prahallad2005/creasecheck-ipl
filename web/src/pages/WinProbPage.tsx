@@ -1,3 +1,4 @@
+import { href, replaceRoute, type Route } from "../lib/router";
 import { useEffect, useMemo, useState } from "react";
 import { Area, CartesianGrid, ComposedChart, Legend, Line, LineChart, ReferenceDot, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { Activity, Calendar, Gauge, MapPin, ShieldCheck, Sparkles, Trophy, UserRound, X } from "lucide-react";
@@ -12,7 +13,7 @@ import type { CalibrationBin, MatchupMetrics, MatchupScoreBlock, ModelMetrics, P
 /** Every win probability the API returns is 0..1. */
 const toPct = (v: number | null | undefined) => (isNum(v) ? v * 100 : null);
 
-export default function WinProbPage() {
+export default function WinProbPage({ route }: { route: Route }) {
   return (
     <div className="space-y-8">
       <PageHeader
@@ -20,7 +21,7 @@ export default function WinProbPage() {
         title="Who's winning, ball by ball"
         subtitle="Replay any IPL match through the win-probability model, or set up a match state yourself. The model's out-of-sample scores are at the bottom, so you can judge how far to trust it."
       />
-      <MatchReplay />
+      <MatchReplay selected={route.query.get("match_id")} />
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
         <Simulator />
         <ModelEvaluation />
@@ -31,9 +32,9 @@ export default function WinProbPage() {
 
 // ---------- Live match replay ----------
 
-function MatchReplay() {
+function MatchReplay({ selected }: { selected: string | null }) {
   const matches = useAsync((s) => api.recentMatches({ limit: 40 }, s), "recent");
-  const [selected, setSelected] = useState<string | null>(null);
+  const setSelected = (match_id: string) => replaceRoute("win-prob", [], { match_id });
   const first = matches.data?.matches[0]?.match_id ?? null;
   const matchId = selected ?? first;
   const curve = useAsync((s) => api.winCurve(matchId!, s), `curve-${matchId}`, !!matchId);
@@ -63,6 +64,7 @@ function MatchReplay() {
           </div>
         </div>
         <div className="min-w-0 p-5">
+          {matchId && <div className="mb-2 flex justify-end"><a className="cc-action" href={href("matches", [matchId])}>Full Scorecard</a></div>}
           {!matchId && !matches.loading && !matches.error && <EmptyState title="Pick a match to replay" />}
           {matches.error != null && !matchId && <ErrorBanner error={matches.error} onRetry={matches.reload} />}
           {matchId && curve.error != null && <ErrorBanner error={curve.error} onRetry={curve.reload} />}
@@ -73,7 +75,7 @@ function MatchReplay() {
               <Skeleton className="mt-6 h-[340px] w-full" />
             </div>
           )}
-          {curve.data && (
+          {curve.data && curve.data.match_id === matchId && (
             <div className={cx("transition-opacity", curve.loading && "opacity-60")}>
               <WormChart c={curve.data} />
             </div>

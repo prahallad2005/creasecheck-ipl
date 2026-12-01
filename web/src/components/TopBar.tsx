@@ -1,9 +1,10 @@
-import { useEffect, useRef } from "react";
-import { Activity, BadgeIndianRupee, Dices, Flame, Gauge, GitCompareArrows, MapPin, Scale, Shield, Swords, Trophy, Users } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { BookOpen, ListFilter, SlidersHorizontal, Activity, BadgeIndianRupee, Dices, Flame, Gauge, GitCompareArrows, MapPin, Scale, Shield, Swords, Trophy, Users } from "lucide-react";
 import { api } from "../lib/api";
 import { fmtInt } from "../lib/format";
 import { useAsync } from "../lib/hooks";
 import { HUBS, href, hubOf, navigate, type HubKey, type TabKey } from "../lib/router";
+import PreferencesDrawer from "./PreferencesDrawer";
 import { SearchCombobox } from "./SearchCombobox";
 import { cx } from "./ui";
 
@@ -22,6 +23,8 @@ const HUB_ICONS: Record<HubKey, Icon> = {
 const ROUTE_ICONS: Partial<Record<TabKey, Icon>> = {
   players: Users,
   compare: GitCompareArrows,
+  statsguru: ListFilter,
+  matches: BookOpen,
   teams: Trophy,
   grounds: MapPin,
   "war-room": Shield,
@@ -83,6 +86,7 @@ function CoveragePill() {
 }
 
 export function TopBar({ tab }: { tab: TabKey }) {
+  const [customizing, setCustomizing] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
   const headerRef = useRef<HTMLElement>(null);
   const hub = hubOf(tab);
@@ -146,6 +150,8 @@ export function TopBar({ tab }: { tab: TabKey }) {
             }}
           />
         </div>
+        <button className="cc-action" title="Customize" aria-label="Customize" onClick={() => setCustomizing(true)}><SlidersHorizontal size={15} /><span className="hidden sm:inline">Customize</span></button>
+        {customizing && <PreferencesDrawer onClose={() => setCustomizing(false)} />}
       </div>
       {/* Seven hubs fit one row from ~760px up; below that the strip scrolls sideways rather than wrapping. */}
       <nav aria-label="Sections" className="no-scrollbar mx-auto max-w-[1320px] overflow-x-auto border-t border-hair/80 px-1 sm:px-4">

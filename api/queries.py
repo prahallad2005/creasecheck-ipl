@@ -32,6 +32,9 @@ BOWLING_TYPES = [
 ]
 BOWLING_CATEGORIES = ["Pace", "Spin", "Unknown"]
 PHASES = ["Powerplay", "Middle", "Death"]
+STAGES = ("league", "playoffs", "final")
+BATTER_HANDS = ("Right-hand", "Left-hand")
+RESULTS = ("won", "lost")
 
 STD = "NOT is_super_over AND innings IN (1, 2)"
 RUNS_CONCEDED = "runs_conceded"     # runs charged to the bowler, as the pipeline works them out (pipeline/ingest.py)
@@ -47,6 +50,21 @@ class BadRequest(ValueError):
     """A filter value the API can't interpret (mapped to HTTP 400)."""
 
 
+def normalize_choice(value: str, name: str, choices: tuple[str, ...]) -> str:
+    normalized = value.strip().lower()
+    for choice in choices:
+        if normalized == choice.lower():
+            return choice
+    raise BadRequest(f"Unknown {name} '{value}'. Expected one of: {', '.join(choices)}")
+
+
+def stage_predicate(match_id: str, stage: str) -> str:
+    if stage == "league":
+        return f"{match_id} NOT IN (SELECT match_id FROM match_stages WHERE is_playoff)"
+    condition = "is_playoff" if stage == "playoffs" else "stage = 'Final'"
+    return f"{match_id} IN (SELECT match_id FROM match_stages WHERE {condition})"
+
+
 # --------------------------------------------------------------------------- filters
 
 
@@ -59,6 +77,13 @@ class Filters:
     phase: str | None = None
     season_from: int | None = None
     season_to: int | None = None
+    team: str | None = None
+    opposition: str | None = None
+    stage: str | None = None
+    result: str | None = None
+    batter_hand: str | None = None
+    over_from: int | None = None
+    over_to: int | None = None
 
     @classmethod
     def build(cls, **kw: Any) -> "Filters":
@@ -85,6 +110,15 @@ class Filters:
         sf, st = vals.get("season_from"), vals.get("season_to")
         if sf is not None and st is not None and sf > st:
             raise BadRequest("season_from must be <= season_to")
+        for name, choices in (("stage", STAGES), ("result", RESULTS), ("batter_hand", BATTER_HANDS)):
+            if vals.get(name) is not None:
+                vals[name] = normalize_choice(vals[name], name, choices)
+        start, end = vals.get("over_from"), vals.get("over_to")
+        for name, over in (("over_from", start), ("over_to", end)):
+            if over is not None and not 1 <= over <= 20:
+                raise BadRequest(f"{name} must be between 1 and 20")
+        if start is not None and end is not None and start > end:
+            raise BadRequest("over_from must be <= over_to")
         return cls(**vals)
 
     def active(self) -> bool:
@@ -100,7 +134,8 @@ class Filters:
     def vs_bowling(self) -> bool:
         return self.bowling_type is not None or self.bowling_category is not None
 
-    def where(self) -> tuple[str, list[Any]]:
+    def where(self, role: str = "batting") -> tuple[str, list[Any]]:
+        bowling = role == "bowling"
         parts, params = [STD], []
         for col, val, op in (
             ("venue_canonical", self.ground, "="),
@@ -110,10 +145,18 @@ class Filters:
             ("phase", self.phase, "="),
             ("season", self.season_from, ">="),
             ("season", self.season_to, "<="),
+            ("bowling_team" if bowling else "batting_team", self.team, "="),
+            ("batting_team" if bowling else "bowling_team", self.opposition, "="),
+            ("batter_hand", self.batter_hand, "="),
+            ("over_num", self.over_from - 1 if self.over_from is not None else None, ">="),
+            ("over_num", self.over_to - 1 if self.over_to is not None else None, "<="),
+            ("batting_team_won", (self.result == "won") != bowling if self.result else None, "="),
         ):
             if val is not None:
                 parts.append(f"{col} {op} ?")
                 params.append(val)
+        if self.stage is not None:
+            parts.append(stage_predicate("match_id", self.stage))
         return " AND ".join(parts), params
 
 
@@ -144,9 +187,9 @@ class AggSpec:
     bowler_credit_only: bool = False
 
 
-def batting_sql(spec: AggSpec) -> tuple[str, list[Any]]:
+def batting_sql(spec: AggSpec, *, filter_role: str = "batting") -> tuple[str, list[Any]]:
     """Batting aggregate per (player_id, *dims) with derived rates."""
-    where, params = spec.filters.where()
+    where, params = spec.filters.where(role=filter_role)
     # Narrowing `f` to the player's own rows up front keeps it small; the
     # inner clauses below still apply the exact per-CTE condition.
     if spec.player_id:
@@ -211,7 +254,7 @@ def batting_sql(spec: AggSpec) -> tuple[str, list[Any]]:
 
 def bowling_sql(spec: AggSpec) -> tuple[str, list[Any]]:
     """Bowling aggregate per (player_id, *dims) with derived rates."""
-    where, params = spec.filters.where()
+    where, params = spec.filters.where(role="bowling")
     dim_sel = "".join(f", {d.expr} AS {d.alias}" for d in spec.dims)
     dim_names = [d.alias for d in spec.dims]
     w, p = [], []
@@ -407,7 +450,8 @@ def _top_matchups(pid: str, f: Filters, limit: int = 10) -> dict[str, list[dict[
         r["batter_id"] = pid
         r["opponent_id"], r["opponent_name"] = r["bowler_id"], r["bowler_name"]
     bowled_sql, bowled_params = batting_sql(
-        AggSpec(filters=f, dims=[Dim("bowler_id", "bowler_id")], bowler_credit_only=True, opponent_id=pid)
+        AggSpec(filters=f, dims=[Dim("bowler_id", "bowler_id")], bowler_credit_only=True, opponent_id=pid),
+        filter_role="bowling",
     )
     bowled = query(
         f"""SELECT t.*, t.player_id AS batter_id, p.full_name AS batter_name, p.name AS batter_short_name,
@@ -872,4 +916,6 @@ def meta_filters() -> dict[str, Any]:
         "phases": list(PHASES),
         "seasons": seasons,
         "teams": teams,
+        "stages": list(STAGES),
+        "batter_hands": list(BATTER_HANDS),
     }

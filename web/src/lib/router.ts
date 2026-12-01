@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
  * Hash routing keeps deep links working under `vite preview` and any static host
  * without server rewrites, and avoids a router dependency for eleven tabs.
  */
-export type TabKey = "fact-check" | "players" | "compare" | "teams" | "impact" | "war-room" | "matchup" | "grounds" | "win-prob" | "simulator" | "moneyball";
+export type TabKey = "fact-check" | "players" | "statsguru" | "matches" | "compare" | "teams" | "impact" | "war-room" | "matchup" | "grounds" | "win-prob" | "simulator" | "moneyball";
 
 export interface Route {
   tab: TabKey;
@@ -14,7 +14,7 @@ export interface Route {
   query: URLSearchParams;
 }
 
-const TABS: TabKey[] = ["fact-check", "players", "compare", "teams", "impact", "war-room", "matchup", "grounds", "win-prob", "simulator", "moneyball"];
+const TABS: TabKey[] = ["fact-check", "players", "statsguru", "matches", "compare", "teams", "impact", "war-room", "matchup", "grounds", "win-prob", "simulator", "moneyball"];
 
 /**
  * The header groups the eleven routes into seven hubs. Hubs are presentation only:
@@ -37,6 +37,7 @@ export const HUBS: Hub[] = [
     label: "Players",
     routes: [
       { tab: "players", label: "Player Directory" },
+      { tab: "statsguru", label: "Statsguru Query" },
       { tab: "compare", label: "Compare & DNA Studio" },
     ],
   },
@@ -55,6 +56,7 @@ export const HUBS: Hub[] = [
     key: "match-lab",
     label: "Match Lab",
     routes: [
+      { tab: "matches", label: "Match Scorecards" },
       { tab: "war-room", label: "War Room & Impact Sub" },
       { tab: "matchup", label: "Matchup Lab" },
       { tab: "win-prob", label: "Win Probability" },
@@ -76,7 +78,7 @@ export function parseHash(hash: string): Route {
 }
 
 export function href(tab: TabKey, rest: string[] = [], query?: Record<string, string | number | undefined | null>): string {
-  const path = [tab, ...rest.map((s) => encodeURIComponent(s))].join("/");
+  const path = [tab === "matchup" ? "matchups" : tab, ...rest.map((s) => encodeURIComponent(s))].join("/");
   const qs = new URLSearchParams();
   if (query) for (const [k, v] of Object.entries(query)) if (v !== undefined && v !== null && v !== "") qs.set(k, String(v));
   const q = qs.toString();
@@ -88,6 +90,14 @@ export function navigate(tab: TabKey, rest: string[] = [], query?: Record<string
   if (window.location.hash !== next) window.location.hash = next;
 }
 
+/** Update controls in place while preserving navigation history and scroll position. */
+export function replaceRoute(tab: TabKey, rest: string[], params: Record<string, string | number | null | undefined>) {
+  const next = href(tab, rest, params);
+  if (next === window.location.hash) return;
+  window.history.replaceState(null, "", next);
+  window.dispatchEvent(new Event("routeupdate"));
+}
+
 export function useRoute(): Route {
   const [route, setRoute] = useState(() => parseHash(window.location.hash));
   useEffect(() => {
@@ -96,7 +106,12 @@ export function useRoute(): Route {
       window.scrollTo({ top: 0 });
     };
     window.addEventListener("hashchange", onChange);
-    return () => window.removeEventListener("hashchange", onChange);
+    const update = () => setRoute(parseHash(window.location.hash));
+    window.addEventListener("routeupdate", update);
+    return () => {
+      window.removeEventListener("hashchange", onChange);
+      window.removeEventListener("routeupdate", update);
+    };
   }, []);
   return route;
 }

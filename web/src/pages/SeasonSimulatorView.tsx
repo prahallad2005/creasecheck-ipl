@@ -1,3 +1,4 @@
+import { usePrefs } from "../lib/prefs";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { HeartCrack, Loader2, Play, RotateCcw, Trophy } from "lucide-react";
@@ -36,7 +37,9 @@ const short = (t: string) => SHORT[t] ?? t;
 
 export default function SeasonSimulatorView() {
   const squads = useAsync((s) => api.moneyballSquads(s), "moneyball-squads");
-  const [era, setEra] = useState<SimulationEra>("impact_sub");
+  const { defaultEra } = usePrefs();
+  const [selectedEra, setEra] = useState<SimulationEra | null>(null);
+  const era = selectedEra ?? defaultEra;
   const [nSeasons, setNSeasons] = useState(500);
   const [team, setTeam] = useState("");
   const [remove, setRemove] = useState("");
@@ -246,6 +249,7 @@ function ProbabilityChart({ standings }: { standings: SeasonStanding[] }) {
 }
 
 function PointsTable({ standings, deltas }: { standings: SeasonStanding[]; deltas?: SeasonDelta[] }) {
+  const { favoriteTeam } = usePrefs();
   const dmap = useMemo(() => new Map((deltas ?? []).map((d) => [d.team, d])), [deltas]);
   const deltaTag = (v: number | undefined) =>
     isNum(v) && Math.abs(v) >= 0.0005 ? <span className={cx("ml-1 text-[10px]", v < 0 ? "text-crimson" : "text-turf")}>{fmtSigned(v * 100, 1)}</span> : null;
@@ -256,7 +260,7 @@ function PointsTable({ standings, deltas }: { standings: SeasonStanding[]; delta
       sortValue: (r) => r.team,
       render: (r) => (
         <span className="inline-flex items-center gap-2 whitespace-nowrap font-semibold text-ink">
-          <Pill tone="slate" className="num w-12 justify-center">{short(r.team)}</Pill>
+          <Pill tone={r.team === favoriteTeam ? "turf" : "slate"} className="num w-12 justify-center">{short(r.team)}</Pill>
           <span className="hidden sm:inline">{r.team}</span>
         </span>
       ),
@@ -282,7 +286,7 @@ function PointsTable({ standings, deltas }: { standings: SeasonStanding[]; delta
       {standings.length === 0 ? (
         <EmptyState title="No standings returned" />
       ) : (
-        <DataTable rows={standings} columns={columns} rowKey={(r) => r.team} initialSort="pts" initialDir="desc" dense />
+        <DataTable highlightRow={r => r.team === favoriteTeam} rows={standings} columns={columns} rowKey={(r) => r.team} initialSort="pts" initialDir="desc" dense />
       )}
     </Card>
   );

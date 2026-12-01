@@ -302,7 +302,7 @@ function WarBoard() {
           <EmptyState title="No players match these filters" hint="Try All-Time, another career stage or a wider role." />
         ) : (
           <div className={cx(board.loading && "opacity-60 transition-opacity")}>
-            <DataTable key={sort} rows={rows} columns={columns} rowKey={(r) => r.player_id} initialSort={SORT_TO_COL[sort]} initialDir="desc" onRowClick={(r) => navigate("players", [r.player_id])} maxHeight="640px" dense />
+            <DataTable columnPickerId="moneyball-war" key={sort} rows={rows} columns={columns} rowKey={(r) => r.player_id} initialSort={SORT_TO_COL[sort]} initialDir="desc" onRowClick={(r) => navigate("players", [r.player_id])} maxHeight="640px" />
           </div>
         )}
       </Card>

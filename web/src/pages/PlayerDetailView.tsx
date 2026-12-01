@@ -1,7 +1,8 @@
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import { Area, Bar, BarChart, CartesianGrid, Cell, ComposedChart, LabelList, Legend, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { ArrowLeft, Calendar, ChartLine, Crosshair, GitCompareArrows, MapPin, Swords, Timer, Zap } from "lucide-react";
-import { SplitFilterBar, activeFilterCount, useMeta, type SplitFilterState, toApiFilters } from "../components/Filters";
+import { stringParams } from "../lib/prefs";
+import { filtersFromQuery, SplitFilterBar, activeFilterCount, useMeta, type SplitFilterState, toApiFilters } from "../components/Filters";
 import { ImpactCard } from "../components/ImpactCard";
 import { BowlerAnalyticsCard } from "../components/BowlerAnalyticsCard";
 import { PacingProfileCard } from "../components/PacingProfileCard";
@@ -11,32 +12,20 @@ import { C, Card, ChartLegend, DataTable, EmptyState, ErrorBanner, Pill, Section
 import { api } from "../lib/api";
 import { fmtInt, fmtNum, fmtPct, isNum, shortVenue, ballsToOvers } from "../lib/format";
 import { useAsync } from "../lib/hooks";
-import { href, navigate, type Route } from "../lib/router";
+import { href, navigate, replaceRoute, type Route } from "../lib/router";
 import { average, bowlingSR, economy, forRole, outs, splitMatchups, strikeRate, unwrapSummary } from "../lib/stats";
 import type { BattingSummary, BowlingSummary, BowlingTypeSplitRow, GroundSplitRow, InningsSplitRow, MatchupRow, PhaseSplitRow, PlayerProfile, Role, SplitStatRow } from "../types/api";
 import { PHASES } from "../types/api";
 
 const PACE_TYPES = new Set(["Right-arm Pace", "Left-arm Pace"]);
 
-function filtersFromQuery(q: URLSearchParams): SplitFilterState {
-  const inn = q.get("innings");
-  return {
-    ground: q.get("ground") ?? "",
-    bowling: q.get("bowling") ?? "",
-    innings: inn === "1" || inn === "2" ? inn : "",
-    phase: q.get("phase") ?? "",
-    season_from: q.get("season_from") ?? "",
-    season_to: q.get("season_to") ?? "",
-  };
-}
-
 export default function PlayerDetailView({ playerId, route }: { playerId: string; route: Route }) {
   const meta = useMeta();
-  const [filters, setFilters] = useState<SplitFilterState>(() => filtersFromQuery(route.query));
+  const filters = filtersFromQuery(route.query);
   const apiFilters = toApiFilters(filters);
   const profile = useAsync((s) => api.player(playerId, apiFilters, s), playerId + JSON.stringify(apiFilters));
   // #/players/{id}?role=bowling (from the bowler quadrant scatter) opens the bowling view directly.
-  const [roleOverride, setRoleOverride] = useState<Role | null>(() => (route.query.get("role") === "bowling" ? "bowling" : null));
+  const roleParam = route.query.get("role");
 
   const p = profile.data;
   const defaultRole: Role = useMemo(() => {
@@ -44,11 +33,15 @@ export default function PlayerDetailView({ playerId, route }: { playerId: string
     const pl = p.player;
     return (pl.total_balls_bowled ?? 0) > (pl.total_balls_faced ?? 0) * 1.2 ? "bowling" : "batting";
   }, [p]);
-  const role = roleOverride ?? defaultRole;
+  const role = roleParam === "batting" || roleParam === "bowling" ? roleParam : defaultRole;
+  const controls = { role, sort: route.query.get("sort"), min_balls: route.query.get("min_balls") };
+  const selection = stringParams({ ...controls, ...apiFilters });
+  const setFilters = (f: SplitFilterState) => replaceRoute("players", [playerId], { ...controls, ...toApiFilters(f) });
+  const setRoleOverride = (r: Role) => replaceRoute("players", [playerId], { ...selection, role: r });
 
   return (
     <div className="space-y-5">
-      <a href={href("players")} className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-muted hover:text-ink">
+      <a href={href("players", [], selection)} className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-muted hover:text-ink">
         <ArrowLeft size={15} /> All players
       </a>
 
@@ -76,7 +69,7 @@ export default function PlayerDetailView({ playerId, route }: { playerId: string
               </div>
               {profile.loading && <span className="text-xs font-semibold text-turf">Updating…</span>}
             </div>
-            <SplitFilterBar value={filters} onChange={setFilters} meta={meta} showBowling={role === "batting"} />
+            <SplitFilterBar value={filters} onChange={setFilters} meta={meta} save={{ route: href("players", [playerId]), params: selection }} />
           </Card>
 
           {profile.error != null && <ErrorBanner error={profile.error} onRetry={profile.reload} compact />}

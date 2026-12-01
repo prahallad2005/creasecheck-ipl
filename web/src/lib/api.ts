@@ -1,4 +1,5 @@
 import type {
+  StatsguruParams, StatsguruPreset, StatsguruResult, ArchiveParams, MatchArchive, MatchScorecard,
   BatchFactCheckResponse,
   BowlerProfile,
   BowlerQuadrantParams,
@@ -179,7 +180,18 @@ function normalizeMetrics(raw: unknown): ModelMetrics {
   return { win_probability: wp as WinProbMetrics | null, matchup: mu as MatchupMetrics | null };
 }
 
+export function statsguruExportUrl(params: StatsguruParams) {
+  return `/api/statsguru/export.csv${buildQuery({ ...params })}`;
+}
+
 export const api = {
+  statsguruPresets: (signal?: AbortSignal) => request<StatsguruPreset[]>("/api/statsguru/presets", { signal }),
+  statsguruQuery: (params: StatsguruParams, signal?: AbortSignal) =>
+    request<StatsguruResult>(`/api/statsguru/query${buildQuery({ ...params })}`, { signal }),
+  matches: (params: ArchiveParams, signal?: AbortSignal) =>
+    request<MatchArchive>(`/api/matches${buildQuery({ ...params })}`, { signal }),
+  matchScorecard: (matchId: string, signal?: AbortSignal) =>
+    request<MatchScorecard>(`/api/matches/${enc(matchId)}/scorecard`, { signal }),
   health: (signal?: AbortSignal) => request<HealthResponse>("/api/health", { signal }),
 
   metaFilters: (signal?: AbortSignal) => request<MetaFilters>("/api/meta/filters", { signal }),

@@ -1,5 +1,7 @@
-import { useState, type ReactNode } from "react";
-import { ArrowDownRight, ArrowUpDown, ArrowUpRight, ChevronDown, ChevronUp, Minus, RefreshCw, SearchX, ServerCrash, TriangleAlert } from "lucide-react";
+import { usePrefs } from "../lib/prefs";
+import { useClickOutside } from "../lib/hooks";
+import { useId, useRef, useState, type ReactNode } from "react";
+import { Columns3, ArrowDownRight, ArrowUpDown, ArrowUpRight, ChevronDown, ChevronUp, Minus, RefreshCw, SearchX, ServerCrash, TriangleAlert } from "lucide-react";
 import { ApiError } from "../lib/api";
 import { isNum } from "../lib/format";
 
@@ -321,7 +323,10 @@ export function DataTable<T>({
   initialSort,
   initialDir = "desc",
   maxHeight,
-  dense,
+  dense: densityOverride,
+  columnPickerId,
+  primaryColumn = columns[0]?.key,
+  highlightRow,
 }: {
   rows: T[];
   columns: Column<T>[];
@@ -331,7 +336,26 @@ export function DataTable<T>({
   initialDir?: SortDir;
   maxHeight?: string;
   dense?: boolean;
+  columnPickerId?: string;
+  primaryColumn?: string;
+  highlightRow?: (row: T) => boolean;
 }) {
+  const { tableDensity, hiddenColumns, setPrefs } = usePrefs();
+  const dense = densityOverride ?? tableDensity === "compact";
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const picker = useRef<HTMLDivElement>(null);
+  const menuId = useId();
+  useClickOutside(picker, () => { if (pickerOpen) setPickerOpen(false); });
+  const hidden = columnPickerId ? hiddenColumns[columnPickerId] ?? [] : [];
+  const visible = columns.filter(c => c.key === primaryColumn || !hidden.includes(c.key));
+  const updateColumns = (key?: string) => {
+    if (!columnPickerId) return;
+    setPrefs(p => {
+      const current = p.hiddenColumns[columnPickerId] ?? [];
+      const next = key === undefined ? [] : current.includes(key) ? current.filter(k => k !== key) : [...current, key];
+      return { ...p, hiddenColumns: { ...p.hiddenColumns, [columnPickerId]: next } };
+    });
+  };
   const [sortKey, setSortKey] = useState<string | undefined>(initialSort);
   const [dir, setDir] = useState<SortDir>(initialDir);
   const col = columns.find((c) => c.key === sortKey);
@@ -347,11 +371,23 @@ export function DataTable<T>({
   };
 
   return (
+    <>
+    {columnPickerId && <div ref={picker} className="relative mb-2 w-fit ml-auto" onKeyDown={e => {
+      if (e.key === "Escape") { setPickerOpen(false); picker.current?.querySelector("button")?.focus(); }
+    }}>
+      <button className="cc-action" aria-controls={menuId} aria-expanded={pickerOpen} onClick={() => setPickerOpen(!pickerOpen)}><Columns3 size={14} />Columns</button>
+      {pickerOpen && <div id={menuId} className="absolute right-0 z-10 mt-1 max-h-72 w-48 overflow-y-auto rounded-lg border border-hair bg-white p-2 shadow-lg">
+        {columns.map(c => <label key={c.key} className="flex items-center gap-2 rounded px-2 py-1 text-sm hover:bg-chalk">
+          <input type="checkbox" className="accent-turf" disabled={c.key === primaryColumn} checked={c.key === primaryColumn || !hidden.includes(c.key)} onChange={() => updateColumns(c.key)} />{c.label || c.key}
+        </label>)}
+        <button className="mt-1 w-full border-t border-hair pt-2 text-xs font-semibold text-turf" onClick={() => updateColumns()}>Reset columns</button>
+      </div>}
+    </div>}
     <div className="overflow-auto rounded-xl border border-hair" style={maxHeight ? { maxHeight } : undefined}>
       <table className={cx("score-table tnum w-full border-separate border-spacing-0 text-[13px]", dense && "score-table-dense")}>
         <thead className="sticky top-0 z-[1] bg-[#f1f3ee] shadow-[0_1px_0_#c7d1c9]">
           <tr>
-            {columns.map((c) => {
+            {visible.map((c) => {
               const active = c.key === sortKey;
               return (
                 <th
@@ -384,9 +420,9 @@ export function DataTable<T>({
                 if (event.key === "Enter" && event.target === event.currentTarget) onRowClick(r);
               } : undefined}
               onClick={onRowClick ? () => onRowClick(r) : undefined}
-              className={cx("bg-white even:bg-chalk/45", onRowClick && "cursor-pointer hover:bg-turf-soft/30")}
+              className={cx("bg-white even:bg-chalk/45", highlightRow?.(r) && "favorite-row", onRowClick && "cursor-pointer hover:bg-turf-soft/30")}
             >
-              {columns.map((c) => (
+              {visible.map((c) => (
                 <td key={c.key} className={cx("whitespace-nowrap border-b border-hair/60 px-3", dense ? "py-1.5" : "py-2.5", c.align === "right" ? "num text-right" : "text-left", c.className)}>
                   {c.render(r)}
                 </td>
@@ -395,7 +431,7 @@ export function DataTable<T>({
           ))}
         </tbody>
       </table>
-    </div>
+    </div></>
   );
 }
 

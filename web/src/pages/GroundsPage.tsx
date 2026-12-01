@@ -1,3 +1,4 @@
+import { usePrefs } from "../lib/prefs";
 import { useMemo, useState, type ReactNode } from "react";
 import { Bar, BarChart, CartesianGrid, Cell, Legend, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { ArrowLeft, ArrowRight, History, MapPin, Search, TrendingUp, Trophy } from "lucide-react";
@@ -5,7 +6,7 @@ import { AsyncBlock, C, Card, ChartLegend, DataTable, EmptyState, ErrorBanner, P
 import { ApiError, api } from "../lib/api";
 import { fmtInt, fmtNum, fmtPct, fmtSigned, isNum } from "../lib/format";
 import { useAsync } from "../lib/hooks";
-import { href, navigate, type Route } from "../lib/router";
+import { href, navigate, replaceRoute, type Route } from "../lib/router";
 import type { GroundDetail, GroundEra, GroundEraBlock, GroundEraComparison, GroundPaceSpin, GroundRow, GroundTopPlayer } from "../types/api";
 import { PHASES } from "../types/api";
 
@@ -24,13 +25,10 @@ function parseEra(v: string | null): GroundEra {
 
 export default function GroundsPage({ route }: { route: Route }) {
   const venue = route.rest[0];
-  const [era, setEraState] = useState<GroundEra>(() => parseEra(route.query.get("era")));
-  // Keep the era in the URL so a shared link opens on the same era, without a
-  // hashchange (which would scroll to the top on every toggle).
-  const setEra = (e: GroundEra) => {
-    setEraState(e);
-    window.history.replaceState(null, "", href("grounds", venue ? [venue] : [], { era: e === "all" ? undefined : e }));
-  };
+  const { defaultEra } = usePrefs();
+  const fallback = defaultEra === "pre_impact_sub" ? "pre_impact" : defaultEra === "all_time" ? "all" : defaultEra;
+  const era = parseEra(route.query.get("era") ?? fallback);
+  const setEra = (era: GroundEra) => replaceRoute("grounds", route.rest, { era });
   return venue ? <GroundDetailView key={venue} venue={venue} era={era} setEra={setEra} /> : <GroundDirectory era={era} setEra={setEra} />;
 }
 
@@ -139,7 +137,7 @@ function GroundDirectory({ era, setEra }: { era: GroundEra; setEra: (e: GroundEr
               columns={cols}
               rowKey={(r) => r.venue_canonical}
               initialSort="matches"
-              onRowClick={(r) => navigate("grounds", [r.venue_canonical], { era: era === "all" ? undefined : era })}
+              onRowClick={(r) => navigate("grounds", [r.venue_canonical], { era })}
             />
           );
         }}
@@ -161,7 +159,7 @@ function GroundDetailView({ venue, era, setEra }: { venue: string; era: GroundEr
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <a href={href("grounds", [], { era: era === "all" ? undefined : era })} className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-muted hover:text-ink">
+        <a href={href("grounds", [], { era })} className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-muted hover:text-ink">
           <ArrowLeft size={15} /> All grounds
         </a>
         <EraToggle era={era} setEra={setEra} />

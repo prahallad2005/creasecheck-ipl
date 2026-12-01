@@ -1,3 +1,4 @@
+import { usePrefs } from "../lib/prefs";
 import { useMemo, useState } from "react";
 import { Bar, BarChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { ArrowLeft, Crown, Search, Shield, Swords, Trophy } from "lucide-react";
@@ -29,6 +30,7 @@ function seasonSpan(t: TeamSummary): string {
 // ---------------------------------------------------------------- Directory
 
 function TeamDirectory() {
+  const { favoriteTeam } = usePrefs();
   const teams = useAsync((s) => api.teams(s), "teams");
   const [q, setQ] = useState("");
   const [scope, setScope] = useState<"active" | "all">("all");
@@ -105,7 +107,7 @@ function TeamDirectory() {
                   <a key={t.team} href={href("teams", [t.team])} className="group rounded-xl border border-hair bg-white p-4 transition hover:border-amber/50 hover:shadow-sm">
                     <div className="flex items-center justify-between">
                       <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">{i === 0 ? "Most titles" : `#${i + 1} by titles`}</span>
-                      <Crown size={15} className="text-amber" />
+                      {favoriteTeam === t.team && <Pill tone="turf">My team</Pill>}<Crown size={15} className="text-amber" />
                     </div>
                     <div className="mt-1 truncate text-[15px] font-bold text-ink group-hover:text-turf">{t.team}</div>
                     <div className="num mt-1 text-xs text-muted">
@@ -134,7 +136,7 @@ function TeamDirectory() {
               {rows.length === 0 ? (
                 <EmptyState title="No teams match" hint="Clear the filter." />
               ) : (
-                <DataTable rows={rows} columns={cols} rowKey={(r) => r.team} initialSort="matches" onRowClick={(r) => navigate("teams", [r.team])} />
+                <DataTable highlightRow={r => r.team === favoriteTeam} rows={rows} columns={cols} rowKey={(r) => r.team} initialSort="matches" onRowClick={(r) => navigate("teams", [r.team])} />
               )}
             </>
           );
@@ -180,6 +182,7 @@ function TeamDetailView({ name }: { name: string }) {
 
 function TeamBody({ d }: { d: TeamDetail }) {
   const t = d.summary;
+  const { favoriteTeam } = usePrefs();
   const [phaseView, setPhaseView] = useState<"batting" | "bowling">("batting");
 
   const phaseData = useMemo(
@@ -216,6 +219,7 @@ function TeamBody({ d }: { d: TeamDetail }) {
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {favoriteTeam === t.team && <Pill tone="turf">My team</Pill>}
             {t.titles > 0 && (
               <Pill tone="amber" className="px-3 py-1 text-xs">
                 <Crown size={12} /> {t.titles}× champions

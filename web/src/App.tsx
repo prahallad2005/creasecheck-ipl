@@ -1,3 +1,4 @@
+import { PreferencesProvider } from "./lib/prefs";
 import { lazy, Suspense } from "react";
 import { SkeletonCard } from "./components/ui";
 import { Footer, TopBar } from "./components/TopBar";
@@ -6,6 +7,8 @@ import { useRoute } from "./lib/router";
 // Each tab is its own chunk, so the first paint only pays for the tab being opened.
 const FactCheckerPage = lazy(() => import("./pages/FactCheckerPage"));
 const PlayersPage = lazy(() => import("./pages/PlayersPage"));
+const StatsguruPage = lazy(() => import("./pages/StatsguruPage"));
+const MatchesPage = lazy(() => import("./pages/MatchesPage"));
 const ComparePage = lazy(() => import("./pages/ComparePage"));
 const TeamsPage = lazy(() => import("./pages/TeamsPage"));
 const ImpactPage = lazy(() => import("./pages/ImpactPage"));
@@ -19,7 +22,7 @@ const MoneyballPage = lazy(() => import("./pages/MoneyballPage"));
 export default function App() {
   const route = useRoute();
   return (
-    <div className="min-h-screen">
+    <PreferencesProvider><div className="min-h-screen">
       <TopBar tab={route.tab} />
       <main className="mx-auto max-w-[1320px] px-4 pb-6 pt-8 sm:px-6">
         {/* Keyed by tab so each page switch replays the short entrance animation. */}
@@ -27,6 +30,8 @@ export default function App() {
         <Suspense fallback={<SkeletonCard />}>
           {route.tab === "fact-check" && <FactCheckerPage route={route} />}
           {route.tab === "players" && <PlayersPage route={route} />}
+          {route.tab === "statsguru" && <StatsguruPage route={route} />}
+          {route.tab === "matches" && <MatchesPage route={route} />}
           {route.tab === "compare" && <ComparePage route={route} />}
           {route.tab === "teams" && <TeamsPage route={route} />}
           {route.tab === "impact" && <ImpactPage />}
@@ -34,7 +39,7 @@ export default function App() {
           {/* Keyed by query so a deep link from a player profile re-seeds the lab's pickers. */}
           {route.tab === "matchup" && <MatchupPage key={route.query.toString()} route={route} />}
           {route.tab === "grounds" && <GroundsPage route={route} />}
-          {route.tab === "win-prob" && <WinProbPage />}
+          {route.tab === "win-prob" && <WinProbPage route={route} />}
           {/* Keyed by query so a deep link (e.g. "Optimize Entry Point" on a profile) re-seeds the lab. */}
           {route.tab === "simulator" && <SimulatorPage key={route.query.toString()} route={route} />}
           {route.tab === "moneyball" && <MoneyballPage />}
@@ -42,6 +47,6 @@ export default function App() {
         </div>
       </main>
       <Footer />
-    </div>
+    </div></PreferencesProvider>
   );
 }
