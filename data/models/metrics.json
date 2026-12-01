@@ -542,5 +542,130 @@
     "matchup": 11.6,
     "impact": 16.3,
     "claim_verifier_featured": 7.6
+  },
+  "ball_simulator": {
+    "train_seasons": [
+      2008,
+      2009,
+      2010,
+      2011,
+      2012,
+      2013,
+      2014,
+      2015,
+      2016,
+      2017,
+      2018,
+      2019,
+      2020,
+      2021,
+      2022,
+      2023
+    ],
+    "test_seasons": [
+      2024,
+      2025,
+      2026
+    ],
+    "test_balls": 49677,
+    "validation_seasons": [
+      2022,
+      2023
+    ],
+    "skill_weights": {
+      "batter_id": 0.9276754078138296,
+      "bowler_id/bowling_type": 0.7255281312727198,
+      "batter_id/bowling_type": 1.5,
+      "batter_id/balls_faced_bucket": 0.5694969633916394,
+      "bowler_id/phase": 0.7151601198450956,
+      "bowler_id/phase/batter_hand": 1.060146711498778
+    },
+    "skill_prior_balls": {
+      "batter_id": 334.71443807101576,
+      "bowler_id/bowling_type": 726.0400036261362,
+      "batter_id/bowling_type": 2400.0,
+      "batter_id/balls_faced_bucket": 1500.0,
+      "bowler_id/phase": 2000.0,
+      "bowler_id/phase/batter_hand": 2500.0
+    },
+    "league_baseline": {
+      "multiclass_logloss": 1.5479701437725188,
+      "multiclass_brier": 0.7434441875297227,
+      "expected_runs_rmse": 1.8494405619625331
+    },
+    "context_only": {
+      "multiclass_logloss": 1.5059380314090087,
+      "multiclass_brier": 0.7245347070940902,
+      "expected_runs_rmse": 1.8262353061955743
+    },
+    "model": {
+      "multiclass_logloss": 1.5008867381460644,
+      "multiclass_brier": 0.72258031054437,
+      "expected_runs_rmse": 1.8234015696108299
+    },
+    "improvement_vs_league_pct": {
+      "multiclass_logloss": 3.041622334634222,
+      "multiclass_brier": 2.806381075448063,
+      "expected_runs_rmse": 1.4079388593095414
+    },
+    "outcome_calibration": {
+      "0": {
+        "predicted_mean_prob": 0.30926028918231724,
+        "actual_frequency": 0.29043621796807373
+      },
+      "1": {
+        "predicted_mean_prob": 0.3839046071832739,
+        "actual_frequency": 0.3794311250679389
+      },
+      "2": {
+        "predicted_mean_prob": 0.062101926177177844,
+        "actual_frequency": 0.05894075729210701
+      },
+      "3": {
+        "predicted_mean_prob": 0.002568160707754828,
+        "actual_frequency": 0.002053264085995531
+      },
+      "4": {
+        "predicted_mean_prob": 0.12461650034829987,
+        "actual_frequency": 0.1362401111178211
+      },
+      "6": {
+        "predicted_mean_prob": 0.06555914108637996,
+        "actual_frequency": 0.08025846971435473
+      },
+      "W": {
+        "predicted_mean_prob": 0.051989375314810224,
+        "actual_frequency": 0.05264005475370896
+      }
+    },
+    "serving_era_outcome_baselines": {
+      "impact_sub": {
+        "0": 0.2941378640486544,
+        "1": 0.3808221634464518,
+        "2": 0.060100715769339966,
+        "3": 0.0022265058800675424,
+        "4": 0.13365012477398724,
+        "6": 0.07638857757654548,
+        "W": 0.0526740485049536
+      },
+      "pre_impact_sub": {
+        "0": 0.33351921345284513,
+        "1": 0.38190594161231195,
+        "2": 0.06529420099735349,
+        "3": 0.003519533410427875,
+        "4": 0.11645541848166414,
+        "6": 0.04868840245178925,
+        "W": 0.05061728959360816
+      },
+      "all_time": {
+        "0": 0.32429916028744143,
+        "1": 0.38165793351604693,
+        "2": 0.06407577364513656,
+        "3": 0.003213239386334282,
+        "4": 0.12048247594445786,
+        "6": 0.05517461050848288,
+        "W": 0.051096806712100054
+      }
+    }
   }
 }

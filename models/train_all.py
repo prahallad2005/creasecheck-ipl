@@ -21,6 +21,7 @@ from models.common import DEFAULT_DB, DEFAULT_MODEL_DIR
 
 
 def main(db_path: str | Path = DEFAULT_DB, out_dir: str | Path = DEFAULT_MODEL_DIR) -> dict:
+    from models.ball_simulator import BallSimulatorModel
     from models.claim_verifier import ClaimVerifier
     from models.impact_model import ImpactModel
     from models.matchup_model import MatchupPredictor
@@ -51,6 +52,12 @@ def main(db_path: str | Path = DEFAULT_DB, out_dir: str | Path = DEFAULT_MODEL_D
     print(f"impact: {im_metrics.get('players_scored')} players scored ({timings['impact']}s)", flush=True)
 
     t = time.time()
+    ball_metrics = BallSimulatorModel().train(db_path, out)
+    timings["ball_simulator"] = round(time.time() - t, 1)
+    print(f"ball simulator: log loss {ball_metrics['model']['multiclass_logloss']:.4f} "
+          f"({timings['ball_simulator']}s)", flush=True)
+
+    t = time.time()
     cv = ClaimVerifier(db_path, out)
     featured = cv.get_featured_claims()
     timings["claim_verifier_featured"] = round(time.time() - t, 1)
@@ -66,6 +73,7 @@ def main(db_path: str | Path = DEFAULT_DB, out_dir: str | Path = DEFAULT_MODEL_D
         "win_probability": wp_metrics,
         "matchup": mu_metrics,
         "impact": im_metrics,
+        "ball_simulator": ball_metrics,
         "featured_claims": verdicts,
         "train_seconds": timings,
     }
