@@ -3,23 +3,31 @@ import { Activity, BadgeIndianRupee, Dices, Flame, Gauge, GitCompareArrows, MapP
 import { api } from "../lib/api";
 import { fmtInt } from "../lib/format";
 import { useAsync } from "../lib/hooks";
-import { href, navigate, type TabKey } from "../lib/router";
+import { HUBS, href, hubOf, navigate, type HubKey, type TabKey } from "../lib/router";
 import { SearchCombobox } from "./SearchCombobox";
 import { cx } from "./ui";
 
-export const TABS: { key: TabKey; label: string; icon: typeof Scale }[] = [
-  { key: "fact-check", label: "Fact-Checker", icon: Scale },
-  { key: "players", label: "Players", icon: Users },
-  { key: "compare", label: "Compare", icon: GitCompareArrows },
-  { key: "teams", label: "Teams", icon: Trophy },
-  { key: "impact", label: "Impact & Clutch", icon: Flame },
-  { key: "war-room", label: "War Room", icon: Shield },
-  { key: "matchup", label: "Matchups", icon: Swords },
-  { key: "grounds", label: "Grounds", icon: MapPin },
-  { key: "win-prob", label: "Win Prob", icon: Gauge },
-  { key: "simulator", label: "Simulator", icon: Dices },
-  { key: "moneyball", label: "Moneyball", icon: BadgeIndianRupee },
-];
+type Icon = typeof Scale;
+
+const HUB_ICONS: Record<HubKey, Icon> = {
+  "fact-check": Scale,
+  players: Users,
+  teams: Trophy,
+  analytics: Flame,
+  moneyball: BadgeIndianRupee,
+  simulator: Dices,
+  "match-lab": Swords,
+};
+
+const ROUTE_ICONS: Partial<Record<TabKey, Icon>> = {
+  players: Users,
+  compare: GitCompareArrows,
+  teams: Trophy,
+  grounds: MapPin,
+  "war-room": Shield,
+  matchup: Swords,
+  "win-prob": Gauge,
+};
 
 function CoveragePill() {
   // Re-poll health every 8s until the backend answers, so the pill turns live on its own.
@@ -76,6 +84,21 @@ function CoveragePill() {
 
 export function TopBar({ tab }: { tab: TabKey }) {
   const searchRef = useRef<HTMLInputElement>(null);
+  const headerRef = useRef<HTMLElement>(null);
+  const hub = hubOf(tab);
+  const subRoutes = hub.routes.length > 1 ? hub.routes : null;
+
+  // The header grows a row on multi-route hubs and wraps on phones, so its live height is published
+  // as --header-h for anything that sticks just below it (the player filter bar).
+  useEffect(() => {
+    const el = headerRef.current;
+    if (!el) return;
+    const set = () => document.documentElement.style.setProperty("--header-h", `${el.offsetHeight}px`);
+    set();
+    const ro = new ResizeObserver(set);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -93,7 +116,7 @@ export function TopBar({ tab }: { tab: TabKey }) {
   }, []);
 
   return (
-    <header className="sticky top-0 z-40 border-b border-hair bg-chalk/90 backdrop-blur-md">
+    <header ref={headerRef} className="sticky top-0 z-40 border-b border-hair bg-chalk/90 backdrop-blur-md">
       <div className="mx-auto flex max-w-[1320px] flex-wrap items-center gap-x-5 gap-y-3 px-4 py-3 sm:px-6">
         <a href={href("fact-check")} className="flex shrink-0 items-center gap-2.5">
           <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-ink">
@@ -124,25 +147,25 @@ export function TopBar({ tab }: { tab: TabKey }) {
           />
         </div>
       </div>
-      {/* Ten tabs: on narrow screens the strip scrolls sideways instead of wrapping onto two rows. */}
-      <nav className="no-scrollbar mx-auto max-w-[1320px] overflow-x-auto px-1 sm:px-4">
-        <ul className="flex min-w-max gap-0 sm:gap-1">
-          {TABS.map((t) => {
-            const Icon = t.icon;
-            const active = t.key === tab;
+      {/* Seven hubs fit one row from ~760px up; below that the strip scrolls sideways rather than wrapping. */}
+      <nav aria-label="Sections" className="no-scrollbar mx-auto max-w-[1320px] overflow-x-auto px-1 sm:px-4">
+        <ul className="flex min-w-max gap-0.5 sm:gap-2 lg:gap-4">
+          {HUBS.map((h) => {
+            const Icon = HUB_ICONS[h.key];
+            const active = h.key === hub.key;
             return (
-              <li key={t.key}>
+              <li key={h.key}>
                 <a
-                  href={href(t.key)}
+                  href={href(h.routes[0].tab)}
                   className={cx(
-                    "relative flex items-center gap-1.5 whitespace-nowrap px-2 py-2.5 text-[13px] font-semibold transition-colors xl:px-2.5",
+                    "group relative flex items-center gap-2 whitespace-nowrap px-2.5 py-3 text-[13.5px] font-semibold transition-colors",
                     active ? "text-ink" : "text-muted hover:text-ink",
                   )}
                   aria-current={active ? "page" : undefined}
                 >
-                  <Icon size={15} className={cx("shrink-0", active && "text-turf")} />
-                  {t.label}
-                  {active && <span className="absolute inset-x-2 -bottom-px h-[2px] rounded-full bg-turf" />}
+                  <Icon size={15} className={cx("shrink-0 transition-colors", active ? "text-turf" : "text-muted/80 group-hover:text-ink-soft")} />
+                  {h.label}
+                  <span className={cx("absolute inset-x-2.5 -bottom-px h-[2px] rounded-full transition-all", active ? "bg-turf opacity-100" : "bg-hair opacity-0 group-hover:opacity-100")} />
                 </a>
               </li>
             );
@@ -152,6 +175,33 @@ export function TopBar({ tab }: { tab: TabKey }) {
           </li>
         </ul>
       </nav>
+      {subRoutes && (
+        <div className="border-t border-hair/80 bg-paper/60">
+          <nav aria-label={`${hub.label} views`} className="no-scrollbar mx-auto max-w-[1320px] overflow-x-auto px-4 sm:px-6">
+            <ul className="flex min-w-max items-center gap-1.5 py-2">
+              {subRoutes.map((r) => {
+                const Icon = ROUTE_ICONS[r.tab];
+                const active = r.tab === tab;
+                return (
+                  <li key={r.tab}>
+                    <a
+                      href={href(r.tab)}
+                      aria-current={active ? "page" : undefined}
+                      className={cx(
+                        "inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-[12.5px] font-semibold transition-colors",
+                        active ? "border-ink bg-ink text-white shadow-sm" : "border-transparent text-ink-soft hover:border-hair hover:bg-paper hover:text-ink",
+                      )}
+                    >
+                      {Icon && <Icon size={13} className={cx("shrink-0", active ? "text-[#5EEAD4]" : "text-muted")} />}
+                      {r.label}
+                    </a>
+                  </li>
+                );
+              })}
+            </ul>
+          </nav>
+        </div>
+      )}
     </header>
   );
 }

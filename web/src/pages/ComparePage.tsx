@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { Bar, BarChart, CartesianGrid, Line, LineChart, PolarAngleAxis, PolarGrid, PolarRadiusAxis, Radar, RadarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { GitCompareArrows, Sparkles, X } from "lucide-react";
 import { RatingBar, fmtWpa } from "../components/ImpactCard";
+import { PercentileGroup } from "../components/PercentileBar";
 import { SearchCombobox, initials } from "../components/SearchCombobox";
 import { AsyncBlock, C, Card, ChartLegend, EmptyState, PageHeader, SectionTitle, Segmented, Skeleton, SkeletonCard, axisProps, cx, tooltipProps } from "../components/ui";
 import { api } from "../lib/api";
@@ -316,6 +317,9 @@ function SeriesLegend({ series }: { series: Series }) {
 
 function RadarSection({ d, players, series }: { d: CompareResponse; players: ComparePlayer[]; series: Series }) {
   const b = d.dna_basis;
+  const [focusId, setFocusId] = useState<string>(players[0]?.player.player_id ?? "");
+  const focus = players.find((p) => p.player.player_id === focusId) ?? players[0];
+  const focusColor = series.find((s) => s.id === focus?.player.player_id)?.color ?? C.turf;
   const data = d.radar_axes.map((ax) => {
     const row: Record<string, string | number | null> = { axis: ax.label };
     for (const p of players) {
@@ -328,23 +332,25 @@ function RadarSection({ d, players, series }: { d: CompareResponse; players: Com
   });
   const unqualified = players.filter((p) => !p.dna_qualified);
   const peers = d.role === "batting" ? "batters" : "bowlers";
+  // Split-based axes (vs spin, vs pace, death, powerplay) qualify on the smaller split threshold.
+  const isSplitAxis = (key: string) => /mastery|death|powerplay/.test(key);
 
   return (
     <Card>
       <SectionTitle
-        title="DNA radar"
+        title="DNA radar & percentile breakdown"
         subtitle={
           <>
             Percentiles from 0 to 100 against every IPL {peers} with at least <span className="num">{fmtInt(b.qualify_balls)}</span> career balls ({b.scope}); split axes need{" "}
-            <span className="num">{fmtInt(b.split_min_balls)}</span> balls.{" "}
+            <span className="num">{fmtInt(b.split_min_balls)}</span> balls. 100 is always best, so on economy a high percentile means cheap.{" "}
             {b.clutch_available ? "Clutch comes from the win-probability model." : "Clutch is unavailable until the impact model is trained."}
           </>
         }
         right={<SeriesLegend series={series} />}
       />
-      <div className="grid gap-5 lg:grid-cols-[1fr_300px]">
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] lg:gap-8">
         <ResponsiveContainer width="100%" height={380}>
-          <RadarChart data={data} outerRadius="72%" margin={{ top: 8, right: 24, bottom: 8, left: 24 }}>
+          <RadarChart data={data} outerRadius="70%" margin={{ top: 12, right: 32, bottom: 12, left: 32 }}>
             <PolarGrid stroke={C.grid} />
             <PolarAngleAxis dataKey="axis" tick={{ fill: C.inkSoft, fontSize: 12, fontFamily: "Plus Jakarta Sans" }} />
             <PolarRadiusAxis domain={[0, 100]} tickCount={5} angle={90} tick={{ fill: C.muted, fontSize: 10, fontFamily: "JetBrains Mono" }} axisLine={false} />
@@ -360,22 +366,113 @@ function RadarSection({ d, players, series }: { d: CompareResponse; players: Com
             ))}
           </RadarChart>
         </ResponsiveContainer>
-        <dl className="space-y-2.5 self-center text-[12px]">
-          {d.radar_axes.map((ax) => (
-            <div key={ax.key}>
-              <dt className="font-semibold text-ink">{ax.label}</dt>
-              <dd className="text-muted">{ax.description}</dd>
-            </div>
-          ))}
-          {unqualified.length > 0 && (
-            <div className="rounded-lg border border-amber/30 bg-amber-soft/60 px-3 py-2 text-amber">
-              {unqualified.map((p) => playerName(p)).join(", ")} {unqualified.length === 1 ? "has" : "have"} under {fmtInt(b.qualify_balls)} balls, so the DNA is only partly filled.
+        <div className="min-w-0 self-center">
+          {players.length > 1 && (
+            <div className="no-scrollbar mb-3 overflow-x-auto">
+              <Segmented
+                size="sm"
+                value={focus?.player.player_id ?? ""}
+                onChange={setFocusId}
+                options={series.map((s) => ({
+                  value: s.id,
+                  label: (
+                    <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                      <span className="inline-block h-2 w-2 rounded-full" style={{ background: s.color }} />
+                      {s.name}
+                    </span>
+                  ),
+                }))}
+              />
             </div>
           )}
-        </dl>
+          {focus && (
+            <PercentileGroup
+              title={
+                <span className="inline-flex items-center gap-2 normal-case tracking-normal">
+                  <span className="inline-block h-2.5 w-2.5 rounded-full" style={{ background: focusColor }} />
+                  <span className="text-[13px] text-ink">{playerName(focus)}</span>
+                </span>
+              }
+              valueHeader="Career"
+              rows={d.radar_axes.map((ax) => ({
+                key: ax.key,
+                label: ax.label,
+                description: ax.description,
+                value: dnaRawValue(focus, d.role, ax.key),
+                percentile: focus.dna[ax.key],
+                missing:
+                  ax.key === "clutch_impact" && !b.clutch_available ? "Impact model not trained" : `Under ${fmtInt(isSplitAxis(ax.key) ? b.split_min_balls : b.qualify_balls)} balls`,
+              }))}
+              footer={
+                unqualified.length > 0 ? (
+                  <span className="text-amber">
+                    {unqualified.map((p) => playerName(p)).join(", ")} {unqualified.length === 1 ? "has" : "have"} under {fmtInt(b.qualify_balls)} balls, so the DNA is only partly filled.
+                  </span>
+                ) : undefined
+              }
+            />
+          )}
+        </div>
       </div>
     </Card>
   );
+}
+
+/** Strike rate off every split row in one bowling category ("Pace" or "Spin"). */
+function srVsCategory(p: ComparePlayer, category: "pace" | "spin"): number | null {
+  const rows = p.by_bowling_type.filter((r) => (r.bowling_category ?? "").toLowerCase() === category);
+  const balls = rows.reduce((s, r) => s + (r.balls ?? 0), 0);
+  const runs = rows.reduce((s, r) => s + (r.runs ?? 0), 0);
+  return balls > 0 ? (runs / balls) * 100 : null;
+}
+
+function phaseEconomy(p: ComparePlayer, phase: string): number | null {
+  const r = p.by_phase.find((x) => x.phase === phase && x.role === "bowling");
+  if (!r) return null;
+  if (isNum(r.economy)) return r.economy;
+  const conceded = r.runs_conceded ?? r.runs;
+  return isNum(conceded) && r.balls > 0 ? (conceded / r.balls) * 6 : null;
+}
+
+/**
+ * The raw career number behind each DNA axis, so the breakdown's value column has
+ * something concrete beside the percentile. Clutch shows the career total, not per match.
+ */
+function dnaRawValue(p: ComparePlayer, role: Role, key: string): string {
+  const bat = p.batting_summary;
+  const bowl = p.bowling_summary;
+  if (role === "batting") {
+    switch (key) {
+      case "scoring_pace":
+        return fmtNum(bat?.strike_rate, 1);
+      case "consistency":
+        return fmtNum(bat?.average, 1);
+      case "boundary_power":
+        return fmtPct(bat?.boundary_pct, 1);
+      case "spin_mastery":
+        return fmtNum(srVsCategory(p, "spin"), 1);
+      case "pace_mastery":
+        return fmtNum(srVsCategory(p, "pace"), 1);
+      case "clutch_impact":
+        return fmtWpa(p.impact?.batting?.clutch_wpa);
+    }
+  } else {
+    switch (key) {
+      case "economy":
+        return fmtNum(bowl?.economy, 2);
+      case "strike_threat":
+        return fmtNum(bowl?.strike_rate, 1);
+      case "dot_pressure":
+        return fmtPct(bowl?.dot_pct, 1);
+      case "death_control":
+        return fmtNum(phaseEconomy(p, "Death"), 2);
+      case "powerplay_impact":
+        return fmtNum(phaseEconomy(p, "Powerplay"), 2);
+      case "clutch_impact":
+        return fmtWpa(p.impact?.bowling?.clutch_wpa);
+    }
+  }
+  return "—";
 }
 
 /**

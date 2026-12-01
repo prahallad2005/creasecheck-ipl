@@ -22,6 +22,8 @@ export default function App() {
     <div className="min-h-screen">
       <TopBar tab={route.tab} />
       <main className="mx-auto max-w-[1320px] px-4 pb-6 pt-8 sm:px-6">
+        {/* Keyed by tab so each page switch replays the short entrance animation. */}
+        <div key={route.tab} className="page-enter">
         <Suspense fallback={<SkeletonCard />}>
           {route.tab === "fact-check" && <FactCheckerPage route={route} />}
           {route.tab === "players" && <PlayersPage route={route} />}
@@ -37,6 +39,7 @@ export default function App() {
           {route.tab === "simulator" && <SimulatorPage key={route.query.toString()} route={route} />}
           {route.tab === "moneyball" && <MoneyballPage />}
         </Suspense>
+        </div>
       </main>
       <Footer />
     </div>

@@ -559,14 +559,20 @@ def moneyball_war(
     active_since: int | None = 2023,
     min_balls: Annotated[int, Query(ge=0)] = 150,
     limit: Annotated[int, Query(ge=1)] = 100,
+    stage: str | None = None,
 ) -> dict[str, Any]:
     nationality = nationality.strip().lower()
     rows = _model_call(
         "moneyball", "get_war_leaderboard", role=role, nationality=nationality, sort=sort,
-        active_since=active_since, min_balls=min_balls, limit=limit,
+        active_since=active_since, min_balls=min_balls, limit=limit, stage=stage,
     )
     return {"sort": sort, "nationality": nationality, "role": role, "active_since": active_since,
             "total": len(rows), "players": rows}
+
+
+@app.get("/api/moneyball/age-curves")
+def moneyball_age_curves() -> dict[str, Any]:
+    return _model_call("moneyball", "get_age_curves")
 
 
 @app.get("/api/moneyball/squads")

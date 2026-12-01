@@ -49,7 +49,7 @@ export const tooltipProps = {
 // ---------- Layout ----------
 
 export function Card({ children, className, pad = true }: { children: ReactNode; className?: string; pad?: boolean }) {
-  return <div className={cx("rounded-2xl border border-hair bg-paper shadow-[0_1px_0_rgba(15,23,42,0.03)]", pad && "p-5", className)}>{children}</div>;
+  return <div className={cx("rounded-2xl border border-hair/90 bg-paper shadow-[0_1px_2px_rgba(15,23,42,0.04),0_8px_24px_-18px_rgba(15,23,42,0.18)]", pad && "p-5", className)}>{children}</div>;
 }
 
 export function SectionTitle({ title, subtitle, icon, right }: { title: string; subtitle?: ReactNode; icon?: ReactNode; right?: ReactNode }) {

@@ -5,6 +5,7 @@ import { SplitFilterBar, activeFilterCount, useMeta, type SplitFilterState, toAp
 import { ImpactCard } from "../components/ImpactCard";
 import { BowlerAnalyticsCard } from "../components/BowlerAnalyticsCard";
 import { PacingProfileCard } from "../components/PacingProfileCard";
+import { SavantProfileCard } from "../components/SavantProfileCard";
 import { initials } from "../components/SearchCombobox";
 import { C, Card, ChartLegend, DataTable, EmptyState, ErrorBanner, Pill, SectionTitle, Segmented, Skeleton, SkeletonCard, Stat, axisProps, cx, tooltipProps, type Column } from "../components/ui";
 import { api } from "../lib/api";
@@ -58,7 +59,7 @@ export default function PlayerDetailView({ playerId, route }: { playerId: string
         <>
           <CareerHeader p={p} role={role} />
 
-          <Card className="sticky top-[118px] z-30 shadow-[0_12px_24px_-20px_rgba(15,23,42,0.4)] md:top-[108px]">
+          <Card>
             <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-3">
                 <Segmented
@@ -82,6 +83,7 @@ export default function PlayerDetailView({ playerId, route }: { playerId: string
 
           <div className={cx("space-y-5 transition-opacity", profile.loading && "opacity-60")}>
             <SummaryStrip p={p} role={role} filtered={activeFilterCount(filters) > 0} />
+            <SavantProfileCard playerId={playerId} role={role} />
             <ImpactCard playerId={playerId} role={role} />
             {role === "batting" && <PacingProfileCard playerId={playerId} />}
             {role === "bowling" && <BowlerAnalyticsCard playerId={playerId} />}

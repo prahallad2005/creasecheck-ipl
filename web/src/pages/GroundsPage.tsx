@@ -284,10 +284,10 @@ function GroundBody({ d }: { d: GroundDetail }) {
             <EmptyState title="No season data" />
           ) : (
             <ResponsiveContainer width="100%" height={260}>
-              <LineChart data={seasons} margin={{ top: 8, right: 8, bottom: 0, left: -12 }}>
+              <LineChart data={seasons} margin={{ top: 8, right: 8, bottom: 0, left: 4 }}>
                 <CartesianGrid vertical={false} stroke={C.grid} />
                 <XAxis dataKey="season" {...axisProps} />
-                <YAxis {...axisProps} domain={["auto", "auto"]} />
+                <YAxis {...axisProps} width="auto" domain={["auto", "auto"]} />
                 <Tooltip {...tooltipProps} formatter={(v, n) => [fmtNum(Number(v), 0), n === "avg_first_innings_score" ? "1st innings" : "2nd innings"]} />
                 <Legend verticalAlign="top" height={26} iconType="plainline" formatter={(v) => <span className="text-xs text-ink-soft">{v === "avg_first_innings_score" ? "1st innings" : "2nd innings"}</span>} />
                 <Line type="monotone" dataKey="avg_first_innings_score" stroke={C.turf} strokeWidth={2.5} dot={{ r: 3, fill: C.turf }} connectNulls isAnimationActive={false} />
@@ -307,10 +307,10 @@ function GroundBody({ d }: { d: GroundDetail }) {
             <EmptyState title="No phase data" />
           ) : (
             <ResponsiveContainer width="100%" height={260}>
-              <BarChart data={phaseData} margin={{ top: 8, right: 8, bottom: 0, left: -12 }}>
+              <BarChart data={phaseData} margin={{ top: 8, right: 8, bottom: 0, left: 4 }}>
                 <CartesianGrid vertical={false} stroke={C.grid} />
                 <XAxis dataKey="phase" {...axisProps} tick={{ ...axisProps.tick, fontFamily: "Plus Jakarta Sans", fontSize: 12 }} />
-                <YAxis {...axisProps} />
+                <YAxis {...axisProps} width="auto" />
                 <Tooltip {...tooltipProps} formatter={(v, n) => [fmtNum(Number(v), 2), n === "inn1" ? "1st innings" : n === "inn2" ? "2nd innings" : "Run rate"]} />
                 {phaseByInn ? (
                   <>
@@ -334,10 +334,10 @@ function GroundBody({ d }: { d: GroundDetail }) {
             <PaceSpinCard label="Spin" color={C.spin} r={spin} economy={spin?.economy ?? g.spin_economy} sr={spin?.strike_rate ?? g.spin_strike_rate} />
           </div>
           <ResponsiveContainer width="100%" height={240}>
-            <BarChart data={psData} margin={{ top: 8, right: 8, bottom: 0, left: -12 }}>
+            <BarChart data={psData} margin={{ top: 8, right: 8, bottom: 0, left: 4 }}>
               <CartesianGrid vertical={false} stroke={C.grid} />
               <XAxis dataKey="metric" {...axisProps} tick={{ ...axisProps.tick, fontFamily: "Plus Jakarta Sans", fontSize: 12 }} />
-              <YAxis {...axisProps} />
+              <YAxis {...axisProps} width="auto" />
               <Tooltip {...tooltipProps} formatter={(v, n) => [fmtNum(Number(v), 2), String(n)]} />
               <Bar dataKey="Pace" fill={C.pace} radius={[5, 5, 0, 0]} isAnimationActive={false} />
               <Bar dataKey="Spin" fill={C.spin} radius={[5, 5, 0, 0]} isAnimationActive={false} />
@@ -442,10 +442,10 @@ function PitchEvolutionStudio({ seasons }: { seasons: GroundDetail["season_trend
             <ChartLegend items={[{ label: "This ground", color: C.turf }, { label: "League", color: C.slate, dashed: true }]} />
           </div>
           <ResponsiveContainer width="100%" height={250}>
-            <LineChart data={data} margin={{ top: 18, right: 12, bottom: 0, left: -12 }}>
+            <LineChart data={data} margin={{ top: 18, right: 12, bottom: 0, left: 4 }}>
               <CartesianGrid vertical={false} stroke={C.grid} />
               <XAxis dataKey="season" type="number" domain={["dataMin", "dataMax"]} allowDecimals={false} tickCount={Math.min(data.length, 10)} {...axisProps} />
-              <YAxis {...axisProps} domain={["auto", "auto"]} />
+              <YAxis {...axisProps} width="auto" domain={["auto", "auto"]} />
               <Tooltip {...tooltipProps} labelFormatter={(l) => `Season ${l}`} formatter={(v, n) => [fmtNum(Number(v), 2), n === "run_rate" ? "Ground RPO" : "League RPO"]} />
               {showRule && <ReferenceLine x={IMPACT_SUB_START} stroke={C.amber} strokeDasharray="4 4" label={{ value: "Impact Sub", position: "top", fill: C.amber, fontSize: 11, fontWeight: 600 }} />}
               <Line type="monotone" dataKey="league_rpo" stroke={C.slate} strokeWidth={1.75} strokeDasharray="5 4" dot={false} connectNulls isAnimationActive={false} />
@@ -462,10 +462,10 @@ function PitchEvolutionStudio({ seasons }: { seasons: GroundDetail["season_trend
             <EmptyState title="No league comparison available" />
           ) : (
             <ResponsiveContainer width="100%" height={250}>
-              <BarChart data={rel} margin={{ top: 18, right: 12, bottom: 0, left: -12 }}>
+              <BarChart data={rel} margin={{ top: 18, right: 12, bottom: 0, left: 4 }}>
                 <CartesianGrid vertical={false} stroke={C.grid} />
                 <XAxis dataKey="season" {...axisProps} />
-                <YAxis {...axisProps} tickFormatter={(v) => fmtSigned(Number(v), 1)} />
+                <YAxis {...axisProps} width="auto" tickFormatter={(v) => fmtSigned(Number(v), 1)} />
                 <Tooltip {...tooltipProps} labelFormatter={(l) => `Season ${l}`} formatter={(v) => [fmtSigned(Number(v), 2), "vs league RPO"]} />
                 <ReferenceLine y={0} stroke={C.baseline} />
                 <Bar dataKey="rpo_vs_league" radius={[4, 4, 0, 0]} isAnimationActive={false}>

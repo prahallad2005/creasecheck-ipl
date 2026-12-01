@@ -421,10 +421,10 @@ function MatchResults({ d }: { d: SimulateMatchResponse }) {
         <Card>
           <SectionTitle title="Score distribution" subtitle="Share of simulations ending in each 20-run band." right={<ChartLegend items={[{ label: d.team1.name, color: T1 }, { label: d.team2.name, color: T2 }]} />} />
           <ResponsiveContainer width="100%" height={260}>
-            <BarChart data={d.score_histogram} margin={{ top: 8, right: 8, bottom: 0, left: -16 }} barGap={1}>
+            <BarChart data={d.score_histogram} margin={{ top: 8, right: 8, bottom: 0, left: 4 }} barGap={1}>
               <CartesianGrid vertical={false} stroke={C.grid} />
               <XAxis dataKey="bin_label" {...axisProps} interval="preserveStartEnd" />
-              <YAxis {...axisProps} tickFormatter={(v) => `${v}%`} />
+              <YAxis {...axisProps} width="auto" tickFormatter={(v) => `${v}%`} />
               <Tooltip {...tooltipProps} labelFormatter={(l) => `${l} runs`} formatter={(v, n) => [fmtPct(Number(v), 1), n === "team1_pct" ? d.team1.name : d.team2.name]} />
               <Bar dataKey="team1_pct" fill={T1} radius={[3, 3, 0, 0]} isAnimationActive={false} />
               <Bar dataKey="team2_pct" fill={T2} radius={[3, 3, 0, 0]} isAnimationActive={false} />
@@ -434,10 +434,10 @@ function MatchResults({ d }: { d: SimulateMatchResponse }) {
         <Card>
           <SectionTitle title="Over-by-over progression" subtitle="Average score after each over; the shaded band is the middle half of simulations (25th–75th percentile)." right={<ChartLegend items={[{ label: d.team1.name, color: T1 }, { label: d.team2.name, color: T2 }]} />} />
           <ResponsiveContainer width="100%" height={260}>
-            <ComposedChart data={progression} margin={{ top: 8, right: 8, bottom: 0, left: -16 }}>
+            <ComposedChart data={progression} margin={{ top: 8, right: 8, bottom: 0, left: 4 }}>
               <CartesianGrid vertical={false} stroke={C.grid} />
               <XAxis dataKey="over" {...axisProps} />
-              <YAxis {...axisProps} />
+              <YAxis {...axisProps} width="auto" />
               <Tooltip
                 {...tooltipProps}
                 labelFormatter={(l) => `After over ${l}`}
@@ -742,10 +742,10 @@ function EntryResults({ d }: { d: EntryPointResponse }) {
           right={<ChartLegend items={[{ label: "Best entry", color: C.turf }, { label: "Other overs", color: C.turfLight }]} />}
         />
         <ResponsiveContainer width="100%" height={280}>
-          <ComposedChart data={data} margin={{ top: 12, right: 8, bottom: 0, left: -12 }}>
+          <ComposedChart data={data} margin={{ top: 12, right: 8, bottom: 0, left: 4 }}>
             <CartesianGrid vertical={false} stroke={C.grid} />
             <XAxis dataKey="entry_over" {...axisProps} tickFormatter={(v) => `Ov ${v}`} />
-            <YAxis {...axisProps} />
+            <YAxis {...axisProps} width="auto" />
             <ReferenceLine y={0} stroke={C.baseline} />
             <Tooltip
               {...tooltipProps}

@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 /**
  * Minimal hash router: `#/players/abc123?ground=...`.
  * Hash routing keeps deep links working under `vite preview` and any static host
- * without server rewrites, and avoids a router dependency for ten tabs.
+ * without server rewrites, and avoids a router dependency for eleven tabs.
  */
 export type TabKey = "fact-check" | "players" | "compare" | "teams" | "impact" | "war-room" | "matchup" | "grounds" | "win-prob" | "simulator" | "moneyball";
 
@@ -15,6 +15,56 @@ export interface Route {
 }
 
 const TABS: TabKey[] = ["fact-check", "players", "compare", "teams", "impact", "war-room", "matchup", "grounds", "win-prob", "simulator", "moneyball"];
+
+/**
+ * The header groups the eleven routes into seven hubs. Hubs are presentation only:
+ * every `#/tab` URL stays as it was, so old deep links and bookmarks keep working.
+ * A hub with more than one route shows a pill sub-bar for switching between them.
+ */
+export type HubKey = "fact-check" | "players" | "teams" | "analytics" | "moneyball" | "simulator" | "match-lab";
+
+export interface Hub {
+  key: HubKey;
+  label: string;
+  /** The hub tab links to the first route. */
+  routes: { tab: TabKey; label: string }[];
+}
+
+export const HUBS: Hub[] = [
+  { key: "fact-check", label: "Fact-Checker", routes: [{ tab: "fact-check", label: "Fact-Checker" }] },
+  {
+    key: "players",
+    label: "Players",
+    routes: [
+      { tab: "players", label: "Player Directory" },
+      { tab: "compare", label: "Compare & DNA Studio" },
+    ],
+  },
+  {
+    key: "teams",
+    label: "Teams & Grounds",
+    routes: [
+      { tab: "teams", label: "Franchises" },
+      { tab: "grounds", label: "Grounds & Pitch Evolution" },
+    ],
+  },
+  { key: "analytics", label: "Analytics", routes: [{ tab: "impact", label: "Analytics" }] },
+  { key: "moneyball", label: "Moneyball", routes: [{ tab: "moneyball", label: "Moneyball" }] },
+  { key: "simulator", label: "Simulator", routes: [{ tab: "simulator", label: "Simulator" }] },
+  {
+    key: "match-lab",
+    label: "Match Lab",
+    routes: [
+      { tab: "war-room", label: "War Room & Impact Sub" },
+      { tab: "matchup", label: "Matchup Lab" },
+      { tab: "win-prob", label: "Win Probability" },
+    ],
+  },
+];
+
+export function hubOf(tab: TabKey): Hub {
+  return HUBS.find((h) => h.routes.some((r) => r.tab === tab)) ?? HUBS[0];
+}
 
 export function parseHash(hash: string): Route {
   const raw = hash.replace(/^#\/?/, "");

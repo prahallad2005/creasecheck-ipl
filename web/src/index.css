@@ -65,3 +65,79 @@ input[type="range"] {
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
+
+/* ---------- Motion ---------- */
+
+/* Page entrance: short enough to feel like a settle rather than a transition you wait on. */
+@keyframes fade-slide-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+.page-enter {
+  animation: fade-slide-in 180ms ease-out both;
+}
+
+/* Percentile fills grow from the left edge on first paint. */
+@keyframes pct-grow {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+.pct-fill {
+  transform-origin: left center;
+  animation: pct-grow 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page-enter,
+  .pct-fill,
+  .skeleton {
+    animation: none;
+  }
+}
+
+/* ---------- Scrollbars ---------- */
+
+/* Thin, warm scrollbars for the page and scrollable tables, so they recede into the chalk background. */
+html {
+  scrollbar-color: #cfcabd transparent;
+  scrollbar-width: thin;
+}
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #d6d1c4;
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #b9b3a3;
+  border: 3px solid transparent;
+  background-clip: padding-box;
+}
+
+/* ---------- Focus & selection ---------- */
+
+::selection {
+  background: #99f6e4;
+  color: var(--color-ink);
+}
+a:focus-visible,
+button:focus-visible,
+[role="radio"]:focus-visible {
+  outline: 2px solid var(--color-turf);
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+
+/* ---------- Charts ---------- */
+
+/* Axis numbers line up in columns. */
+.recharts-cartesian-axis-tick text {
+  font-variant-numeric: tabular-nums;
+}

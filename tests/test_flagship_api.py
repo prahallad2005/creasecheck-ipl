@@ -21,6 +21,7 @@ UNKNOWN = "unknown-player-id"
 WP = "/api/models/win-prob-player-aware"
 QUADRANTS = "/api/bowling/quadrants"
 WAR = "/api/moneyball/war"
+AGE_CURVES = "/api/moneyball/age-curves"
 GAPS = "/api/moneyball/squad-gaps"
 SUB = "/api/tactics/impact-sub"
 SEASON = "/api/simulator/season"
@@ -135,8 +136,34 @@ def test_moneyball_war_filters_and_order(client):
     assert all(r["primary_role"] == "Bowler" and r["is_overseas"] and r["last_season"] >= 2024 and r["balls"] >= 400
                for r in rows)
     assert [r["recent_fair_cr"] for r in rows] == sorted((r["recent_fair_cr"] for r in rows), reverse=True)
-    for param in ("sort", "role", "nationality"):
+    for param in ("sort", "role", "nationality", "stage"):
         assert body(client.get(WAR, params={param: "invalid"}), 400)["detail"]
+
+
+@pytest.mark.parametrize("sort", ["win_now_fair_cr", "projected_3yr_war"])
+def test_moneyball_war_age_filter_and_sorts(client, sort):
+    rows = body(client.get(WAR, params={"sort": sort, "stage": "Ascending", "limit": 10}))["players"]
+    assert len(rows) == 10
+    assert all(row["career_stage"] == "Ascending" and row["age"] < 25 for row in rows)
+    assert [row[sort] for row in rows] == sorted((row[sort] for row in rows), reverse=True)
+    for row in rows:
+        assert row["projected_3yr_war"] == pytest.approx(3 * row["recent_war_per_season"] * row["age_curve_multiplier"])
+        assert row["win_now_fair_cr"] >= 0.30
+
+
+def test_moneyball_age_curves(client):
+    curves = body(client.get(AGE_CURVES))
+    assert curves["ages"] == list(range(19, 41))
+    for group, min_peak, max_peak in (("batter", 26, 30), ("pace", 24, 29), ("spin", 26, 32)):
+        peak = curves["peak_ages"][group]
+        assert min_peak <= peak <= max_peak
+        values = curves[group]
+        assert len(values) == len(curves["ages"])
+        assert 0.68 <= min(values) < max(values) == 1
+        assert values[curves["ages"].index(peak)] == 1
+        assert values[-1] < values[-5]
+    assert curves["spin"][-1] > curves["pace"][-1]
+    assert "consecutive-season" in curves["method"]
 
 
 def test_default_squads(squads):

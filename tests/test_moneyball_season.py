@@ -9,12 +9,14 @@ import pytest
 
 from models.ball_simulator import _sample_innings
 from models.common import DEFAULT_MODEL_DIR
-from models.ipl_moneyball import IPLMoneyballModel
+from models.ipl_moneyball import IPLMoneyballModel, PRIOR_BALLS, _aging_deltas, _player_dobs
 from models.season_simulator import SeasonAndImpactSubModel, _draws, _runs_from_ball_tables
 
 MI = "Mumbai Indians"
 RCB = "Royal Challengers Bengaluru"
 BUMRAH = "462411b3"
+KOHLI = "ba607b88"
+SURYAVANSHI = "470f446b"
 ERA = "impact_sub"
 
 
@@ -34,7 +36,9 @@ def test_war_artifact_schema_calibration_and_auction_values(moneyball):
         "player_id", "full_name", "country", "nationality_known", "is_overseas", "primary_role",
         "batting_hand", "bowling_type", "first_season", "last_season", "seasons_active", "matches",
         "batting_war", "bowling_war", "total_war", "war_per_season", "recent_war_per_season",
-        "scarcity_multiplier", "fair_auction_cr", "recent_fair_cr",
+        "raw_recent_war_per_season", "prior_war_per_season", "age", "career_stage",
+        "age_curve_multiplier", "projected_3yr_war", "scarcity_multiplier", "fair_auction_cr",
+        "recent_fair_cr", "win_now_fair_cr",
     }
     frame = pd.read_parquet(path)
     assert fields <= set(frame)
@@ -53,6 +57,7 @@ def test_war_artifact_schema_calibration_and_auction_values(moneyball):
         "batting:domestic", "batting:overseas", "bowling:domestic", "bowling:overseas",
     }
     assert moneyball.metrics["recent_core_spend_cr"] == pytest.approx(950, abs=0.1)
+    assert moneyball.metrics["win_now_core_spend_cr"] == pytest.approx(950, abs=0.1)
     assert moneyball.metrics["recent_core_overseas"] <= 40
     for nationality, expected in (("india", False), ("overseas", True)):
         board = moneyball.get_war_leaderboard("Bowler", nationality, limit=10)
@@ -61,6 +66,76 @@ def test_war_artifact_schema_calibration_and_auction_values(moneyball):
         assert [row["recent_fair_cr"] for row in board] == sorted(
             (row["recent_fair_cr"] for row in board), reverse=True,
         )
+
+
+def test_recent_war_shrinks_across_season_counts(moneyball):
+    frame = moneyball.war
+    active = frame[frame.recent_seasons > 0]
+    weights = active.recent_balls / (active.recent_balls + PRIOR_BALLS)
+    np.testing.assert_allclose(
+        active.recent_war_per_season,
+        weights * active.raw_recent_war_per_season + (1 - weights) * active.prior_war_per_season,
+    )
+    rookie, veteran = frame.set_index("player_id").loc[[SURYAVANSHI, KOHLI]].itertuples()
+    assert rookie.recent_seasons == 2
+    assert rookie.prior_war_per_season < rookie.recent_war_per_season < rookie.raw_recent_war_per_season
+    assert veteran.recent_seasons == 4
+    assert veteran.recent_war_per_season != pytest.approx(veteran.raw_recent_war_per_season)
+    assert frame.set_index("player_id").loc[BUMRAH, "recent_war_per_season"] > rookie.recent_war_per_season
+    assert (frame.loc[frame.recent_seasons == 0, "recent_war_per_season"] == 0).all()
+
+
+def test_recent_age_projections(moneyball):
+    frame = moneyball.war
+    active = frame[frame.recent_seasons > 0]
+    assert active.age.notna().mean() > 0.90
+    assert frame.age.notna().mean() > 0.90
+    assert frame.age_curve_multiplier.between(0.72, 1.15).all()
+    young, veteran = frame.set_index("player_id").loc[[SURYAVANSHI, KOHLI]].itertuples()
+    assert young.age == 15.0 and young.career_stage == "Ascending"
+    assert 37 <= veteran.age < 38 and veteran.career_stage == "Veteran"
+    assert young.age_curve_multiplier > 1 > veteran.age_curve_multiplier
+    assert veteran.win_now_fair_cr > veteran.recent_fair_cr
+    unknown = frame[frame.age.isna()]
+    assert len(unknown) > 0
+    assert unknown.career_stage.eq("Unknown").all() and unknown.age_curve_multiplier.eq(1).all()
+    np.testing.assert_allclose(
+        frame.projected_3yr_war, 3 * frame.recent_war_per_season * frame.age_curve_multiplier,
+    )
+
+
+def test_player_dob_matching_and_missing_metadata(tmp_path):
+    players = pd.DataFrame({
+        "player_id": ["direct", "fallback", SURYAVANSHI, "unknown"],
+        "cricinfo_id": ["10", "11", None, None],
+    })
+    path = tmp_path / "player_meta.csv"
+    path.write_text(
+        "cricsheet_id,cricinfo_id,dob\n"
+        "direct,,1990-04-12\n"
+        "other,10,1991-05-13\n"
+        "fallback,,invalid\n"
+        "different,11,2001-06-14\n",
+        encoding="utf-8",
+    )
+    dob = _player_dobs(players, path)
+    assert dob.tolist()[:3] == list(pd.to_datetime(["1990-04-12", "2001-06-14", "2011-03-27"]))
+    assert pd.isna(dob.iloc[3])
+    fallback = _player_dobs(players, tmp_path / "missing.csv")
+    assert fallback.dropna().tolist() == [pd.Timestamp("2011-03-27")]
+
+
+def test_aging_deltas_use_consecutive_seasons_and_smaller_workloads():
+    seasons = pd.DataFrame([
+        ("a", 2023, 20, 4.0), ("a", 2024, 10, 5.0),
+        ("b", 2023, 50, 20.0), ("b", 2024, 100, 30.0),
+        ("c", 2023, 20, -1.0), ("c", 2025, 200, 80.0),
+    ], columns=["player_id", "season", "balls", "raa"])
+    deltas = _aging_deltas(seasons, pd.Series(1998, index=["a", "b", "c"]), "raa")
+    assert deltas.index.tolist() == [25]
+    assert deltas.loc[25, "pair_balls"] == 60
+    expected_delta = (10 * 0.3 - 50 * 0.1) / 60 + (24 / 70 - 23 / 90)
+    assert deltas.loc[25, "rate_delta"] == pytest.approx(expected_delta)
 
 
 def test_squad_defaults_and_auction_constraints(moneyball):

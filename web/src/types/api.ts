@@ -1651,7 +1651,17 @@ export interface LeftRightSummary {
 
 // ---------- /api/moneyball/* ----------
 
-export type MoneyballSort = "recent_fair_cr" | "fair_auction_cr" | "total_war" | "war_per_season" | "recent_war_per_season" | "batting_war" | "bowling_war";
+export type MoneyballSort =
+  | "recent_fair_cr"
+  | "fair_auction_cr"
+  | "total_war"
+  | "war_per_season"
+  | "recent_war_per_season"
+  | "batting_war"
+  | "bowling_war"
+  | "win_now_fair_cr"
+  | "projected_3yr_war";
+export type CareerStage = "Ascending" | "Prime" | "Veteran" | "Unknown";
 export type MoneyballRole = "Batter" | "Bowler" | "All-Rounder";
 
 export interface MoneyballWarParams {
@@ -1661,6 +1671,8 @@ export interface MoneyballWarParams {
   active_since?: number;
   min_balls?: number;
   limit?: number;
+  /** Career-stage filter; absent means every stage. */
+  stage?: Exclude<CareerStage, "Unknown">;
 }
 
 export interface WarRow {
@@ -1696,8 +1708,28 @@ export interface WarRow {
   scarcity_multiplier: number;
   /** Career-rate fair price, in crore rupees. */
   fair_auction_cr: number;
-  /** 2023-onward fair price, in crore rupees. */
+  /** 2023-onward fair price, in crore rupees. With age curves on, this is the 3-year, age-adjusted price. */
   recent_fair_cr: number;
+  // Age-curve fields. Optional: older API builds omit them and the UI hides what is missing.
+  age?: number | null;
+  career_stage?: CareerStage;
+  /** Aging-curve factor applied to the player's value (1.00 = no age adjustment). */
+  age_curve_multiplier?: number;
+  /** WAR projected over the next three seasons, aging included. */
+  projected_3yr_war?: number;
+  /** One-season price for a team buying for this year only, in crore rupees. */
+  win_now_fair_cr?: number;
+}
+
+/** GET /api/moneyball/age-curves: relative output by age for each discipline. */
+export interface MoneyballAgeCurves {
+  ages: number[];
+  batter: number[];
+  pace: number[];
+  spin: number[];
+  /** Null when a discipline had too few seasons to fit; that curve is then flat at 1.0. */
+  peak_ages: { batter: number | null; pace: number | null; spin: number | null };
+  method: string;
 }
 
 export interface MoneyballWarResponse {

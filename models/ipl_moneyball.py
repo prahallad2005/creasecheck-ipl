@@ -9,10 +9,25 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from models.common import DEFAULT_DB, DEFAULT_MODEL_DIR, PHASES, connect, load_matches, load_players
+from models.common import DEFAULT_DB, DEFAULT_MODEL_DIR, PHASES, ROOT, connect, load_matches, load_players
 from models.win_probability import WinProbabilityModel
 
 RECENT = 2023
+PRIOR_BALLS = 420.0
+CAREER_PRIOR_BALLS = 100.0
+AGE_AS_OF = pd.Timestamp("2026-04-01")
+PLAYER_META = ROOT / "data" / "raw" / "player_meta.csv"
+CURATED_DOBS = {
+    "470f446b": "2011-03-27",  # Vaibhav Suryavanshi
+    "b2b4f545": "2007-07-16",  # Ayush Mhatre
+    "13fc5c6d": "1999-12-15",  # Digvesh Singh Rathi
+    "7b679de5": "2006-04-26",  # Kartik Sharma
+    "cc61ee8f": "1998-11-08",  # Gurjapneet Singh
+    "50c09020": "2002-06-17",  # Ashok Sharma
+}
+CURVE_AGES = np.arange(19, 41)
+PEAK_AGE_RANGES = {"batter": range(26, 31), "pace": range(24, 30), "spin": range(26, 33)}
+CAREER_STAGES = ("Ascending", "Prime", "Veteran")
 ROSTER_START = 2025
 CORE_SLOTS, OVERSEAS_SLOTS, CORE_PURSE = 150, 40, 950.0
 FLOOR, TOP_PRICE = 0.30, 24.0
@@ -88,6 +103,142 @@ def _with_role(frame, role):
     if key not in roles:
         raise ValueError("role must be Batter, Bowler or All-Rounder")
     return frame[frame.primary_role == roles[key]]
+
+
+def _recent_war(war):
+    recent = war.recent_batting_war + war.recent_bowling_war
+    raw = recent / war.recent_seasons.clip(lower=1)
+    qualified = war[(war.recent_seasons >= 2) & (war.recent_balls >= 150)]
+    role_prior = war.primary_role.map(qualified.groupby("primary_role").war_per_season.median())
+    role_prior = role_prior.fillna(qualified.war_per_season.median()).fillna(0.0)
+
+    career_balls = war.balls - war.recent_balls
+    career_seasons = war.seasons_active - war.recent_seasons
+    career_war = (war.total_war - recent) / career_seasons.clip(lower=1)
+    career_weight = career_balls / (career_balls + CAREER_PRIOR_BALLS)
+    career_prior = role_prior + career_weight * (career_war - role_prior)
+    prior = career_prior.where((career_balls >= 200) & (career_seasons > 0), role_prior)
+
+    # Divide by seasons for the workload estimate and use balls for its reliability.
+    weight = war.recent_balls / (war.recent_balls + PRIOR_BALLS)
+    active = war.recent_seasons > 0
+    war["raw_recent_war_per_season"] = raw.where(active, 0.0)
+    war["prior_war_per_season"] = prior
+    war["recent_war_per_season"] = (weight * raw + (1.0 - weight) * prior).where(active, 0.0)
+
+
+def _player_dobs(players, path):
+    curated = pd.to_datetime(players.player_id.map(CURATED_DOBS))
+    try:
+        meta = pd.read_csv(path, usecols=["cricsheet_id", "cricinfo_id", "dob"], dtype="string")
+    except FileNotFoundError:
+        return curated
+    meta["dob"] = pd.to_datetime(meta.dob.str.strip(), format="%Y-%m-%d", errors="coerce")
+    meta = meta.dropna(subset=["dob"])
+    matches = []
+    for id_column, player_ids in (("cricsheet_id", players.player_id), ("cricinfo_id", players.cricinfo_id)):
+        keys = meta[id_column].str.strip().replace("", pd.NA)
+        lookup = meta.assign(key=keys).dropna(subset=["key"]).drop_duplicates("key").set_index("key").dob
+        matches.append(player_ids.astype("string").str.strip().map(lookup))
+    return matches[0].fillna(matches[1]).fillna(curated)
+
+
+def _aging_deltas(rows, birth_year, raa_column):
+    """Estimate within-player rate changes and first-year selection by age."""
+    valid = (rows.balls > 0) & rows.season.between(2008, AGE_AS_OF.year)
+    rows = rows.loc[valid, ["player_id", "season", "balls", raa_column]].sort_values("season")
+    rows["age"] = rows.season - rows.player_id.map(birth_year)
+    rows["rate"] = rows[raa_column] / rows.balls
+    following = rows.groupby("player_id")[["season", "balls", "rate"]].shift(-1)
+    rows["returns"] = following.season.eq(rows.season + 1)
+    rows["pair_balls"] = np.minimum(rows.balls, following.balls)
+    rows["weighted_delta"] = rows.pair_balls * (following.rate - rows.rate)
+    rows = rows[rows.age.between(CURVE_AGES[0], CURVE_AGES[-1] - 1)]
+    pairs = rows[rows.returns]
+    deltas = pairs.groupby("age")[["pair_balls", "weighted_delta", "balls", raa_column]].sum()
+
+    # Compare returning players' first-year rate with everyone who could have returned.
+    # This estimates selection on observed performance. Attrition can still affect the fit.
+    available = rows[rows.season < AGE_AS_OF.year].groupby("age")[["balls", raa_column]].sum()
+    selection = deltas[raa_column] / deltas.balls - available[raa_column] / available.balls
+    deltas["rate_delta"] = deltas.weighted_delta / deltas.pair_balls + selection.reindex(deltas.index)
+    return deltas.dropna(subset=["rate_delta"])
+
+
+def _age_distance(ages, peak):
+    return np.stack([np.maximum(peak - ages, 0), np.maximum(ages - peak, 0)], axis=-1) ** 2 / 10
+
+
+def _fit_age_curve(deltas, peak_range):
+    """Fit two joined quadratics with a shared peak and separate growth and decline."""
+    if len(deltas) < 2:
+        return None
+    ages = deltas.index.to_numpy()
+    weights = deltas.pair_balls.to_numpy() / deltas.pair_balls.sum()
+    changes = deltas.rate_delta.to_numpy()
+    ridge = 0.12
+    prior_curvature = np.array([0.025, 0.035])
+    fits = []
+    for peak in peak_range:
+        design = _age_distance(ages, peak) - _age_distance(ages + 1, peak)
+        # Integer-age transitions lie on one side of the peak, so each leg fits independently.
+        curvature = (design.T @ (weights * changes) + ridge * prior_curvature) / (
+            weights @ (design ** 2) + ridge
+        )
+        curvature = np.maximum(curvature, 0.007)
+        error = weights @ (design @ curvature - changes) ** 2 + ridge * sum((curvature - prior_curvature) ** 2)
+        fits.append((error, peak, curvature))
+    _, peak, curvature = min(fits, key=lambda fit: fit[0])
+    return peak, curvature
+
+
+def _age_performance(ages, fit):
+    if fit is None:
+        return np.ones_like(ages, dtype=float)
+    peak, curvature = fit
+    # Convert absolute RAA losses to a relative index on a shared runs-per-ball scale.
+    # The soft floor approaches 0.68 continuously even outside the charted ages.
+    loss = (_age_distance(ages, peak) @ curvature) / 0.90
+    return 0.68 + 0.32 * np.logaddexp(0, (0.32 - loss) / 0.045) / np.logaddexp(0, 0.32 / 0.045)
+
+
+def _age_projections(war, data, dob, bowling_category):
+    birth_year = dob.dt.year
+    batting = data["batting_season"]
+    bowling = data["bowling_season"]
+    fits = {}
+    for group, peak_range in PEAK_AGE_RANGES.items():
+        rows, raa = (batting, "batting_raa") if group == "batter" else (
+            bowling[bowling.bowling_category.str.lower().eq(group)], "bowling_raa"
+        )
+        fits[group] = _fit_age_curve(_aging_deltas(rows, birth_year, raa), peak_range)
+
+    age = (AGE_AS_OF - war.player_id.map(dob)).dt.days / 365.2425
+    war["age"] = age.round(1)
+    war["career_stage"] = np.select(
+        [war.age.lt(25), war.age.le(31), war.age.gt(31)], CAREER_STAGES, default="Unknown"
+    )
+
+    bowling_style = war.player_id.map(bowling_category).str.lower()
+    bowling_led = war.primary_role.eq("Bowler") | (
+        war.primary_role.eq("All-Rounder") & (war.recent_bowling_balls >= war.recent_batting_balls)
+    )
+    groups = bowling_style.where(bowling_led, "batter")
+    war["age_curve_multiplier"] = 1.0
+    for group, fit in fits.items():
+        mask = age.notna() & groups.eq(group)
+        performance = _age_performance(age[mask].to_numpy()[:, None] + np.arange(3), fit)
+        war.loc[mask, "age_curve_multiplier"] = (performance.mean(axis=1) / performance[:, 0]).clip(0.72, 1.15)
+    war["projected_3yr_war"] = 3.0 * war.recent_war_per_season * war.age_curve_multiplier
+    return {
+        "ages": CURVE_AGES.tolist(),
+        **{group: _age_performance(CURVE_AGES, fit).round(5).tolist() for group, fit in fits.items()},
+        "peak_ages": {group: fit[0] if fit is not None else None for group, fit in fits.items()},
+        "method": (
+            "Weighted consecutive-season delta method (2008-2026 IPL), adjusting for observed returner "
+            "selection. Role-specific peak ranges and curvature regularization stabilize sparse ages."
+        ),
+    }
 
 
 def _market_prices(frame, war_column):
@@ -297,22 +448,18 @@ class IPLMoneyballModel:
         war["recent_balls"] = war.recent_batting_balls + war.recent_bowling_balls
         war["total_war"] = war.batting_war + war.bowling_war
         war["war_per_season"] = war.total_war / war.seasons_active.clip(lower=1)
-        recent_war = war.recent_batting_war + war.recent_bowling_war
-        previous = (war.total_war - recent_war) / (war.seasons_active - war.recent_seasons).clip(lower=1)
-        role_prior = war.primary_role.map(
-            war[(war.recent_seasons >= 2) & (war.recent_balls >= 150)].groupby("primary_role").war_per_season.median()
-        ).fillna(0)
-        prior = previous.where(war.seasons_active > war.recent_seasons, role_prior)
-        war["recent_war_per_season"] = np.select(
-            [war.recent_seasons == 1, war.recent_seasons > 1],
-            [(recent_war + .3 * prior) / 1.3, recent_war / war.recent_seasons.clip(lower=1)], default=0,
-        )
+        _recent_war(war)
+        dob = _player_dobs(players, PLAYER_META).set_axis(players.player_id)
+        age_curves = _age_projections(war, data, dob, players.set_index("player_id").bowling_category)
         skills, venue_weights = _skill_profiles(self.db_path, war)
         war = war.merge(skills, on="player_id")
         war["specialty"] = _specialties(war)
         war["scarcity_multiplier"] = _scarcity(war)
         war["fair_auction_cr"], career_purse, _ = _market_prices(war, "war_per_season")
-        war["recent_fair_cr"], recent_purse, overseas = _market_prices(war, "recent_war_per_season")
+        war["win_now_fair_cr"], win_now_purse, _ = _market_prices(war, "recent_war_per_season")
+        war["recent_fair_cr"], recent_purse, overseas = _market_prices(
+            war.assign(auction_war=war.projected_3yr_war / 3), "auction_war"
+        )
         self.war = war
         self.metrics = {
             "players": len(war), "recent_from": RECENT, "qualified_recent_balls": 150,
@@ -325,6 +472,9 @@ class IPLMoneyballModel:
             "league_purse_cr": 1200, "target_core_purse_cr": CORE_PURSE, "core_slots": CORE_SLOTS,
             "max_core_overseas": OVERSEAS_SLOTS, "recent_core_overseas": overseas,
             "career_core_spend_cr": career_purse, "recent_core_spend_cr": recent_purse,
+            "win_now_core_spend_cr": win_now_purse,
+            "age_coverage": round(float(war.age.notna().mean()), 4),
+            "age_curves": age_curves,
             "venue_weights": venue_weights,
         }
         war.to_parquet(directory / "ipl_war.parquet", index=False)
@@ -340,8 +490,11 @@ class IPLMoneyballModel:
         model.metrics = json.loads((directory / "ipl_moneyball_metrics.json").read_text(encoding="utf-8"))
         return model
 
+    def get_age_curves(self) -> dict:
+        return deepcopy(self.metrics["age_curves"])
+
     def get_war_leaderboard(self, role=None, nationality="all", sort="recent_fair_cr", active_since=RECENT,
-                            min_balls=150, limit=100) -> list[dict]:
+                            min_balls=150, limit=100, stage: str | None = None) -> list[dict]:
         frame = _with_role(self.war, role)
         nationality = nationality.strip().lower()
         if nationality == "india":
@@ -351,14 +504,23 @@ class IPLMoneyballModel:
         elif nationality != "all":
             raise ValueError("nationality must be all, india or overseas")
         if sort not in {"recent_fair_cr", "fair_auction_cr", "total_war", "war_per_season", "recent_war_per_season",
-                        "batting_war", "bowling_war"}:
+                        "batting_war", "bowling_war", "win_now_fair_cr", "projected_3yr_war"} or sort not in frame:
             raise ValueError("Unknown WAR sort")
+        if stage is not None:
+            stage = stage.strip().capitalize()
+            if stage not in CAREER_STAGES:
+                raise ValueError("stage must be Ascending, Prime or Veteran")
+            if "career_stage" not in frame:
+                raise ValueError("Retrain the WAR model to filter by career stage")
+            frame = frame[frame.career_stage == stage]
         if active_since is not None:
             frame = frame[frame.last_season >= active_since]
         frame = frame[frame.balls >= min_balls].sort_values([sort, "player_id"], ascending=[False, True])
         columns = list(self.war.columns[:self.war.columns.get_loc("pp_bat")]) + [
             "specialty", "scarcity_multiplier", "fair_auction_cr", "recent_fair_cr",
         ]
+        if "win_now_fair_cr" in frame:
+            columns.append("win_now_fair_cr")
         return json.loads(frame.head(max(0, limit))[columns].to_json(orient="records"))
 
     def get_default_squads(self) -> dict[str, dict]:

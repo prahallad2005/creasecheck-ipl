@@ -7,6 +7,7 @@ import type {
   ImpactSubRequest,
   ImpactSubResponse,
   LeftRightSummary,
+  MoneyballAgeCurves,
   MoneyballSquadsResponse,
   MoneyballWarParams,
   MoneyballWarResponse,
@@ -251,6 +252,8 @@ export const api = {
 
   moneyballWar: (params: MoneyballWarParams = {}, signal?: AbortSignal) =>
     request<MoneyballWarResponse>(`/api/moneyball/war${buildQuery({ ...params })}`, { signal }),
+
+  moneyballAgeCurves: (signal?: AbortSignal) => request<MoneyballAgeCurves>("/api/moneyball/age-curves", { signal }),
 
   moneyballSquads: (signal?: AbortSignal) => request<MoneyballSquadsResponse>("/api/moneyball/squads", { signal }),
 

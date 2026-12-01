@@ -175,7 +175,7 @@ function QuadrantScatter({ rows, highlight }: { rows: BowlerAnalyticsRow[]; high
   return (
     <div className="relative">
       <ResponsiveContainer width="100%" height={440}>
-        <ScatterChart margin={{ top: 24, right: 20, bottom: 24, left: 0 }}>
+        <ScatterChart margin={{ top: 24, right: 20, bottom: 24, left: 8 }}>
           <CartesianGrid stroke={C.grid} />
           <XAxis
             type="number"
@@ -194,7 +194,7 @@ function QuadrantScatter({ rows, highlight }: { rows: BowlerAnalyticsRow[]; high
             domain={[-yMax, yMax]}
             tickFormatter={(v) => fmtSigned(Number(v), 1)}
             {...axisProps}
-            label={{ value: "True Wickets / 4 overs", angle: -90, position: "insideLeft", offset: 16, fill: C.slate, fontSize: 11 }}
+            label={{ value: "True Wickets / 4 overs", angle: -90, position: "insideLeft", offset: 6, fill: C.slate, fontSize: 11 }}
           />
           <ZAxis type="number" dataKey="balls" range={[28, 220]} />
           <ReferenceLine x={0} stroke={C.slate} strokeDasharray="5 4" />
