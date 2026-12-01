@@ -342,3 +342,33 @@ Must support natural-language alias resolution (e.g. `Kohli`/`VK` -> Virat Kohli
 - `GET /api/players/compare?ids=id1,id2[,id3,id4]&role=batting|bowling&...` — Side-by-side multi-player comparison with 6-axis peer-percentile DNA radar scores and data-earned archetype badges.
 - `POST /api/fact-check/batch` — Body: `{ "text": str }` — Splits a multi-sentence commentary transcript/thread and returns a Commentator Accuracy Scorecard with individual verdicts.
 
+---
+
+## 7. Multinomial Ball Engine, Monte Carlo Match Simulator, Kimber Pacing & 17-Pattern Fact-Checker
+
+### A. Exact Playoff Stages (`match_stages` table in `ipl.duckdb`)
+- Columns: `match_id` (VARCHAR), `stage` (VARCHAR: `"League"`, `"Qualifier 1"`, `"Eliminator"`, `"Qualifier 2"`, `"Final"`, `"Semi Final"`, `"3rd Place Play-Off"`, `"Elimination Final"`), `is_playoff` (BOOLEAN).
+
+### B. Multinomial 7-Outcome Ball Engine, Kimber Pacing, Match Simulator & Entry-Point Optimizer (`models/ball_simulator.py`)
+- Outcomes: `OUTCOMES = ("0", "1", "2", "3", "4", "6", "W")` (7-class calibrated multinomial distribution per legal delivery, plus wide/no-ball extra rates).
+- Context features: `(phase, innings, balls_faced_bucket ∈ {"1-10", "11-20", "21-30", "31+"}, wickets_bucket, venue_canonical, bowling_type)` + hierarchical Empirical-Bayes shrinkage for batter overall, batter-vs-bowling_type, batter-by-balls_faced_bucket, bowler overall, bowler-vs-hand, and bowler-by-phase.
+- Chronological out-of-sample evaluation (`<= 2023` train, `2024–2026` test): 7-class multiclass log-loss & Brier score vs league and context-only baselines, saved to `data/models/ball_simulator_metrics.json`.
+- **Batter Pacing & Jarrod Kimber Metrics (`data/models/batter_pacing.parquet`)**:
+  - Per qualified batter: `player_id`, `full_name`, `name`, `batting_hand`, `innings`, `balls`, `runs`, `dismissals`, `raw_sr`, `expected_sr`, `true_sr_delta`, `raw_avg`, `expected_avg`, `true_avg_delta`, `raw_boundary_pct`, `expected_boundary_pct`, `true_boundary_delta`, `raw_dot_pct`, `expected_dot_pct`, `true_dot_delta`, `nbsr` (Non-Boundary Strike Rate), `balls_per_boundary`, `kimber_quadrant` (`"Elite Destroyer"` | `"Power Hitter"` | `"Strike Rotator"` | `"Anchor / Accumulator"` | `"Below Par"`), `median_entry_over`, `pct_pp_entries`, `pct_mid_entries`, `pct_death_entries`, `sr_b1_10`, `true_sr_b1_10`, `sr_b11_20`, `true_sr_b11_20`, `sr_b21_30`, `true_sr_b21_30`, `sr_b31_plus`, `true_sr_b31_plus`, `settling_jump_sr` (`sr_b11_20` or set SR minus `sr_b1_10`), plus per-bucket JSON/table splits (`balls`, `runs`, `dismissals`, `sr`, `expected_sr`, `true_sr_delta`, `boundary_pct`, `dot_pct`, `dismissal_pct`).
+- **Class `BallSimulatorModel`** (`train()`, `load()`, `predict_ball_probs(...)`, `get_pacing_leaderboard(...)`, `get_player_pacing(player_id)`, `get_presets()`, `simulate_match(...)`, `optimize_entry_point(...)`):
+  - `simulate_match(team1_name, team1_batters, team1_bowlers, team2_name, team2_batters, team2_bowlers, venue_canonical, n_sims=2000, seed=42)` — vectorized NumPy 20-over Monte Carlo simulator enforcing strike rotation, 4-over bowler quotas, phase bowling allocation, live batter `balls_faced` settling curves, and 2nd-innings chase termination. Returns win probabilities, score distributions (mean/median/p10/p25/p75/p90 + histogram bins), over-by-over expected score trajectories, and player projections.
+  - `optimize_entry_point(batter_id, venue_canonical, opposition_bowler_ids=None, innings=1, n_sims=1000, seed=42)` — evaluates candidate entry overs (`1, 3, 5, 7, 9, 11, 13, 15, 17`), returning expected team runs added vs replacement batter, expected batter runs/SR/dismissal risk per entry over, and the optimal entry window.
+
+### C. 4 New Fact-Checker Archetypes (`models/claim_verifier.py` — 17 Patterns Total)
+14. `playoff_performance` — Player or franchise performance in exact Cricsheet IPL playoff/knockout matches vs league-stage matches in the same seasons.
+15. `franchise_performance` — Franchise win rate at a specific ground, home vs away, or head-to-head rivalry against another IPL franchise (continuity-corrected binomial / matched-season test).
+16. `player_pacing` — Batter scoring & dismissal rate in balls 1–10 (slow starter / fast starter) or set balls 15+/20+ (accelerates after settling) vs matched phase/season peers.
+17. `player_form_shift` — Player's recent-era performance (`>= split_season`) vs earlier career (`< split_season`), context-adjusted for IPL scoring inflation so personal evolution is separated from era shifts.
+
+### D. New REST API Endpoints (`api/main.py` + `api/simulator.py`)
+- `GET /api/pacing/leaderboard?sort=true_sr_delta|true_avg_delta|true_boundary_delta|true_dot_delta|nbsr|sr_b1_10|settling_jump_sr&quadrant=&min_balls=250&limit=100`
+- `GET /api/pacing/player/{player_id}`
+- `GET /api/simulator/presets`
+- `POST /api/simulator/match`
+- `POST /api/simulator/entry-point`
+

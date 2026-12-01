@@ -274,6 +274,8 @@ def parse_match(match_id: str, data: dict) -> tuple[dict, list[dict], dict[str, 
         "is_super_over": has_super_over,
     }
     players_by_team = {canonical_team(t): names for t, names in info.get("players", {}).items()}
+    stage = (info.get("event") or {}).get("stage")
+    match_row["_stage"] = stage
     return match_row, rows, registry, players_by_team
 
 
@@ -489,8 +491,20 @@ def build_aggregates(con: duckdb.DuckDBPyConnection) -> None:
 
 # --------------------------------------------------------------------------- export
 
+def finalize_match_stages(matches: list[dict]) -> pd.DataFrame:
+    rows = [
+        {
+            "match_id": m["match_id"],
+            "stage": m.get("_stage") or "League",
+            "is_playoff": bool(m.get("_stage")),
+        }
+        for m in matches
+    ]
+    return pd.DataFrame(rows, columns=["match_id", "stage", "is_playoff"]).sort_values("match_id").reset_index(drop=True)
+
+
 def write_outputs(matches: pd.DataFrame, players: pd.DataFrame, deliveries_full: pd.DataFrame,
-                  unified_dir: Path = UNIFIED_DIR) -> duckdb.DuckDBPyConnection:
+                  unified_dir: Path = UNIFIED_DIR, match_stages: pd.DataFrame | None = None) -> duckdb.DuckDBPyConnection:
     unified_dir.mkdir(parents=True, exist_ok=True)
     stats_dir = unified_dir / "player_stats"
     stats_dir.mkdir(parents=True, exist_ok=True)
@@ -508,6 +522,10 @@ def write_outputs(matches: pd.DataFrame, players: pd.DataFrame, deliveries_full:
     con.execute("CREATE TEMP TABLE _d AS SELECT * FROM deliveries_df")
     cols = ", ".join(DELIVERY_COLUMNS)
     con.execute(f"CREATE TABLE deliveries AS SELECT {cols} FROM _d ORDER BY match_id, innings, over_num, ball_in_over")
+    if match_stages is not None:
+        con.register("match_stages_df", match_stages)
+        con.execute("CREATE TABLE match_stages AS SELECT * FROM match_stages_df")
+        con.unregister("match_stages_df")
     build_aggregates(con)
     con.execute("DROP TABLE _d")
     for t in ("matches_df", "players_df", "deliveries_df"):
@@ -516,7 +534,7 @@ def write_outputs(matches: pd.DataFrame, players: pd.DataFrame, deliveries_full:
     def posix(p: Path) -> str:
         return p.as_posix().replace("'", "''")
 
-    for t in ("matches", "players", "deliveries"):
+    for t in ("matches", "players", "deliveries") + (("match_stages",) if match_stages is not None else ()):
         con.execute(f"COPY {t} TO '{posix(unified_dir / (t + '.parquet'))}' (FORMAT parquet, COMPRESSION zstd)")
     for table, stem in STAT_TABLES.items():
         con.execute(f"COPY {table} TO '{posix(stats_dir / (stem + '.parquet'))}' (FORMAT parquet, COMPRESSION zstd)")
@@ -576,7 +594,8 @@ def run(force: bool = False, raw_dir: Path = RAW_DIR, unified_dir: Path = UNIFIE
     players = build_players(deliveries_df, appearances, names, registry)
     deliveries_df = finalize_deliveries(attach_styles(deliveries_df, players))
     matches_df = finalize_matches(matches)
-    con = write_outputs(matches_df, players, deliveries_df, unified_dir)
+    match_stages_df = finalize_match_stages(matches)
+    con = write_outputs(matches_df, players, deliveries_df, unified_dir, match_stages=match_stages_df)
     manifest = compute_manifest(con)
     report_unmapped(con)
     con.close()

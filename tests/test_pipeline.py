@@ -60,6 +60,7 @@ TABLE_COLUMNS = {
     "matches": MATCH_COLUMNS,
     "players": PLAYER_COLUMNS,
     "deliveries": DELIVERY_COLUMNS,
+    "match_stages": ["match_id", "stage", "is_playoff"],
     **STAT_COLUMNS,
 }
 COVERAGE_THRESHOLD = 97.0
