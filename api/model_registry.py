@@ -27,6 +27,7 @@ SPECS: dict[str, tuple[str, str]] = {
     "matchup": ("models.matchup_model", "MatchupPredictor"),
     "claims": ("models.claim_verifier", "ClaimVerifier"),
     "impact": ("models.impact_model", "ImpactModel"),
+    "ball_sim": ("models.ball_simulator", "BallSimulatorModel"),
 }
 
 TRAIN_HINT = "Train them with `uv run python -m models.train_all`."

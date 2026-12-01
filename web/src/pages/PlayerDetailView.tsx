@@ -3,6 +3,7 @@ import { Area, Bar, BarChart, CartesianGrid, Cell, ComposedChart, LabelList, Leg
 import { ArrowLeft, Calendar, ChartLine, Crosshair, GitCompareArrows, MapPin, Swords, Timer, Zap } from "lucide-react";
 import { SplitFilterBar, activeFilterCount, useMeta, type SplitFilterState, toApiFilters } from "../components/Filters";
 import { ImpactCard } from "../components/ImpactCard";
+import { PacingProfileCard } from "../components/PacingProfileCard";
 import { initials } from "../components/SearchCombobox";
 import { C, Card, ChartLegend, DataTable, EmptyState, ErrorBanner, Pill, SectionTitle, Segmented, Skeleton, SkeletonCard, Stat, axisProps, cx, tooltipProps, type Column } from "../components/ui";
 import { api } from "../lib/api";
@@ -80,6 +81,7 @@ export default function PlayerDetailView({ playerId, route }: { playerId: string
           <div className={cx("space-y-5 transition-opacity", profile.loading && "opacity-60")}>
             <SummaryStrip p={p} role={role} filtered={activeFilterCount(filters) > 0} />
             <ImpactCard playerId={playerId} role={role} />
+            {role === "batting" && <PacingProfileCard playerId={playerId} />}
             {role === "batting" && <BowlingTypeSection rows={p.splits?.by_bowling_type ?? []} />}
             <div className="grid gap-5 xl:grid-cols-[1.25fr_1fr]">
               <PhaseSection rows={forRole(p.splits?.by_phase, role)} role={role} />

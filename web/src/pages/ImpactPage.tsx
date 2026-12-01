@@ -3,6 +3,7 @@ import { Bar, CartesianGrid, ComposedChart, Line, ReferenceArea, ResponsiveConta
 import { ArrowUpRight, Flame, History, Trophy, X } from "lucide-react";
 import { DeltaPill, ImpactCard, RatingBar, fmtWpa } from "../components/ImpactCard";
 import { useMeta } from "../components/Filters";
+import KimberPacingView from "./KimberPacingView";
 import { C, Card, ChartLegend, DataTable, EmptyState, ErrorBanner, Field, PageHeader, SectionTitle, Segmented, Select, Skeleton, SkeletonRows, axisProps, cx, tooltipProps, type Column } from "../components/ui";
 import { api } from "../lib/api";
 import { fmtInt, fmtNum, fmtSigned, isNum } from "../lib/format";
@@ -41,7 +42,28 @@ const MIN_BALLS = [100, 250, 500, 1000, 1500, 2000].map((n) => ({ value: String(
 
 const isBat = (r: ImpactRow): r is ImpactBattingRow => "true_sr_delta" in r;
 
+type ImpactView = "wpa" | "pacing";
+
 export default function ImpactPage() {
+  const [view, setView] = useState<ImpactView>("wpa");
+  return (
+    <div>
+      <div className="mb-4 flex">
+        <Segmented
+          value={view}
+          onChange={setView}
+          options={[
+            { value: "wpa", label: "Impact & WPA" },
+            { value: "pacing", label: "Kimber Pacing & Quadrants" },
+          ]}
+        />
+      </div>
+      {view === "wpa" ? <ImpactWpaView /> : <KimberPacingView />}
+    </div>
+  );
+}
+
+function ImpactWpaView() {
   const [role, setRole] = useState<Role>("batting");
   const [sort, setSort] = useState<ImpactSort>("total_wpa");
   const [minBalls, setMinBalls] = useState("250");

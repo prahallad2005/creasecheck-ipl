@@ -467,8 +467,70 @@ def player_profile(player_id: str, f: Filters) -> dict[str, Any] | None:
 # --------------------------------------------------------------------------- grounds
 
 
+IMPACT_SUB_START = 2023
+GROUND_SEASONS = "season >= coalesce(?, season) AND season <= coalesce(?, season)"
+
+
+def _ground_seasons(
+    era: str, season_from: int | None = None, season_to: int | None = None,
+) -> tuple[int | None, int | None]:
+    if era not in ("all", "pre_impact", "impact_sub"):
+        raise BadRequest("era must be all, pre_impact or impact_sub")
+    Filters.build(season_from=season_from, season_to=season_to)
+    if era == "pre_impact":
+        season_to = min(season_to, IMPACT_SUB_START - 1) if season_to is not None else IMPACT_SUB_START - 1
+    elif era == "impact_sub":
+        season_from = max(season_from, IMPACT_SUB_START) if season_from is not None else IMPACT_SUB_START
+    return season_from, season_to
+
+
 @lru_cache(maxsize=1)
-def grounds_list() -> list[dict[str, Any]]:
+def _ground_season_scoring() -> tuple[dict[str, dict[int, dict[str, Any]]], dict[int, float | None]]:
+    rows = query(
+        f"""
+        WITH venue_season AS (
+            SELECT venue_canonical, season, sum(runs_total) AS runs,
+                   count(*) FILTER (WHERE is_legal_ball) AS balls,
+                   6.0 * sum({RUNS_CONCEDED}) FILTER (WHERE bowling_category = 'Pace')
+                       / nullif(count(*) FILTER (WHERE bowling_category = 'Pace' AND is_legal_ball), 0) AS pace_econ,
+                   6.0 * sum({RUNS_CONCEDED}) FILTER (WHERE bowling_category = 'Spin')
+                       / nullif(count(*) FILTER (WHERE bowling_category = 'Spin' AND is_legal_ball), 0) AS spin_econ
+            FROM deliveries WHERE {STD} GROUP BY venue_canonical, season
+        )
+        SELECT *, 6.0 * sum(runs) OVER by_season / nullif(sum(balls) OVER by_season, 0) AS league_rpo
+        FROM venue_season WINDOW by_season AS (PARTITION BY season)
+        """
+    )
+    by_venue: dict[str, dict[int, dict[str, Any]]] = {}
+    league_by_season = {}
+    for row in rows:
+        by_venue.setdefault(row["venue_canonical"], {})[row["season"]] = row
+        league_by_season[row["season"]] = rnd(row["league_rpo"])
+    return by_venue, league_by_season
+
+
+def _ground_rates(rows: list[dict[str, Any]]) -> dict[str, float | None]:
+    balls = sum(row["balls"] for row in rows)
+    if not balls:
+        return dict.fromkeys(("overall_rpo", "league_rpo", "rpo_vs_league"))
+    actual = 6.0 * sum(row["runs"] for row in rows) / balls
+    # Weight each season's league rate by the legal balls this venue hosted.
+    matched_league = sum(row["balls"] * row["league_rpo"] for row in rows if row["balls"]) / balls
+    return {"overall_rpo": rnd(actual), "league_rpo": rnd(matched_league), "rpo_vs_league": rnd(actual - matched_league)}
+
+
+def _select_ground_scoring(
+    scoring: dict[int, dict[str, Any]], start: int | None, end: int | None,
+) -> list[dict[str, Any]]:
+    return [row for season, row in scoring.items()
+            if (start is None or season >= start) and (end is None or season <= end)]
+
+
+@lru_cache(maxsize=32)
+def grounds_list(
+    era: str = "all", season_from: int | None = None, season_to: int | None = None,
+) -> list[dict[str, Any]]:
+    start, end = _ground_seasons(era, season_from, season_to)
     venues = query(
         f"""
         SELECT venue_canonical, mode(city) AS city, count(*) AS matches,
@@ -481,23 +543,32 @@ def grounds_list() -> list[dict[str, Any]]:
                round(100.0 * count(*) FILTER (WHERE winner = toss_winner AND result_type IN ('runs', 'wickets'))
                      / nullif(count(*) FILTER (WHERE result_type IN ('runs', 'wickets')), 0), 1) AS toss_winner_win_pct,
                max(innings1_runs) AS highest_first_innings
-        FROM matches GROUP BY venue_canonical
-        """
+        FROM matches WHERE {GROUND_SEASONS} GROUP BY venue_canonical
+        """,
+        [start, end],
     )
     cat = query(
         f"""
         SELECT venue_canonical, bowling_category,
                sum(CAST(is_legal_ball AS INT)) AS balls, sum({RUNS_CONCEDED}) AS runs,
                sum(CAST(is_bowler_wicket AS INT)) AS wickets
-        FROM deliveries WHERE {STD} AND bowling_category IN ('Pace', 'Spin')
+        FROM deliveries WHERE {STD} AND {GROUND_SEASONS} AND bowling_category IN ('Pace', 'Spin')
         GROUP BY ALL
-        """
+        """,
+        [start, end],
     )
     by_venue: dict[str, dict[str, dict[str, Any]]] = {}
     for r in cat:
         by_venue.setdefault(r["venue_canonical"], {})[r["bowling_category"]] = r
+    scoring, _ = _ground_season_scoring()
     for v in venues:
         v.update(_pace_spin_fields(by_venue.get(v["venue_canonical"], {})))
+        seasons = scoring.get(v["venue_canonical"], {})
+        rates = _ground_rates(_select_ground_scoring(seasons, start, end))
+        recent = _ground_rates(_select_ground_scoring(seasons, IMPACT_SUB_START, 2026))
+        v["overall_rpo"] = rates["overall_rpo"]
+        v["rpo_vs_league"] = rates["rpo_vs_league"]
+        v["recent_rpo_vs_league"] = recent["rpo_vs_league"]
         v["avg_first_innings_score"] = v["avg_first_innings"]
         v["avg_second_innings_score"] = v["avg_second_innings"]
         v["bat_first_win_pct"] = rnd(100 - v["chase_win_pct"], 1) if v["chase_win_pct"] is not None else None
@@ -517,42 +588,79 @@ def _pace_spin_fields(cats: dict[str, dict[str, Any]]) -> dict[str, Any]:
     return out
 
 
+def _ground_era_comparison(venue: str, scoring: dict[int, dict[str, Any]]) -> dict[str, Any]:
+    comparison = {}
+    for era, label in (("pre_impact", "2008-2022"), ("impact_sub", "2023-2026")):
+        row = next((item for item in grounds_list(era) if item["venue_canonical"] == venue), None)
+        if row is None:
+            comparison[era] = None
+            continue
+        rates = _ground_rates(_select_ground_scoring(scoring, *_ground_seasons(era)))
+        comparison[era] = {
+            "seasons": label, **{key: row[key] for key in ("matches", "avg_first_innings", "chase_win_pct")},
+            **rates, "pace_econ": row["pace_economy"], "spin_econ": row["spin_economy"],
+        }
+    pre, impact = comparison["pre_impact"], comparison["impact_sub"]
+    for shift, key in (("rpo_shift", "overall_rpo"), ("relative_pitch_shift", "rpo_vs_league")):
+        comparison[shift] = rnd(impact[key] - pre[key]) if pre and impact and None not in (pre[key], impact[key]) else None
+    return comparison
+
+
 @lru_cache(maxsize=64)
-def ground_detail(venue: str) -> dict[str, Any] | None:
-    summary = next((g for g in grounds_list() if g["venue_canonical"] == venue), None)
-    if summary is None:
-        lowered = venue.strip().lower()
-        summary = next((g for g in grounds_list() if g["venue_canonical"].lower() == lowered), None)
+def ground_detail(venue: str, era: str = "all") -> dict[str, Any] | None:
+    start, end = _ground_seasons(era)
+    lowered = venue.strip().lower()
+    rows = grounds_list() if era == "all" else grounds_list(era)
+    summary = next((g for g in rows if g["venue_canonical"].lower() == lowered), None)
     if summary is None:
         return None
     venue = summary["venue_canonical"]
     summary = dict(summary)
+    match_where = f"venue_canonical = ? AND {GROUND_SEASONS}"
+    match_params = [venue, start, end]
+    f = Filters(ground=venue, season_from=start, season_to=end)
+    delivery_where, delivery_params = f.where()
+    by_venue, league_rpo = _ground_season_scoring()
+    scoring = by_venue.get(venue, {})
     hi = query_one(
-        """SELECT runs, team, season, match_id FROM (
-               SELECT innings1_runs AS runs, innings1_team AS team, season, match_id FROM matches WHERE venue_canonical = ?
+        f"""SELECT runs, team, season, match_id FROM (
+               SELECT innings1_runs AS runs, innings1_team AS team, season, match_id FROM matches WHERE {match_where}
                UNION ALL
-               SELECT innings2_runs, innings2_team, season, match_id FROM matches WHERE venue_canonical = ?)
+               SELECT innings2_runs, innings2_team, season, match_id FROM matches WHERE {match_where})
            WHERE runs IS NOT NULL ORDER BY runs DESC LIMIT 1""",
-        [venue, venue],
+        match_params * 2,
     )
     summary["highest_total"] = hi
     season_trend = query(
         f"""
         WITH m AS (
             SELECT season, count(*) AS matches,
-                   round(avg(innings1_runs) FILTER (WHERE result_type <> 'no result'), 1) AS avg_first_innings_score,
+                   avg(innings1_runs) FILTER (WHERE result_type <> 'no result') AS first_innings,
                    round(avg(innings2_runs) FILTER (WHERE result_type <> 'no result'), 1) AS avg_second_innings_score,
                    round(100.0 * count(*) FILTER (WHERE winner = innings2_team AND result_type IN ('runs', 'wickets'))
                          / nullif(count(*) FILTER (WHERE result_type IN ('runs', 'wickets')), 0), 1) AS chase_win_pct
-            FROM matches WHERE venue_canonical = ? GROUP BY season
-        ), d AS (
-            SELECT season, round(6.0 * sum(runs_total) / nullif(sum(CAST(is_legal_ball AS INT)), 0), 2) AS run_rate
-            FROM deliveries WHERE {STD} AND venue_canonical = ? GROUP BY season
+            FROM matches WHERE {match_where} GROUP BY season
+        ), league AS (
+            SELECT season, avg(innings1_runs) FILTER (WHERE result_type <> 'no result') AS first_innings
+            FROM matches GROUP BY season
         )
-        SELECT m.*, d.run_rate FROM m LEFT JOIN d USING (season) ORDER BY season
+        SELECT m.season, m.matches, round(m.first_innings, 1) AS avg_first_innings_score,
+               m.avg_second_innings_score, m.chase_win_pct,
+               round(league.first_innings, 1) AS league_avg_first_innings,
+               round(m.first_innings - league.first_innings, 1) AS first_innings_vs_league
+        FROM m JOIN league USING (season) ORDER BY m.season
         """,
-        [venue, venue],
+        match_params,
     )
+    for row in season_trend:
+        season = row["season"]
+        point = scoring.get(season, {})
+        rates = _ground_rates([point] if point else [])
+        row.update(
+            run_rate=rates["overall_rpo"], league_rpo=league_rpo.get(season), rpo_vs_league=rates["rpo_vs_league"],
+            pace_econ=rnd(point.get("pace_econ")), spin_econ=rnd(point.get("spin_econ")),
+            era_tag="Pre-Impact Sub" if season < IMPACT_SUB_START else "Impact Sub Era",
+        )
     phase_rows = query(
         f"""
         SELECT phase, innings,
@@ -565,10 +673,10 @@ def ground_detail(venue: str) -> dict[str, Any] | None:
                round(sum(CAST(is_wicket AS INT))::DOUBLE / nullif(count(DISTINCT match_id), 0), 2) AS wickets_per_match,
                round(100.0 * sum(CAST(is_four OR is_six AS INT)) / nullif(sum(CAST(is_batter_ball AS INT)), 0), 2) AS boundary_pct,
                round(100.0 * sum(CAST(is_dot AS INT)) / nullif(sum(CAST(is_legal_ball AS INT)), 0), 2) AS dot_pct
-        FROM deliveries WHERE {STD} AND venue_canonical = ?
+        FROM deliveries WHERE {delivery_where}
         GROUP BY phase, innings
         """,
-        [venue],
+        delivery_params,
     )
     order = {p: i for i, p in enumerate(PHASES)}
     phase_rows.sort(key=lambda r: (order.get(r["phase"], 9), r["innings"]))
@@ -579,10 +687,10 @@ def ground_detail(venue: str) -> dict[str, Any] | None:
                sum(CAST(is_bowler_wicket AS INT)) AS wickets,
                sum(CAST(is_legal_ball AND runs_batter = 0 AS INT)) AS dots,
                sum(CAST(is_four OR is_six AS INT)) AS boundaries
-        FROM deliveries WHERE {STD} AND venue_canonical = ? AND bowling_category IN ('Pace', 'Spin')
+        FROM deliveries WHERE {delivery_where} AND bowling_category IN ('Pace', 'Spin')
         GROUP BY bowling_category ORDER BY bowling_category
         """,
-        [venue],
+        delivery_params,
     )
     tot_balls = sum(c["balls"] for c in cats) or 0
     tot_wk = sum(c["wickets"] for c in cats) or 0
@@ -604,7 +712,6 @@ def ground_detail(venue: str) -> dict[str, Any] | None:
             "wicket_share_pct": rnd(100.0 * c["wickets"] / tot_wk, 1) if tot_wk else None,
         })
     min_balls = 100 if summary["matches"] >= 20 else 30
-    f = Filters(ground=venue)
     bsql, bparams = batting_sql(AggSpec(filters=f))
     top_batters = query(
         f"""SELECT p.full_name, p.name, p.batting_hand, t.innings AS matches, t.*
@@ -632,6 +739,7 @@ def ground_detail(venue: str) -> dict[str, Any] | None:
         "pace_vs_spin": pace_vs_spin,
         "top_batters": top_batters,
         "top_bowlers": top_bowlers,
+        "era_comparison": _ground_era_comparison(venue, scoring),
     }
 
 

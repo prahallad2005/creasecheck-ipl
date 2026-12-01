@@ -570,6 +570,88 @@ def cmd_ground(args: argparse.Namespace, style: Style) -> int:
     return EXIT_OK
 
 
+def cmd_pacing(args: argparse.Namespace, style: Style) -> int:
+    from api import main as api
+
+    player, _ = _resolve_player(" ".join(args.name), role="batter")
+    pacing = api.pacing_player(player["player_id"])
+    if args.json:
+        _emit_json(pacing)
+        return EXIT_OK
+    metrics = [
+        ["True SR", _signed(pacing["true_sr_delta"])],
+        ["True Avg", _signed(pacing["true_avg_delta"])],
+        ["True Boundary (pp)", _signed(pacing["true_boundary_delta"])],
+        ["True Dot (pp)", _signed(pacing["true_dot_delta"])],
+        ["NBSR", _num(pacing["nbsr"])],
+        ["Quadrant", pacing["kimber_quadrant"]],
+    ]
+    buckets = [
+        [row["bucket"], _int(row["balls"]), _num(row["sr"]), _num(row["expected_sr"]),
+         _signed(row["true_sr_delta"]), _num(row["boundary_pct"]), _num(row["dot_pct"])]
+        for row in pacing["buckets"]
+    ]
+    print("\n".join([
+        style(pacing["full_name"], "bold"),
+        _section("JARROD KIMBER PACING", style),
+        _table(["<", "<"], metrics, style),
+        _section("BALLS-FACED PACING", style),
+        _table(["<Bucket", "Balls", "SR", "Expected SR", "True SR", "Boundary %", "Dot %"], buckets, style),
+    ]))
+    return EXIT_OK
+
+
+def cmd_simulate(args: argparse.Namespace, style: Style) -> int:
+    from api import main as api
+    from api.schemas import SimulateMatchRequest
+
+    payload = api.simulator_presets()
+    presets = payload["presets"]
+    if args.list_presets:
+        if args.json:
+            _emit_json(payload)
+        else:
+            print(_table(["#", "<Preset", "<Venue"], [
+                [str(i), p["name"], p["venue_canonical"]] for i, p in enumerate(presets)
+            ], style))
+        return EXIT_OK
+    if not 0 <= args.preset < len(presets):
+        raise UsageError(f"unknown preset {args.preset}. Use --list-presets to see the available presets.")
+    preset = presets[args.preset]
+    venue = _resolve_ground(args.venue) if args.venue is not None else preset["venue_canonical"]
+    result = api.simulator_match(SimulateMatchRequest(**(
+        preset | {"venue_canonical": venue, "era": args.era, "n_sims": args.sims}
+    )))
+    if args.json:
+        _emit_json(result)
+        return EXIT_OK
+
+    sides = [result["team1"], result["team2"]]
+    percentiles = ("p10_score", "p25_score", "median_score", "p75_score", "p90_score")
+    scores = [
+        [side["name"], _pct(side["win_prob"]), _num(side["avg_score"]), *(_num(side[k]) for k in percentiles)]
+        for side in sides
+    ]
+    batting, bowling = [], []
+    for side in sides:
+        batters = sorted(side["batting_projections"], key=lambda p: p["avg_runs"], reverse=True)[:3]
+        bowlers = sorted(side["bowling_projections"], key=lambda p: p["avg_wickets"], reverse=True)[:3]
+        batting.extend([side["name"], p["full_name"], _num(p["avg_runs"]), _num(p["projected_sr"])] for p in batters)
+        bowling.extend([side["name"], p["full_name"], _num(p["avg_wickets"]), _num(p["projected_econ"])] for p in bowlers)
+    print("\n".join([
+        style(preset["name"], "bold"),
+        f"{result['venue_canonical']} | {result['era']} | {_int(result['n_sims'])} simulations",
+        _section("WIN PROBABILITIES AND SCORE DISTRIBUTIONS", style),
+        _table(["<Team", "Win %", "Avg", "P10", "P25", "Median", "P75", "P90"], scores, style),
+        f"Tie probability  {_pct(result['tie_prob'])}%",
+        _section("TOP PROJECTED BATTERS", style),
+        _table(["<Team", "<Batter", "Avg runs", "SR"], batting, style),
+        _section("TOP PROJECTED BOWLERS", style),
+        _table(["<Team", "<Bowler", "Avg wickets", "Economy"], bowling, style),
+    ]))
+    return EXIT_OK
+
+
 # --------------------------------------------------------------------------- argument parsing
 
 
@@ -649,6 +731,19 @@ def build_parser() -> argparse.ArgumentParser:
                              description="Scoring, chasing and pace-versus-spin record at a ground, with its top players.")
     ground.add_argument("name", nargs="+", help='venue name, city or nickname, e.g. "wankhede"')
     ground.set_defaults(run=cmd_ground)
+
+    pacing = subs.add_parser("pacing", parents=[common], help="Jarrod Kimber pacing profile for a batter")
+    pacing.add_argument("name", nargs="+", help="batter name, nickname or player id")
+    pacing.set_defaults(run=cmd_pacing)
+
+    simulate = subs.add_parser("simulate", parents=[common], help="simulate a curated IPL match")
+    simulate.add_argument("--preset", type=int, default=0, metavar="N", help="preset number (default 0)")
+    simulate.add_argument("--venue", metavar="NAME", help="override the preset venue")
+    simulate.add_argument("--era", choices=["impact_sub", "pre_impact_sub", "all_time"], default="impact_sub")
+    simulate.add_argument("--sims", type=_bounded_int(100, 5000), default=1000, metavar="N",
+                          help="number of simulations (default 1000)")
+    simulate.add_argument("--list-presets", action="store_true", help="show the available presets")
+    simulate.set_defaults(run=cmd_simulate)
     return parser
 
 

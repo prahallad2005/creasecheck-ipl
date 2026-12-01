@@ -74,6 +74,32 @@ class RecommendBowlerRequest(BaseModel):
         return self
 
 
+SimulationEra = Literal["impact_sub", "pre_impact_sub", "all_time"]
+
+
+class SimulateMatchRequest(BaseModel):
+    team1_name: str = Field(min_length=1)
+    team1_batters: list[str] = Field(min_length=7, max_length=11)
+    team1_bowlers: list[str] = Field(min_length=5, max_length=7)
+    team2_name: str = Field(min_length=1)
+    team2_batters: list[str] = Field(min_length=7, max_length=11)
+    team2_bowlers: list[str] = Field(min_length=5, max_length=7)
+    venue_canonical: str = Field(min_length=1)
+    era: SimulationEra = "impact_sub"
+    n_sims: int = Field(2000, ge=100, le=5000)
+    seed: int = Field(42, ge=0)
+
+
+class EntryPointRequest(BaseModel):
+    batter_id: str = Field(min_length=1)
+    venue_canonical: str = Field(min_length=1)
+    opposition_bowler_ids: list[str] | None = Field(None, max_length=11)
+    innings: Literal[1, 2] = 1
+    era: SimulationEra = "impact_sub"
+    n_sims: int = Field(1000, ge=100, le=3000)
+    seed: int = Field(42, ge=0)
+
+
 # --------------------------------------------------------------------------- responses
 
 
@@ -81,6 +107,7 @@ class HealthResponse(BaseModel):
     status: str
     manifest: dict[str, Any] | None
     models_ready: bool
+    jev_enabled: bool
 
 
 class MetaFilters(BaseModel):

@@ -1,21 +1,52 @@
-import { useMemo, useState } from "react";
-import { Bar, BarChart, CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { ArrowLeft, MapPin, Search, Trophy } from "lucide-react";
-import { AsyncBlock, C, Card, ChartLegend, DataTable, EmptyState, PageHeader, Pill, SectionTitle, Skeleton, SkeletonCard, SkeletonRows, Stat, axisProps, cx, inputCls, tooltipProps, type Column } from "../components/ui";
-import { api } from "../lib/api";
-import { fmtInt, fmtNum, fmtPct, isNum } from "../lib/format";
+import { useMemo, useState, type ReactNode } from "react";
+import { Bar, BarChart, CartesianGrid, Cell, Legend, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { ArrowLeft, ArrowRight, History, MapPin, Search, TrendingUp, Trophy } from "lucide-react";
+import { AsyncBlock, C, Card, ChartLegend, DataTable, EmptyState, ErrorBanner, PageHeader, Pill, SectionTitle, Segmented, Skeleton, SkeletonCard, SkeletonRows, Stat, axisProps, cx, inputCls, tooltipProps, type Column } from "../components/ui";
+import { ApiError, api } from "../lib/api";
+import { fmtInt, fmtNum, fmtPct, fmtSigned, isNum } from "../lib/format";
 import { useAsync } from "../lib/hooks";
 import { href, navigate, type Route } from "../lib/router";
-import type { GroundDetail, GroundPaceSpin, GroundRow, GroundTopPlayer } from "../types/api";
+import type { GroundDetail, GroundEra, GroundEraBlock, GroundEraComparison, GroundPaceSpin, GroundRow, GroundTopPlayer } from "../types/api";
 import { PHASES } from "../types/api";
+
+/** The Impact Player substitute rule arrived in IPL 2023. */
+const IMPACT_SUB_START = 2023;
+
+const ERA_OPTIONS: { value: GroundEra; label: string }[] = [
+  { value: "all", label: "All-Time 2008–26" },
+  { value: "pre_impact", label: "Pre-Impact Sub 2008–22" },
+  { value: "impact_sub", label: "Impact Sub Era 2023–26" },
+];
+
+function parseEra(v: string | null): GroundEra {
+  return v === "pre_impact" || v === "impact_sub" ? v : "all";
+}
 
 export default function GroundsPage({ route }: { route: Route }) {
   const venue = route.rest[0];
-  return venue ? <GroundDetailView venue={venue} /> : <GroundDirectory />;
+  const [era, setEraState] = useState<GroundEra>(() => parseEra(route.query.get("era")));
+  // Keep the era in the URL so a shared link opens on the same era, without a
+  // hashchange (which would scroll to the top on every toggle).
+  const setEra = (e: GroundEra) => {
+    setEraState(e);
+    window.history.replaceState(null, "", href("grounds", venue ? [venue] : [], { era: e === "all" ? undefined : e }));
+  };
+  return venue ? <GroundDetailView key={venue} venue={venue} era={era} setEra={setEra} /> : <GroundDirectory era={era} setEra={setEra} />;
 }
 
-function GroundDirectory() {
-  const grounds = useAsync((s) => api.grounds(s), "grounds");
+function EraToggle({ era, setEra }: { era: GroundEra; setEra: (e: GroundEra) => void }) {
+  return <Segmented size="sm" value={era} onChange={setEra} options={ERA_OPTIONS} />;
+}
+
+/** Positive = runs come faster than the league in the same seasons (a batting track). */
+function RpoVsLeagueBadge({ v, className }: { v: number | null | undefined; className?: string }) {
+  if (!isNum(v)) return <span className="text-muted">—</span>;
+  const tone = v >= 0.15 ? "bg-turf-soft text-turf" : v <= -0.15 ? "bg-crimson-soft text-crimson" : "bg-slate-100 text-slate-600";
+  return <span className={cx("num inline-block rounded px-1.5 py-0.5 text-[11px] font-semibold", tone, className)}>{fmtSigned(v, 2)}</span>;
+}
+
+function GroundDirectory({ era, setEra }: { era: GroundEra; setEra: (e: GroundEra) => void }) {
+  const grounds = useAsync((s) => api.grounds(era, s), `grounds-${era}`);
   const [q, setQ] = useState("");
   const [minMatches, setMinMatches] = useState(10);
 
@@ -38,6 +69,8 @@ function GroundDirectory() {
     },
     { key: "matches", label: "Matches", align: "right", sortValue: (r) => r.matches, render: (r) => fmtInt(r.matches) },
     { key: "avg1", label: "Avg 1st inns", align: "right", sortValue: (r) => r.avg_first_innings_score, render: (r) => <span className="font-semibold text-ink">{fmtNum(r.avg_first_innings_score, 0)}</span> },
+    { key: "rpo", label: "Overall RPO", align: "right", sortValue: (r) => r.overall_rpo, render: (r) => fmtNum(r.overall_rpo, 2) },
+    { key: "vsl", label: "vs League", align: "right", sortValue: (r) => r.rpo_vs_league, render: (r) => <RpoVsLeagueBadge v={r.rpo_vs_league} /> },
     { key: "chase", label: "Chase win %", align: "right", sortValue: (r) => r.chase_win_pct, render: (r) => <PctCell v={r.chase_win_pct} /> },
     { key: "toss", label: "Toss → field %", align: "right", sortValue: (r) => r.toss_field_pct, render: (r) => fmtPct(r.toss_field_pct, 0) },
     { key: "pace", label: "Pace econ", align: "right", sortValue: (r) => r.pace_economy, render: (r) => <span style={{ color: C.pace }}>{fmtNum(r.pace_economy, 2)}</span> },
@@ -60,8 +93,16 @@ function GroundDirectory() {
 
   return (
     <div>
-      <PageHeader eyebrow="Grounds" title="Venue intelligence" subtitle="How each IPL ground plays: par scores, chasing bias, what captains do at the toss, and whether pace or spin goes for less." />
+      <PageHeader
+        eyebrow="Grounds"
+        title="Venue intelligence"
+        subtitle="How each IPL ground plays: par scores, chasing bias, what captains do at the toss, and whether pace or spin goes for less. 'vs League' is the ground's runs per over minus the league's in the same seasons, so a ground isn't flattered by hosting high-scoring years."
+      />
       <Card className="mb-4">
+        <div className="mb-3 flex flex-wrap items-center gap-2">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">Era</span>
+          <EraToggle era={era} setEra={setEra} />
+        </div>
         <div className="flex flex-wrap items-end gap-3">
           <label className="relative min-w-[220px] flex-1">
             <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-muted" />
@@ -93,7 +134,13 @@ function GroundDirectory() {
           return rows.length === 0 ? (
             <EmptyState title="No grounds match" hint="Lower the minimum matches or clear the filter." />
           ) : (
-            <DataTable rows={rows} columns={cols} rowKey={(r) => r.venue_canonical} initialSort="matches" onRowClick={(r) => navigate("grounds", [r.venue_canonical])} />
+            <DataTable
+              rows={rows}
+              columns={cols}
+              rowKey={(r) => r.venue_canonical}
+              initialSort="matches"
+              onRowClick={(r) => navigate("grounds", [r.venue_canonical], { era: era === "all" ? undefined : era })}
+            />
           );
         }}
       </AsyncBlock>
@@ -107,15 +154,33 @@ function PctCell({ v }: { v: number | null | undefined }) {
   return <span className={tone}>{fmtPct(v, 0)}</span>;
 }
 
-function GroundDetailView({ venue }: { venue: string }) {
-  const detail = useAsync((s) => api.ground(venue, s), venue);
+function GroundDetailView({ venue, era, setEra }: { venue: string; era: GroundEra; setEra: (e: GroundEra) => void }) {
+  const detail = useAsync((s) => api.ground(venue, era, s), `${venue}|${era}`);
+  // A ground with no matches in the chosen era answers 404; offer the way back instead of a dead end.
+  const emptyEra = detail.error instanceof ApiError && detail.error.kind === "not_found" && era !== "all";
   return (
     <div className="space-y-5">
-      <a href={href("grounds")} className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-muted hover:text-ink">
-        <ArrowLeft size={15} /> All grounds
-      </a>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <a href={href("grounds", [], { era: era === "all" ? undefined : era })} className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-muted hover:text-ink">
+          <ArrowLeft size={15} /> All grounds
+        </a>
+        <EraToggle era={era} setEra={setEra} />
+      </div>
+      {emptyEra ? (
+        <EmptyState
+          icon={<History size={22} />}
+          title="No IPL matches here in this era"
+          hint={
+            <button onClick={() => setEra("all")} className="mt-1 font-semibold text-turf hover:underline">
+              Show all-time instead
+            </button>
+          }
+        />
+      ) : detail.error != null && !detail.data ? (
+        <ErrorBanner error={detail.error} onRetry={detail.reload} />
+      ) : (
       <AsyncBlock
-        state={detail}
+        state={{ ...detail, error: null }}
         skeleton={
           <div className="space-y-5">
             <Card>
@@ -135,6 +200,7 @@ function GroundDetailView({ venue }: { venue: string }) {
       >
         {(d) => <GroundBody d={d} />}
       </AsyncBlock>
+      )}
     </div>
   );
 }
@@ -206,6 +272,10 @@ function GroundBody({ d }: { d: GroundDetail }) {
           </div>
         )}
       </Card>
+
+      {d.era_comparison && (d.era_comparison.pre_impact || d.era_comparison.impact_sub) && <EraComparisonCard c={d.era_comparison} />}
+
+      <PitchEvolutionStudio seasons={seasons} />
 
       <div className="grid gap-5 lg:grid-cols-2">
         <Card>
@@ -281,6 +351,134 @@ function GroundBody({ d }: { d: GroundDetail }) {
         <TopPlayers title="Top bowlers here" rows={d.top_bowlers} kind="bowl" />
       </div>
     </>
+  );
+}
+
+function EraBlockCol({ title, b, tone }: { title: string; b: GroundEraBlock | null; tone: "slate" | "turf" }) {
+  return (
+    <div className={cx("rounded-xl border p-4", tone === "turf" ? "border-turf/25 bg-turf-soft/40" : "border-hair bg-chalk")}>
+      <div className="flex items-center justify-between">
+        <span className={cx("text-[11px] font-semibold uppercase tracking-wider", tone === "turf" ? "text-turf" : "text-muted")}>{title}</span>
+        {b && <span className="num text-[11px] text-muted">{b.seasons} · {fmtInt(b.matches)} matches</span>}
+      </div>
+      {!b ? (
+        <div className="mt-3 text-sm text-muted">No matches in this era.</div>
+      ) : (
+        <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3">
+          <MiniStat label="Ground RPO" value={fmtNum(b.overall_rpo, 2)} />
+          <MiniStat label="League RPO" value={fmtNum(b.league_rpo, 2)} />
+          <MiniStat label="vs League" value={<RpoVsLeagueBadge v={b.rpo_vs_league} className="text-[13px]" />} />
+          <MiniStat label="Avg 1st inns" value={fmtNum(b.avg_first_innings, 0)} />
+          <MiniStat label="Chase win %" value={fmtPct(b.chase_win_pct, 0)} />
+          <MiniStat label="Pace / spin econ" value={`${fmtNum(b.pace_econ, 2)} / ${fmtNum(b.spin_econ, 2)}`} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function MiniStat({ label, value }: { label: string; value: ReactNode }) {
+  return (
+    <div>
+      <div className="text-[10.5px] font-semibold uppercase tracking-wider text-muted">{label}</div>
+      <div className="num mt-0.5 text-[17px] font-semibold text-ink">{value}</div>
+    </div>
+  );
+}
+
+function EraComparisonCard({ c }: { c: GroundEraComparison }) {
+  const rel = c.relative_pitch_shift;
+  const verdict = !isNum(rel)
+    ? null
+    : rel >= 0.15
+      ? "Plays flatter than the rest of the league did after the rule change"
+      : rel <= -0.15
+        ? "Held back relative to the league after the rule change"
+        : "Moved in step with the league";
+  return (
+    <Card>
+      <SectionTitle
+        icon={<History size={16} />}
+        title="Pre-Impact vs Impact Sub era"
+        subtitle="Raw shift is how much faster runs come here now. Relative shift strips out the league-wide jump, so it shows whether the ground itself changed."
+      />
+      <div className="grid gap-4 lg:grid-cols-[1fr_auto_1fr]">
+        <EraBlockCol title="Pre-Impact Sub" b={c.pre_impact} tone="slate" />
+        <div className="flex flex-row items-center justify-center gap-6 lg:flex-col lg:gap-4 lg:px-2">
+          <div className="text-center">
+            <div className="text-[10.5px] font-semibold uppercase tracking-wider text-muted">Raw RPO shift</div>
+            <div className={cx("num mt-0.5 text-2xl font-bold", isNum(c.rpo_shift) && c.rpo_shift > 0 ? "text-amber" : "text-ink")}>{fmtSigned(c.rpo_shift, 2)}</div>
+          </div>
+          <ArrowRight size={18} className="hidden text-muted lg:block lg:rotate-0" />
+          <div className="text-center">
+            <div className="text-[10.5px] font-semibold uppercase tracking-wider text-muted">Relative pitch shift</div>
+            <div className={cx("num mt-0.5 text-2xl font-bold", !isNum(rel) ? "text-ink" : rel >= 0.15 ? "text-turf" : rel <= -0.15 ? "text-crimson" : "text-ink")}>{fmtSigned(rel, 2)}</div>
+          </div>
+        </div>
+        <EraBlockCol title="Impact Sub Era" b={c.impact_sub} tone="turf" />
+      </div>
+      {verdict && <p className="mt-4 text-[13px] text-ink-soft">{verdict}.</p>}
+    </Card>
+  );
+}
+
+function PitchEvolutionStudio({ seasons }: { seasons: GroundDetail["season_trend"] }) {
+  const data = seasons.filter((s) => isNum(s.run_rate) || isNum(s.league_rpo));
+  const rel = seasons.filter((s) => isNum(s.rpo_vs_league));
+  const years = data.map((s) => s.season);
+  const showRule = years.length > 0 && Math.min(...years) <= IMPACT_SUB_START && Math.max(...years) >= IMPACT_SUB_START;
+  if (data.length === 0) return null;
+  return (
+    <Card>
+      <SectionTitle
+        icon={<TrendingUp size={16} />}
+        title="Pitch Evolution Studio"
+        subtitle="Has the ground changed, or has the whole league? The left chart puts its runs per over beside the league's each season; the right shows the gap."
+      />
+      <div className="grid gap-5 lg:grid-cols-2">
+        <div>
+          <div className="mb-2 flex items-center justify-between">
+            <span className="text-[12px] font-semibold text-ink-soft">Ground RPO vs season league RPO</span>
+            <ChartLegend items={[{ label: "This ground", color: C.turf }, { label: "League", color: C.slate, dashed: true }]} />
+          </div>
+          <ResponsiveContainer width="100%" height={250}>
+            <LineChart data={data} margin={{ top: 18, right: 12, bottom: 0, left: -12 }}>
+              <CartesianGrid vertical={false} stroke={C.grid} />
+              <XAxis dataKey="season" type="number" domain={["dataMin", "dataMax"]} allowDecimals={false} tickCount={Math.min(data.length, 10)} {...axisProps} />
+              <YAxis {...axisProps} domain={["auto", "auto"]} />
+              <Tooltip {...tooltipProps} labelFormatter={(l) => `Season ${l}`} formatter={(v, n) => [fmtNum(Number(v), 2), n === "run_rate" ? "Ground RPO" : "League RPO"]} />
+              {showRule && <ReferenceLine x={IMPACT_SUB_START} stroke={C.amber} strokeDasharray="4 4" label={{ value: "Impact Sub", position: "top", fill: C.amber, fontSize: 11, fontWeight: 600 }} />}
+              <Line type="monotone" dataKey="league_rpo" stroke={C.slate} strokeWidth={1.75} strokeDasharray="5 4" dot={false} connectNulls isAnimationActive={false} />
+              <Line type="monotone" dataKey="run_rate" stroke={C.turf} strokeWidth={2.5} dot={{ r: 3, fill: C.turf }} connectNulls isAnimationActive={false} />
+            </LineChart>
+          </ResponsiveContainer>
+        </div>
+        <div>
+          <div className="mb-2 flex items-center justify-between">
+            <span className="text-[12px] font-semibold text-ink-soft">Relative Pitch Index (ground − league RPO)</span>
+            <ChartLegend items={[{ label: "Batting-friendly", color: C.turf }, { label: "Bowler-friendly", color: C.crimson }]} />
+          </div>
+          {rel.length === 0 ? (
+            <EmptyState title="No league comparison available" />
+          ) : (
+            <ResponsiveContainer width="100%" height={250}>
+              <BarChart data={rel} margin={{ top: 18, right: 12, bottom: 0, left: -12 }}>
+                <CartesianGrid vertical={false} stroke={C.grid} />
+                <XAxis dataKey="season" {...axisProps} />
+                <YAxis {...axisProps} tickFormatter={(v) => fmtSigned(Number(v), 1)} />
+                <Tooltip {...tooltipProps} labelFormatter={(l) => `Season ${l}`} formatter={(v) => [fmtSigned(Number(v), 2), "vs league RPO"]} />
+                <ReferenceLine y={0} stroke={C.baseline} />
+                <Bar dataKey="rpo_vs_league" radius={[4, 4, 0, 0]} isAnimationActive={false}>
+                  {rel.map((s) => (
+                    <Cell key={s.season} fill={(s.rpo_vs_league ?? 0) >= 0 ? C.turf : C.crimson} fillOpacity={s.season >= IMPACT_SUB_START ? 1 : 0.7} />
+                  ))}
+                </Bar>
+              </BarChart>
+            </ResponsiveContainer>
+          )}
+        </div>
+      </div>
+    </Card>
   );
 }
 

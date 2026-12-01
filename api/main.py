@@ -6,6 +6,7 @@ Run: ``uv run uvicorn api.main:app --reload --port 8000``
 from __future__ import annotations
 
 import dataclasses
+import json
 import logging
 from typing import Any
 from urllib.parse import unquote
@@ -15,13 +16,18 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 
+from models.jev_router import jev_enabled
+
 from . import compare as cmp
 from . import queries as q
 from . import teams as tm
 from .batch_claims import fact_check_batch
 from .db import DB_PATH, MANIFEST_PATH, METRICS_PATH, DatabaseUnavailable, dumps, read_json
 from .model_registry import ModelUnavailable, models_ready, registry
-from .schemas import BatchFactCheckRequest, FactCheckRequest, RecommendBowlerRequest, WinProbRequest
+from .schemas import (
+    BatchFactCheckRequest, EntryPointRequest, FactCheckRequest, RecommendBowlerRequest,
+    SimulateMatchRequest, WinProbRequest,
+)
 from .search import search as run_search
 
 log = logging.getLogger("creasecheck.api")
@@ -134,6 +140,7 @@ def health() -> dict[str, Any]:
         "manifest": manifest,
         "models_ready": models_ready(),
         "database_ready": DB_PATH.exists(),
+        "jev_enabled": jev_enabled(),
     }
 
 
@@ -216,18 +223,67 @@ def player_profile(
 
 
 @app.get("/api/grounds")
-def grounds() -> dict[str, Any]:
-    rows = q.grounds_list()
+def grounds(era: str = "all", season_from: int | None = None, season_to: int | None = None) -> dict[str, Any]:
+    rows = q.grounds_list(era, season_from, season_to)
     return {"total": len(rows), "grounds": rows}
 
 
 @app.get("/api/grounds/{venue_canonical:path}")
-def ground_detail(venue_canonical: str) -> dict[str, Any]:
+def ground_detail(venue_canonical: str, era: str = "all") -> dict[str, Any]:
     venue = unquote(venue_canonical)
-    detail = q.ground_detail(venue)
+    detail = q.ground_detail(venue, era)
     if detail is None:
         raise HTTPException(404, detail=f"Unknown ground '{venue}'")
     return detail
+
+
+# --------------------------------------------------------------------------- pacing and simulation
+
+
+@app.get("/api/pacing/leaderboard")
+def pacing_leaderboard(
+    sort: str = "true_sr_delta",
+    quadrant: str | None = None,
+    min_balls: int = Query(250, ge=0),
+    limit: int = Query(100, ge=1, le=500),
+) -> dict[str, Any]:
+    return _model_call("ball_sim", "get_pacing_leaderboard_page", sort, (quadrant or "").strip() or None, min_balls, limit)
+
+
+@app.get("/api/pacing/player/{player_id}")
+def pacing_player(player_id: str) -> dict[str, Any]:
+    _require_player(player_id)
+    pacing = _model_call("ball_sim", "get_player_pacing", player_id)
+    if pacing is None:
+        raise HTTPException(404, detail=f"No batting pacing data for player '{player_id}'")
+    entry_keys = ("median_entry_over", "pct_pp_entries", "pct_mid_entries", "pct_death_entries")
+    return {
+        **pacing,
+        "buckets": json.loads(pacing["buckets_json"]),
+        "entry_point_profile": {key: pacing[key] for key in entry_keys},
+    }
+
+
+@app.get("/api/simulator/presets")
+def simulator_presets() -> dict[str, Any]:
+    return {"presets": _model_call("ball_sim", "get_presets")}
+
+
+@app.post("/api/simulator/match")
+def simulator_match(req: SimulateMatchRequest) -> dict[str, Any]:
+    venue = _require_ground(req.venue_canonical)
+    for player_id in dict.fromkeys(req.team1_batters + req.team1_bowlers + req.team2_batters + req.team2_bowlers):
+        _require_player(player_id)
+    return _model_call("ball_sim", "simulate_match", **(req.model_dump() | {"venue_canonical": venue}))
+
+
+@app.post("/api/simulator/entry-point")
+def simulator_entry_point(req: EntryPointRequest) -> dict[str, Any]:
+    venue = _require_ground(req.venue_canonical)
+    _require_player(req.batter_id, "batter")
+    for bowler_id in dict.fromkeys(req.opposition_bowler_ids or []):
+        _require_player(bowler_id, "bowler")
+    return _model_call("ball_sim", "optimize_entry_point", **(req.model_dump() | {"venue_canonical": venue}))
 
 
 # --------------------------------------------------------------------------- teams

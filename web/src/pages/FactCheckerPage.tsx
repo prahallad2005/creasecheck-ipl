@@ -14,6 +14,10 @@ const EXAMPLES = [
   "Chinnaswamy is a chasing ground",
   "Scoring exploded in the Impact Player era",
   "MS Dhoni is the most clutch finisher",
+  "Rashid Khan's economy got worse since 2023",
+  "Suryakumar Yadav scores fast from ball one",
+  "Delhi Capitals choke in big matches",
+  "CSK dominate at Chepauk",
 ];
 
 /**
@@ -74,6 +78,10 @@ const CLAIM_TYPE_LABEL: Record<FactCheckResult["parsed_intent"]["claim_type"], s
   batter_vs_bowler: "Batter vs bowler",
   era_scoring_shift: "Era scoring shift",
   player_clutch_wpa: "Clutch impact (WPA)",
+  playoff_performance: "Playoff & knockout record",
+  franchise_performance: "Franchise record & rivalry",
+  player_pacing: "Innings pacing & settling",
+  player_form_shift: "Career form shift",
   unsupported: "Not a testable pattern",
 };
 
@@ -93,6 +101,8 @@ export default function FactCheckerPage({ route }: { route: Route }) {
   const reportRef = useRef<HTMLDivElement>(null);
   const ctrlRef = useRef<AbortController | null>(null);
   const featured = useAsync((s) => api.featuredClaims(s), "featured");
+  const health = useAsync((s) => api.health(s), "health");
+  const jevOn = health.data?.jev_enabled === true;
   const [mode, setMode] = useState<Mode>(route.query.get("mode") === "batch" ? "batch" : "single");
   const [batchText, setBatchText] = useState("");
   const [batch, setBatch] = useState<BatchFactCheckResponse | null>(null);
@@ -183,6 +193,14 @@ export default function FactCheckerPage({ route }: { route: Route }) {
           <div className="mb-3 inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/5 px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.16em] text-teal-200">
             <Scale size={13} /> Commentator claim fact-checker
           </div>
+          {jevOn && (
+            <div
+              className="mb-3 ml-2 inline-flex items-center gap-1.5 rounded-full border border-teal-300/30 bg-teal-300/10 px-3 py-1 text-[11px] font-semibold text-teal-200"
+              title="A TypeSafe key is set: claims are first classified by Jev, with the keyword parser as the fallback."
+            >
+              <Sparkles size={12} /> Jev semantic router on
+            </div>
+          )}
           <h1 className="text-3xl font-extrabold leading-[1.1] tracking-tight sm:text-[44px]">
             Test what the commentators say<span className="text-teal-300">.</span>
           </h1>
@@ -402,6 +420,12 @@ function VerdictReport({ r, dim, actions }: { r: FactCheckResult; dim?: boolean;
             <Pill>
               <span className="text-slate-400">read as:</span> {HYPOTHESIS_LABEL[r.parsed_intent.hypothesis] ?? r.parsed_intent.hypothesis}
             </Pill>
+            {r.parsed_intent.router === "jev" && (
+              <Pill tone="turf" className="border-turf/30">
+                <Sparkles size={11} /> Jev Semantic Router
+              </Pill>
+            )}
+            {r.parsed_intent.sarcastic && <Pill tone="amber">Sarcasm detected</Pill>}
             {entities.map(([k, v]) => (
               <Pill key={k}>
                 <span className="text-slate-400">{k.replace(/_/g, " ")}:</span> {String(v)}

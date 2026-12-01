@@ -3,9 +3,9 @@ import { useEffect, useState } from "react";
 /**
  * Minimal hash router: `#/players/abc123?ground=...`.
  * Hash routing keeps deep links working under `vite preview` and any static host
- * without server rewrites, and avoids a router dependency for nine tabs.
+ * without server rewrites, and avoids a router dependency for ten tabs.
  */
-export type TabKey = "fact-check" | "players" | "compare" | "teams" | "impact" | "war-room" | "matchup" | "grounds" | "win-prob";
+export type TabKey = "fact-check" | "players" | "compare" | "teams" | "impact" | "war-room" | "matchup" | "grounds" | "win-prob" | "simulator";
 
 export interface Route {
   tab: TabKey;
@@ -14,7 +14,7 @@ export interface Route {
   query: URLSearchParams;
 }
 
-const TABS: TabKey[] = ["fact-check", "players", "compare", "teams", "impact", "war-room", "matchup", "grounds", "win-prob"];
+const TABS: TabKey[] = ["fact-check", "players", "compare", "teams", "impact", "war-room", "matchup", "grounds", "win-prob", "simulator"];
 
 export function parseHash(hash: string): Route {
   const raw = hash.replace(/^#\/?/, "");

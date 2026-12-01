@@ -25,6 +25,10 @@ Type a claim in plain English. Nicknames work (*VK*, *MSD*, *SKY*, *Chepauk*, *K
 | Chepauk is a spinners' paradise | **Unproven** | As bowled, spin goes for 7.30 an over there vs 8.52 for other styles. In the same season and phase the gap is 0.70, and it is 0.50 at other grounds: the extra 0.20 could be chance |
 | Winning the toss is a big advantage at the Wankhede | **Unproven** | Toss winners won 68 of 131 (51.9%): cannot be told apart from a coin flip |
 | MS Dhoni is the most clutch finisher | **Unproven** | +0.71 wins added in high-pressure moments (#31 of 208 batters, vs −1.75 for an average batter over 234 matches), with a 95% interval of −4.20 to +5.63 that still reaches the top tenth |
+| Suryakumar Yadav scores fast from ball one | **Confirmed** | Strike rate 137.6 in balls 1–10 vs 117.8 for peers in the same phases and seasons (p < 0.001) |
+| Rashid Khan's economy got worse since 2023 | **Confirmed** | 6.38 rose to 8.76 runs an over; still +1.37 worse even after removing the league-wide Impact Sub rise (p = 0.003) |
+| Virat Kohli's strike rate against spin improved since 2024 | **Busted** | Raw SR rose from 123.3 to 133.0, but the league rose faster — he is 11.7 worse relative to peers |
+| Delhi Capitals choke in big matches | **Partially true** | Won 2 of 11 decided playoff matches vs 62% in their league games of those same seasons |
 
 ### The five verdicts
 
@@ -54,13 +58,13 @@ Baselines are matched, not raw. "Struggles against spin" is compared within the 
 
 | Folder | What it does |
 |---|---|
-| `pipeline/` | Downloads Cricsheet data, cleans names and grounds, tags bowling styles, writes the unified database |
+| `pipeline/` | Downloads Cricsheet data, cleans names and grounds, tags bowling styles and exact playoff stages (`match_stages`), writes the unified database |
 | `data/unified/player_stats/` | **The directory itself as CSV**: every player's record `by_ground`, `by_bowling_type`, `by_innings`, `by_phase`, and `batter_vs_bowler`. Open these in Excel without running anything |
-| `models/` | The fact-checker and the models behind it |
-| `api/` | FastAPI server: search, leaderboards, franchise intelligence, player comparison & DNA, batch fact-checker, ground pages, model endpoints |
-| `cli.py` | Terminal CLI (`uv run creasecheck verify / player / matchup / impact / ground`, with `--json`) |
-| `web/` | React app with nine views: Fact-Checker (single & batch transcript), Players, Compare (6-axis DNA radar & archetypes), Teams, Impact & Clutch, War Room, Matchups, Grounds, Win Prob |
-| `tests/` | Pipeline, model, API, and CLI tests |
+| `models/` | Win probability, impact/WPA, matchups, 7-outcome ball simulator & Kimber pacing, optional Jev router, and the 17-pattern fact-checker |
+| `api/` | FastAPI server: search, leaderboards, franchise intelligence, player comparison & DNA, batch fact-checker, time-varying grounds, Kimber pacing, simulator & entry-point optimizer |
+| `cli.py` | Terminal CLI (`uv run creasecheck verify / player / matchup / impact / ground / pacing / simulate`, with `--json`) |
+| `web/` | React app with ten views: Fact-Checker (single & batch transcript), Players, Compare (6-axis DNA radar & archetypes), Teams, Impact & Clutch (with Kimber Pacing & Quadrants), Simulator (20-over Monte Carlo & Entry-Point Optimizer), War Room, Matchups, Grounds (with Pre/Post-Impact Sub pitch evolution), Win Prob |
+| `tests/` | Pipeline, model, simulator, API, and CLI tests |
 | `ARCHITECTURE.md` | Data schema, model interfaces and the API contract |
 | `LICENSE` | MIT License |
 
@@ -68,9 +72,10 @@ Baselines are matched, not raw. "Struggles against spin" is compared within the 
 
 - **Win probability** (`models/win_probability.py`): the chance each side wins from any match state, fitted with match-weighted L2-regularized **Monotone I-Spline Logistic Regression** (plus a smooth 2D monotone I-spline for expected remaining runs). Because the objective is strictly convex over a convex box constraint and $C^2$-smooth everywhere, the fit has a unique deterministic global optimum with zero monotonicity violations and no tree or isotonic step discontinuities. It is tested by training a copy on 2008-2023 and scoring that copy on 2024-2026, which it never saw; the model the app uses is then refitted on every season.
 - **Impact and clutch** (`models/impact_model.py`): credits every ball with the change in win probability it caused (Win Probability Added, WPA), and adjusts strike rates and economy rates for era, ground, phase and wickets in hand. The expected runs are scaled so that the league as a whole comes out exactly average: runs above average add up to zero across all players in each era, innings, phase and wickets-in-hand situation. Clutch WPA weights balls continuously: full weight inside the 20%-80% win-probability band (10%-90% in a death-overs chase), tapering smoothly to zero outside 10%-90% (5%-95% in a death-overs chase) so a single ball near the boundary never creates a cliff jump. A per-match ledger (`impact_match_ledger`) shows where each match's win went: the players' credits plus two small parts credited to nobody add up exactly to the result, and the test suite checks it.
+- **7-Outcome Ball Engine, Kimber Pacing & 20-Over Monte Carlo Simulator** (`models/ball_simulator.py`): models the full 7-class outcome distribution (`0, 1, 2, 3, 4, 6, W`) conditioned on phase, innings, batter settling state (`balls_faced`), wickets, venue, and bowling style — with separate **Pre-Impact Sub (2008-2022)**, **Impact Sub Era (2023-2026)**, and **All-Time** baselines plus era-specific venue multipliers (so Rajiv Gandhi International Stadium simulates ~35 runs higher in the 2023-2026 Impact Sub era than pre-2023). Runs 2,000 full 20-over matches in ~0.5s, powers the **Dynamic Entry-Point Optimizer**, and precomputes Jarrod Kimber (*Good Areas*) metrics (**True Average**, **True Boundary % vs. True Dot %** quadrant, **NBSR**, **Balls Per Boundary**, and 4-bucket **Balls-Faced Pacing Curves**).
 - **Matchups** (`models/matchup_model.py`): expected runs and dismissal chance for a batter against a bowler or bowling style.
 - **War Room** (`recommend_bowlers` in `models/impact_model.py`): given the two batters, the score and the bowlers available, ranks who should bowl the next over.
-- **Fact-checker** (`models/claim_verifier.py` + `api/batch_claims.py`): parses a single claim into one of 13 patterns and tests it, or splits a full commentary transcript into claims and scores commentator accuracy.
+- **Fact-checker** (`models/claim_verifier.py` + `api/batch_claims.py` + optional `models/jev_router.py`): parses a single claim into one of **17 patterns** (including exact Cricsheet playoffs/finals, franchise rivalries, innings pacing/settling, and league-adjusted form shifts) or scores an entire commentary transcript in batch. Runs 100% locally with zero API keys by default; optionally set `TYPESAFE_API_KEY` or `JEV_API_KEY` to enable **TypeSafe AI Jev System One** semantic/sarcasm polarity routing (falling back cleanly to deterministic parsing if offline).
 
 ## Run it
 
@@ -109,6 +114,8 @@ uv run creasecheck player "Jasprit Bumrah"
 uv run creasecheck matchup "Virat Kohli" --bowler "Jasprit Bumrah" --phase Powerplay
 uv run creasecheck impact --role batting --sort clutch_wpa --limit 10
 uv run creasecheck ground "Chepauk"
+uv run creasecheck pacing "Suryakumar Yadav"
+uv run creasecheck simulate --preset 0 --era impact_sub --sims 1000
 ```
 
 ### Tests
@@ -126,6 +133,7 @@ Each model is tested by training a copy on 2008-2023 and scoring it on 2024-2026
 |---|---|---|
 | Win probability, chasing innings | AUC 0.920, Brier 0.122 | Strong. A coin flip scores 0.25 on Brier (lower is better) |
 | Win probability, first innings | AUC 0.729, Brier 0.212 | Modest. Before the target is known there is much less to go on |
+| 7-Outcome ball simulator | 7-class log-loss 1.506 vs 1.548 league (1.511 context-only) | Beats both baselines out of sample; runs 2,000 full 20-over matches in ~0.5s |
 | Matchup model | 1-2% better than the league average at predicting a ball | Small. A single ball is mostly luck |
 
 ## Limitations
@@ -137,7 +145,7 @@ Each model is tested by training a copy on 2008-2023 and scoring it on 2024-2026
 - **Not all of a match's win is handed to players.** A match is worth one win, and two parts of it are credited to nobody; the ledger states both for every match. (1) Wides: a wide helps the batting side, but no batter earned it, so the bowler is charged and no batter is credited, about 0.077 wins a match. (2) The innings break: one model reads the first innings and a second reads the chase; their mean disagreement is essentially zero (−0.0018 wins), with a mean absolute gap of 0.052 wins.
 - **42 of the 1,243 matches get no WPA.** Innings cut short by rain, targets revised by the rain rules and abandoned matches (the 2023 final among them) are left out, because the win model assumes a full 20 overs and misreads them. Those matches still count for runs, strike rates, economy rates and the context-adjusted numbers, and WPA per match divides by the matches that were scored. A tied match counts as half a win each; the Super Over that follows is not scored.
 - **"Clutch" is one definition.** Here it weights balls continuously: full weight (1.0) inside the 20%-80% win-probability band (10%-90% in a death-overs chase), tapering linearly to zero outside 10%-90% (5%-95% in a death-overs chase). Another reasonable definition would rank players differently.
-- **The fact-checker matches patterns, not meaning.** It handles 13 kinds of claim. Anything else comes back as "not a testable pattern" rather than a guess. It reads "best finisher in the death overs" as a clutch claim over the whole innings, not the death overs alone. Whether a claim is praise or criticism is decided by keywords ("struggles", "dominates", "not good", "less effective"), so sarcasm and unusual wording can be read the wrong way round; the answer always states which way it read the claim. A surname that is also an everyday word (More, Green, Little, Hope, Deep, White, Holder, Cutting) counts as the player only with the first name or a capital letter mid-sentence, so "Kohli scores more when chasing" is not read as Kohli against Ronit More. For a bowler, "when defending" means the innings he bowls in (the second), and he is judged on runs conceded per over there, not on his batting.
+- **The fact-checker matches patterns, not meaning (unless opt-in Jev routing is enabled).** It handles 17 kinds of claim. Anything else comes back as "not a testable pattern" rather than a guess. It reads "best finisher in the death overs" as a clutch claim over the whole innings, not the death overs alone. By default (offline, zero keys), praise vs. criticism is decided by keywords ("struggles", "dominates", "not good", "less effective"), so sarcasm and unusual wording can be read the wrong way round; setting `TYPESAFE_API_KEY` or `JEV_API_KEY` enables optional **TypeSafe AI Jev** semantic/sarcasm polarity routing while keeping all statistics deterministic. The answer always states which way it read the claim. A surname that is also an everyday word (More, Green, Little, Hope, Deep, White, Holder, Cutting) counts as the player only with the first name or a capital letter mid-sentence, so "Kohli scores more when chasing" is not read as Kohli against Ronit More. For a bowler, "when defending" means the innings he bowls in (the second), and he is judged on runs conceded per over there, not on his batting.
 - **How the fact-checker counts a dismissal.** A batting average is runs divided by times out. For a claim about a batter at a ground, in a phase or in one innings, every way of getting out counts, including run-outs; the 55 of 14,655 dismissals where the batter was out before facing a ball that innings have no ball to be counted against and are left out. For a claim about a kind of bowling or one bowler, only dismissals credited to the bowler count (bowled, caught, lbw, stumped and the like), because a run-out says nothing about the bowling; the answer says so.
 - **Ball-by-ball data has no fielding positions, pitch reports or ball tracking.** "Struggles against the short ball" or "weak outside off" cannot be checked.
 - **Impact tables cover 295,557 of the 295,732 deliveries**: everything except the 175 Super Over balls. Their batting dismissal counts are lower than the main leaderboards' for some players, because they charge a dismissal only to a ball the batter faced: a run-out at the other end (up to 11 over a long career), a stumping off a wide or retiring out is not counted there.

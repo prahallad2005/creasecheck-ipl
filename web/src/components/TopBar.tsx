@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { Activity, Flame, Gauge, GitCompareArrows, MapPin, Scale, Shield, Swords, Trophy, Users } from "lucide-react";
+import { Activity, Dices, Flame, Gauge, GitCompareArrows, MapPin, Scale, Shield, Swords, Trophy, Users } from "lucide-react";
 import { api } from "../lib/api";
 import { fmtInt } from "../lib/format";
 import { useAsync } from "../lib/hooks";
@@ -17,6 +17,7 @@ export const TABS: { key: TabKey; label: string; icon: typeof Scale }[] = [
   { key: "matchup", label: "Matchups", icon: Swords },
   { key: "grounds", label: "Grounds", icon: MapPin },
   { key: "win-prob", label: "Win Prob", icon: Gauge },
+  { key: "simulator", label: "Simulator", icon: Dices },
 ];
 
 function CoveragePill() {
@@ -122,7 +123,7 @@ export function TopBar({ tab }: { tab: TabKey }) {
           />
         </div>
       </div>
-      {/* Nine tabs: on narrow screens the strip scrolls sideways instead of wrapping onto two rows. */}
+      {/* Ten tabs: on narrow screens the strip scrolls sideways instead of wrapping onto two rows. */}
       <nav className="no-scrollbar mx-auto max-w-[1320px] overflow-x-auto px-1 sm:px-4">
         <ul className="flex min-w-max gap-0 sm:gap-1">
           {TABS.map((t) => {

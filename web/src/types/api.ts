@@ -54,6 +54,8 @@ export interface HealthResponse {
   manifest: Manifest | null;
   models_ready: boolean;
   database_ready: boolean;
+  /** True when a TypeSafe key is set, so the fact-checker may route claims through Jev. */
+  jev_enabled?: boolean;
 }
 
 // ---------- GET /api/meta/filters ----------
@@ -370,7 +372,16 @@ export interface GroundRow {
   spin_economy: Num;
   spin_strike_rate: Num;
   spin_wicket_share: Num;
+  /** Runs per over across the selected era. */
+  overall_rpo: Num;
+  /** Ground RPO minus the league RPO of the same seasons (weighted by balls hosted). */
+  rpo_vs_league: Num;
+  /** Same delta over the Impact Sub era (2023–26) regardless of the selected era. */
+  recent_rpo_vs_league: Num;
 }
+
+/** Era filter for the grounds endpoints. */
+export type GroundEra = "all" | "pre_impact" | "impact_sub";
 
 export interface GroundListResponse {
   total: number;
@@ -386,6 +397,32 @@ export interface GroundSeasonPoint {
   avg_second_innings_score: Num;
   chase_win_pct: Num;
   run_rate: Num;
+  league_avg_first_innings: Num;
+  first_innings_vs_league: Num;
+  league_rpo: Num;
+  rpo_vs_league: Num;
+  pace_econ: Num;
+  spin_econ: Num;
+  era_tag: "Pre-Impact Sub" | "Impact Sub Era";
+}
+
+export interface GroundEraBlock {
+  seasons: string;
+  matches: number;
+  avg_first_innings: Num;
+  chase_win_pct: Num;
+  overall_rpo: Num;
+  league_rpo: Num;
+  rpo_vs_league: Num;
+  pace_econ: Num;
+  spin_econ: Num;
+}
+
+export interface GroundEraComparison {
+  pre_impact: GroundEraBlock | null;
+  impact_sub: GroundEraBlock | null;
+  rpo_shift: Num;
+  relative_pitch_shift: Num;
 }
 
 export interface GroundPhasePoint {
@@ -450,6 +487,7 @@ export interface GroundDetail extends GroundRow {
   pace_vs_spin: GroundPaceSpin[];
   top_batters: GroundTopPlayer[];
   top_bowlers: GroundTopPlayer[];
+  era_comparison: GroundEraComparison;
 }
 
 // ---------- GET /api/matchups ----------
@@ -566,7 +604,11 @@ export type ClaimType =
   | "bowler_in_phase"
   | "batter_vs_bowler"
   | "era_scoring_shift"
-  | "player_clutch_wpa";
+  | "player_clutch_wpa"
+  | "playoff_performance"
+  | "franchise_performance"
+  | "player_pacing"
+  | "player_form_shift";
 
 export interface ClaimMetric {
   label: string;
@@ -598,6 +640,9 @@ export interface FactCheckResult {
       [key: string]: unknown;
     };
     hypothesis: "negative" | "positive" | "null";
+    /** Which parser classified the claim: TypeSafe's Jev model or the keyword rules. */
+    router?: "jev" | "deterministic";
+    sarcastic?: boolean;
   };
   verdict: Verdict;
   confidence: Confidence;
@@ -1200,4 +1245,236 @@ export interface BatchFactCheckResponse {
   /** Testable lines dropped because the transcript went over `max_claims`. */
   segments_over_cap: string[];
   max_claims: number;
+}
+
+// ---------- GET /api/pacing/leaderboard, /api/pacing/player/{id} ----------
+
+export type KimberQuadrant = "Elite Destroyer" | "Power Hitter" | "Strike Rotator" | "Anchor / Accumulator" | "Below Par";
+export type PacingSort = "true_sr_delta" | "true_avg_delta" | "true_boundary_delta" | "true_dot_delta" | "nbsr" | "sr_b1_10" | "settling_jump_sr";
+
+export interface PacingLeaderboardParams {
+  sort?: PacingSort;
+  quadrant?: KimberQuadrant | null;
+  min_balls?: number;
+  limit?: number;
+}
+
+export interface PacingBucket {
+  bucket: "1-10" | "11-20" | "21-30" | "31+";
+  balls: number;
+  runs: number;
+  dismissals: number;
+  sr: Num;
+  expected_sr: Num;
+  true_sr_delta: Num;
+  boundary_pct: Num;
+  dot_pct: Num;
+  dismissal_pct: Num;
+}
+
+/** One batter's context-adjusted pacing row (models/ball_simulator.py `_pacing_table`). Deltas are actual minus expected. */
+export interface PacingRow {
+  player_id: string;
+  full_name: string;
+  name: string;
+  batting_hand: string | null;
+  innings: number;
+  balls: number;
+  runs: number;
+  dismissals: number;
+  raw_sr: Num;
+  expected_sr: Num;
+  true_sr_delta: Num;
+  raw_avg: Num;
+  expected_avg: Num;
+  true_avg_delta: Num;
+  raw_boundary_pct: Num;
+  expected_boundary_pct: Num;
+  true_boundary_delta: Num;
+  raw_dot_pct: Num;
+  expected_dot_pct: Num;
+  true_dot_delta: Num;
+  nbsr: Num;
+  balls_per_boundary: Num;
+  kimber_quadrant: KimberQuadrant;
+  median_entry_over: Num;
+  pct_pp_entries: Num;
+  pct_mid_entries: Num;
+  pct_death_entries: Num;
+  sr_b1_10: Num;
+  true_sr_b1_10: Num;
+  balls_b1_10: number;
+  sr_b11_20: Num;
+  true_sr_b11_20: Num;
+  balls_b11_20: number;
+  sr_b21_30: Num;
+  true_sr_b21_30: Num;
+  balls_b21_30: number;
+  sr_b31_plus: Num;
+  true_sr_b31_plus: Num;
+  balls_b31_plus: number;
+  settling_jump_sr: Num;
+  buckets_json: string;
+}
+
+export interface PacingLeaderboardResponse {
+  sort: PacingSort;
+  quadrant: KimberQuadrant | null;
+  min_balls: number;
+  total: number;
+  players: PacingRow[];
+}
+
+export interface PlayerPacing extends PacingRow {
+  buckets: PacingBucket[];
+  entry_point_profile: {
+    median_entry_over: Num;
+    pct_pp_entries: Num;
+    pct_mid_entries: Num;
+    pct_death_entries: Num;
+  };
+}
+
+// ---------- /api/simulator/* ----------
+
+export type SimulationEra = "impact_sub" | "pre_impact_sub" | "all_time";
+
+export interface SimulatorPreset {
+  id: string;
+  name: string;
+  venue_canonical: string;
+  team1_name: string;
+  team1_batters: string[];
+  team1_bowlers: string[];
+  team2_name: string;
+  team2_batters: string[];
+  team2_bowlers: string[];
+}
+
+export interface SimulatorPresetsResponse {
+  presets: SimulatorPreset[];
+}
+
+export interface SimulateMatchRequest {
+  team1_name: string;
+  /** 7–11 player ids in batting order. */
+  team1_batters: string[];
+  /** 5–7 player ids. */
+  team1_bowlers: string[];
+  team2_name: string;
+  team2_batters: string[];
+  team2_bowlers: string[];
+  venue_canonical: string;
+  era?: SimulationEra;
+  /** 100–5000. */
+  n_sims?: number;
+  seed?: number;
+}
+
+export interface BattingProjection {
+  player_id: string;
+  full_name: string;
+  avg_runs: number;
+  avg_balls: number;
+  projected_sr: Num;
+  /** 0..1 */
+  prob_30_plus: number;
+  /** 0..1 */
+  prob_50_plus: number;
+}
+
+export interface BowlingProjection {
+  player_id: string;
+  full_name: string;
+  overs: number;
+  avg_runs: number;
+  avg_wickets: number;
+  projected_econ: Num;
+}
+
+export interface TeamProjection {
+  name: string;
+  /** 0..1 */
+  win_prob: number;
+  avg_score: number;
+  avg_wickets: number;
+  p10_score: number;
+  p25_score: number;
+  median_score: number;
+  p75_score: number;
+  p90_score: number;
+  batting_projections: BattingProjection[];
+  bowling_projections: BowlingProjection[];
+}
+
+export interface ScoreHistogramBin {
+  bin_label: string;
+  bin_start: number;
+  /** 0..100 */
+  team1_pct: number;
+  team2_pct: number;
+}
+
+export interface OverProgressionPoint {
+  over: number;
+  team1_avg_runs: number;
+  team1_p25: number;
+  team1_p75: number;
+  team2_avg_runs: number;
+  team2_p25: number;
+  team2_p75: number;
+}
+
+export interface SimulateMatchResponse {
+  venue_canonical: string;
+  n_sims: number;
+  seed: number;
+  era: SimulationEra;
+  team1: TeamProjection;
+  team2: TeamProjection;
+  /** 0..1 */
+  tie_prob: number;
+  score_histogram: ScoreHistogramBin[];
+  over_progression: OverProgressionPoint[];
+  /** Bowler full name for each of the 20 overs. `team1` is team 1's attack (it bowls in innings 2). */
+  bowling_plans: { team1: string[]; team2: string[] };
+  runtime_ms: number;
+}
+
+export interface EntryPointRequest {
+  batter_id: string;
+  venue_canonical: string;
+  opposition_bowler_ids?: string[] | null;
+  innings?: InningsNum;
+  era?: SimulationEra;
+  /** 100–3000. */
+  n_sims?: number;
+  seed?: number;
+}
+
+export interface EntryPointCurvePoint {
+  entry_over: number;
+  phase: Phase;
+  expected_team_runs_added: number;
+  runs_added_ci: [number, number];
+  expected_batter_runs: number;
+  expected_batter_balls: number;
+  expected_batter_sr: Num;
+  expected_boundary_pct: Num;
+  /** 0..1 */
+  dismissal_prob: number;
+}
+
+export interface EntryPointResponse {
+  player_id: string;
+  full_name: string;
+  venue_canonical: string;
+  innings: InningsNum;
+  n_sims: number;
+  seed: number;
+  era: SimulationEra;
+  curve: EntryPointCurvePoint[];
+  optimal_entry_over: number;
+  optimal_window_label: string;
+  insight: string;
 }

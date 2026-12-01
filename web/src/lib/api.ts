@@ -2,9 +2,12 @@ import type {
   BatchFactCheckResponse,
   CompareParams,
   CompareResponse,
+  EntryPointRequest,
+  EntryPointResponse,
   EraSeason,
   FactCheckResult,
   GroundDetail,
+  GroundEra,
   GroundListResponse,
   HealthResponse,
   ImpactLeaderboardParams,
@@ -13,6 +16,9 @@ import type {
   MatchupParams,
   MatchupResponse,
   MetaFilters,
+  PacingLeaderboardParams,
+  PacingLeaderboardResponse,
+  PlayerPacing,
   ModelMetrics,
   PlayerFilters,
   PlayerImpact,
@@ -24,6 +30,9 @@ import type {
   RecommendBowlerRequest,
   RecommendBowlerResponse,
   SearchResponse,
+  SimulateMatchRequest,
+  SimulateMatchResponse,
+  SimulatorPresetsResponse,
   TeamDetail,
   TeamListResponse,
   WinCurve,
@@ -165,9 +174,10 @@ export const api = {
   player: (playerId: string, filters: PlayerFilters = {}, signal?: AbortSignal) =>
     request<PlayerProfile>(`/api/players/${enc(playerId)}${buildQuery({ ...filters })}`, { signal }),
 
-  grounds: (signal?: AbortSignal) => request<GroundListResponse>("/api/grounds", { signal }),
+  grounds: (era: GroundEra = "all", signal?: AbortSignal) => request<GroundListResponse>(`/api/grounds${buildQuery({ era: era === "all" ? undefined : era })}`, { signal }),
 
-  ground: (venue: string, signal?: AbortSignal) => request<GroundDetail>(`/api/grounds/${enc(venue)}`, { signal }),
+  ground: (venue: string, era: GroundEra = "all", signal?: AbortSignal) =>
+    request<GroundDetail>(`/api/grounds/${enc(venue)}${buildQuery({ era: era === "all" ? undefined : era })}`, { signal }),
 
   matchup: (params: MatchupParams, signal?: AbortSignal) => request<MatchupResponse>(`/api/matchups${buildQuery({ ...params })}`, { signal }),
 
@@ -201,4 +211,15 @@ export const api = {
   factCheckBatch: (text: string, signal?: AbortSignal) => request<BatchFactCheckResponse>("/api/fact-check/batch", post({ text }, signal)),
 
   recommendBowler: (body: RecommendBowlerRequest, signal?: AbortSignal) => request<RecommendBowlerResponse>("/api/tactics/recommend-bowler", post(body, signal)),
+
+  pacingLeaderboard: (params: PacingLeaderboardParams = {}, signal?: AbortSignal) =>
+    request<PacingLeaderboardResponse>(`/api/pacing/leaderboard${buildQuery({ ...params })}`, { signal }),
+
+  pacingPlayer: (playerId: string, signal?: AbortSignal) => request<PlayerPacing>(`/api/pacing/player/${enc(playerId)}`, { signal }),
+
+  simulatorPresets: (signal?: AbortSignal) => request<SimulatorPresetsResponse>("/api/simulator/presets", { signal }),
+
+  simulateMatch: (body: SimulateMatchRequest, signal?: AbortSignal) => request<SimulateMatchResponse>("/api/simulator/match", post(body, signal)),
+
+  optimizeEntryPoint: (body: EntryPointRequest, signal?: AbortSignal) => request<EntryPointResponse>("/api/simulator/entry-point", post(body, signal)),
 };
