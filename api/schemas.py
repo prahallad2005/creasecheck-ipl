@@ -77,6 +77,57 @@ class RecommendBowlerRequest(BaseModel):
 SimulationEra = Literal["impact_sub", "pre_impact_sub", "all_time"]
 
 
+class LiveStateRequest(BaseModel):
+    innings: Literal[1, 2]
+    over: float = Field(ge=0, le=20, description="Overs completed, e.g. 14.3")
+    runs: int = Field(ge=0)
+    wickets: int = Field(ge=0, le=10)
+    venue_canonical: str = Field(min_length=1)
+    target: int | None = Field(None, ge=1)
+
+    @field_validator("over")
+    @classmethod
+    def _validate_over(cls, over: float) -> float:
+        tenths = round(over * 10)
+        if abs(over * 10 - tenths) > 1e-9 or tenths % 10 > 5:
+            raise ValueError("over uses cricket notation: the part after the decimal is balls (0-5)")
+        return over
+
+
+class PlayerAwareWinProbRequest(LiveStateRequest):
+    striker_id: str | None = None
+    non_striker_id: str | None = None
+    remaining_batter_ids: list[str] | None = None
+    remaining_bowler_ids: list[str] | None = None
+
+
+class SquadGapsRequest(BaseModel):
+    team_name: str = Field(min_length=1)
+    current_xi_ids: list[str] = Field(min_length=7, max_length=15)
+    venue_canonical: str = Field(min_length=1)
+    budget_cr: float = Field(25.0, ge=0, allow_inf_nan=False)
+    max_overseas_add: int = Field(2, ge=0)
+    role_filter: str | None = None
+    limit: int = Field(15, ge=1)
+
+
+class ImpactSubRequest(LiveStateRequest):
+    batting_team_batters: list[str] = Field(min_length=7, max_length=11)
+    bowling_team_bowlers: list[str] = Field(min_length=5, max_length=11)
+    sub_candidates: list[str] = Field(min_length=1, max_length=8)
+    side: Literal["batting", "bowling", "auto"] = "auto"
+    era: SimulationEra = "impact_sub"
+    n_sims: int = Field(600, ge=100, le=2000)
+    seed: int = Field(42, ge=0)
+
+
+class SimulateSeasonRequest(BaseModel):
+    n_seasons: int = Field(300, ge=100, le=2000)
+    era: SimulationEra = "impact_sub"
+    seed: int = Field(42, ge=0)
+    overrides: dict[str, str | None] | None = None
+
+
 class SimulateMatchRequest(BaseModel):
     team1_name: str = Field(min_length=1)
     team1_batters: list[str] = Field(min_length=7, max_length=11)

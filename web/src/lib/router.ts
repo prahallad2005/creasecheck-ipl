@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
  * Hash routing keeps deep links working under `vite preview` and any static host
  * without server rewrites, and avoids a router dependency for ten tabs.
  */
-export type TabKey = "fact-check" | "players" | "compare" | "teams" | "impact" | "war-room" | "matchup" | "grounds" | "win-prob" | "simulator";
+export type TabKey = "fact-check" | "players" | "compare" | "teams" | "impact" | "war-room" | "matchup" | "grounds" | "win-prob" | "simulator" | "moneyball";
 
 export interface Route {
   tab: TabKey;
@@ -14,7 +14,7 @@ export interface Route {
   query: URLSearchParams;
 }
 
-const TABS: TabKey[] = ["fact-check", "players", "compare", "teams", "impact", "war-room", "matchup", "grounds", "win-prob", "simulator"];
+const TABS: TabKey[] = ["fact-check", "players", "compare", "teams", "impact", "war-room", "matchup", "grounds", "win-prob", "simulator", "moneyball"];
 
 export function parseHash(hash: string): Route {
   const raw = hash.replace(/^#\/?/, "");

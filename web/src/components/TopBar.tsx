@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { Activity, Dices, Flame, Gauge, GitCompareArrows, MapPin, Scale, Shield, Swords, Trophy, Users } from "lucide-react";
+import { Activity, BadgeIndianRupee, Dices, Flame, Gauge, GitCompareArrows, MapPin, Scale, Shield, Swords, Trophy, Users } from "lucide-react";
 import { api } from "../lib/api";
 import { fmtInt } from "../lib/format";
 import { useAsync } from "../lib/hooks";
@@ -18,6 +18,7 @@ export const TABS: { key: TabKey; label: string; icon: typeof Scale }[] = [
   { key: "grounds", label: "Grounds", icon: MapPin },
   { key: "win-prob", label: "Win Prob", icon: Gauge },
   { key: "simulator", label: "Simulator", icon: Dices },
+  { key: "moneyball", label: "Moneyball", icon: BadgeIndianRupee },
 ];
 
 function CoveragePill() {

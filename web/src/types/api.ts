@@ -608,7 +608,8 @@ export type ClaimType =
   | "playoff_performance"
   | "franchise_performance"
   | "player_pacing"
-  | "player_form_shift";
+  | "player_form_shift"
+  | "left_right_partnership";
 
 export interface ClaimMetric {
   label: string;
@@ -1477,4 +1478,409 @@ export interface EntryPointResponse {
   optimal_entry_over: number;
   optimal_window_label: string;
   insight: string;
+}
+
+// ============================================================ Wave 2B flagship engines
+
+// ---------- POST /api/models/win-prob-player-aware ----------
+
+export interface PlayerAwareWinProbRequest {
+  innings: InningsNum;
+  /** Cricket notation: the digit after the decimal is balls (0-5). */
+  over: number;
+  runs: number;
+  wickets: number;
+  venue_canonical: string;
+  target?: number | null;
+  striker_id?: string | null;
+  non_striker_id?: string | null;
+  remaining_batter_ids?: string[] | null;
+  remaining_bowler_ids?: string[] | null;
+}
+
+export interface PlayerSkillBat {
+  player_id: string;
+  full_name: string;
+  bat_skill: number;
+}
+
+export interface PlayerSkillBowl {
+  player_id: string;
+  full_name: string;
+  bowl_skill: number;
+}
+
+export interface PlayerAwareWinProbResponse extends WinProbResponse {
+  /** 0..1, the context-only model (scoreboard + venue). */
+  context_win_prob: number;
+  /** 0..1, after the player-skill shift. Same value as `batting_win_prob`. */
+  player_aware_win_prob: number;
+  /** player_aware_win_prob minus context_win_prob, 0..1 scale. */
+  player_skill_delta: number;
+  skill_breakdown: {
+    striker: PlayerSkillBat | null;
+    non_striker: PlayerSkillBat | null;
+    crease_batting_skill: number;
+    remaining_batting_depth: number;
+    remaining_bowling_strength: number;
+    remaining_bowlers: PlayerSkillBowl[];
+  };
+}
+
+// ---------- /api/bowling/* ----------
+
+export type BowlerQuadrant = "All-Round Elite" | "Defensive Strangler" | "Strike Enforcer" | "Expensive / Below Par";
+
+export type BowlerQuadrantSort =
+  | "true_econ_delta"
+  | "true_wicket_delta"
+  | "true_dot_delta"
+  | "partner_wicket_lift"
+  | "overall_partner_lift"
+  | "spell_fade_econ"
+  | "balls"
+  | "wickets";
+
+export interface BowlerQuadrantParams {
+  sort?: BowlerQuadrantSort;
+  quadrant?: BowlerQuadrant;
+  bowling_category?: "Pace" | "Spin";
+  min_balls?: number;
+  limit?: number;
+}
+
+export interface SpellOver {
+  bowler_over_num: number;
+  balls: number;
+  runs_conceded: number;
+  wickets: number;
+  economy: Num;
+  wicket_rate_per_24: Num;
+  dot_pct: Num;
+  expected_econ: Num;
+  true_econ_delta: Num;
+}
+
+export interface BowlerAnalyticsRow {
+  player_id: string;
+  full_name: string | null;
+  name: string | null;
+  bowling_type: string | null;
+  bowling_category: string | null;
+  country: string | null;
+  balls: number;
+  runs_conceded: number;
+  wickets: number;
+  dots: number;
+  expected_runs: number;
+  expected_wickets: number;
+  expected_dots: number;
+  matches: number;
+  innings: number;
+  raw_econ: Num;
+  expected_econ: Num;
+  /** Runs per over vs par; negative = cheaper than par. */
+  true_econ_delta: Num;
+  raw_sr: Num;
+  expected_sr: Num;
+  true_sr_delta: Num;
+  wicket_rate_per_24: Num;
+  expected_wicket_rate_per_24: Num;
+  /** Wickets per 4 overs vs par; positive = more wickets. */
+  true_wicket_delta: Num;
+  raw_dot_pct: Num;
+  expected_dot_pct: Num;
+  true_dot_delta: Num;
+  bowler_quadrant: BowlerQuadrant;
+  /** Partner's next-over wickets vs phase mean, per 100 overs, after any over by this bowler. */
+  overall_partner_lift: Num;
+  overs_followed: number;
+  /** Same, but only after this bowler's tight overs (6 runs or fewer). */
+  partner_wicket_lift: Num;
+  tight_overs_followed: number;
+  spell_overs_json: string;
+  econ_over_1: Num;
+  econ_over_4: Num;
+  /** Over-4 economy minus over-1 economy; positive = fades. */
+  spell_fade_econ: Num;
+}
+
+export interface BowlerQuadrantsResponse {
+  sort: string;
+  quadrant: string | null;
+  min_balls: number;
+  total: number;
+  bowlers: BowlerAnalyticsRow[];
+}
+
+export interface BowlerProfile extends BowlerAnalyticsRow {
+  spell_overs: SpellOver[];
+}
+
+export interface HandRates {
+  balls: number;
+  sr: Num;
+  boundary_pct: Num;
+  dot_pct: Num;
+  dismissal_rate_per_100: Num;
+}
+
+export interface LeftRightComparison {
+  left_right: HandRates;
+  same_hand: HandRates;
+  rr: HandRates;
+  ll: HandRates;
+  matched_left_right_balls: number;
+  matched_same_hand_balls: number;
+  matched_left_right_sr: Num;
+  /** Same-hand SR re-weighted to the left-right phase/season mix. */
+  matched_baseline_sr: Num;
+  delta_sr: Num;
+  match_clusters: number;
+  clustered_se: Num;
+  p_value: Num;
+}
+
+export interface LeftRightSummary {
+  overall: LeftRightComparison;
+  by_phase: Record<string, LeftRightComparison>;
+  by_bowling_category: Record<string, LeftRightComparison>;
+  by_bowling_type: Record<string, LeftRightComparison>;
+  by_era: Record<string, LeftRightComparison>;
+}
+
+// ---------- /api/moneyball/* ----------
+
+export type MoneyballSort = "recent_fair_cr" | "fair_auction_cr" | "total_war" | "war_per_season" | "recent_war_per_season" | "batting_war" | "bowling_war";
+export type MoneyballRole = "Batter" | "Bowler" | "All-Rounder";
+
+export interface MoneyballWarParams {
+  role?: MoneyballRole;
+  nationality?: "all" | "india" | "overseas";
+  sort?: MoneyballSort;
+  active_since?: number;
+  min_balls?: number;
+  limit?: number;
+}
+
+export interface WarRow {
+  player_id: string;
+  name: string | null;
+  full_name: string;
+  country: string;
+  batting_hand: string | null;
+  bowling_type: string | null;
+  playing_role: string | null;
+  first_season: number | null;
+  last_season: number | null;
+  matches: number | null;
+  nationality_known: boolean;
+  is_overseas: boolean;
+  batting_balls: number;
+  batting_raa: number;
+  bowling_balls: number;
+  bowling_raa: number;
+  balls: number;
+  primary_role: MoneyballRole;
+  seasons_active: number;
+  recent_seasons: number;
+  batting_war: number;
+  bowling_war: number;
+  recent_batting_war: number;
+  recent_bowling_war: number;
+  recent_balls: number;
+  total_war: number;
+  war_per_season: number;
+  recent_war_per_season: number;
+  specialty: string;
+  scarcity_multiplier: number;
+  /** Career-rate fair price, in crore rupees. */
+  fair_auction_cr: number;
+  /** 2023-onward fair price, in crore rupees. */
+  recent_fair_cr: number;
+}
+
+export interface MoneyballWarResponse {
+  sort: string;
+  nationality: string;
+  role: string | null;
+  active_since: number | null;
+  total: number;
+  players: WarRow[];
+}
+
+export interface DefaultSquad {
+  team: string;
+  home_venue: string;
+  venue_canonical: string;
+  xi_ids: string[];
+  batting_order: string[];
+  bowling_options: string[];
+  reserves: string[];
+  key_xi: { player_id: string; full_name: string; role: string }[];
+}
+
+export interface MoneyballSquadsResponse {
+  squads: Record<string, DefaultSquad>;
+}
+
+export interface SquadGapsRequest {
+  team_name: string;
+  /** 7–11 distinct player ids. */
+  current_xi_ids: string[];
+  venue_canonical: string;
+  budget_cr?: number;
+  max_overseas_add?: number;
+  role_filter?: MoneyballRole | null;
+  limit?: number;
+}
+
+export interface SquadGap {
+  dimension: string;
+  gap: string;
+  severity: number;
+  venue_weight: number;
+}
+
+export interface AuctionTarget {
+  player_id: string;
+  full_name: string;
+  country: string;
+  primary_role: MoneyballRole;
+  specialty: string;
+  is_overseas: boolean;
+  marginal_wins_added: number;
+  recent_war_per_season: number;
+  fair_auction_cr: number;
+  wins_per_10cr: number;
+  fit_reason: string;
+}
+
+export interface SquadGapsResponse {
+  team: string;
+  venue_canonical: string;
+  budget_cr: number;
+  overseas_count: number;
+  overseas_slots_available: number;
+  detected_gaps: SquadGap[];
+  recommendations: AuctionTarget[];
+}
+
+// ---------- /api/tactics/impact-sub* ----------
+
+export interface ImpactSubHistoryRow {
+  team: string;
+  matches_2023_26: number;
+  impact_sub_matches: number;
+  inferred_impact_sub_matches: number;
+  /** 0..100 */
+  usage_pct: Num;
+  batter_sub_pct: Num;
+  bowler_sub_pct: Num;
+  win_pct_with_sub: Num;
+  win_pct_without_sub: Num;
+  avg_sub_runs: number;
+  avg_sub_wickets: number;
+  most_used_subs: { player_id: string; full_name: string; matches: number }[];
+}
+
+export interface ImpactSubRequest {
+  innings: InningsNum;
+  over: number;
+  runs: number;
+  wickets: number;
+  venue_canonical: string;
+  target?: number | null;
+  /** 7–11 ids in batting order. */
+  batting_team_batters: string[];
+  /** 5–11 ids. */
+  bowling_team_bowlers: string[];
+  /** 1–8 ids. */
+  sub_candidates: string[];
+  side?: "batting" | "bowling" | "auto";
+  era?: SimulationEra;
+  n_sims?: number;
+  seed?: number;
+}
+
+export interface ImpactSubRecommendation {
+  player_id: string;
+  full_name: string;
+  side: "batting" | "bowling";
+  sub_role: MoneyballRole;
+  replaced_player_id: string;
+  /** 0..1 for the side the sub plays for. */
+  expected_win_prob: number;
+  wp_gain_vs_no_sub: number;
+  projected_impact_runs_or_wkts: number;
+  tactical_rationale: string;
+}
+
+export interface ImpactSubResponse {
+  side: "batting" | "bowling" | "auto";
+  venue_canonical: string;
+  innings: InningsNum;
+  over: number;
+  runs: number;
+  wickets: number;
+  target: number | null;
+  era: SimulationEra;
+  n_sims: number;
+  seed: number;
+  no_sub_win_prob: number;
+  no_sub_win_prob_by_side: { batting: number; bowling: number };
+  recommendations: ImpactSubRecommendation[];
+  ineligible_candidates: { player_id: string; reason: string }[];
+  recommended_player_id: string | null;
+  runtime_ms: number;
+}
+
+// ---------- POST /api/simulator/season ----------
+
+export interface SeasonOverride {
+  team: string;
+  remove_player_id: string;
+  replacement_player_id?: string | null;
+}
+
+export interface SimulateSeasonRequest {
+  /** 100–2000. */
+  n_seasons?: number;
+  era?: SimulationEra;
+  seed?: number;
+  overrides?: SeasonOverride | null;
+}
+
+export interface SeasonStanding {
+  team: string;
+  home_venue: string;
+  avg_wins: number;
+  avg_points: number;
+  avg_nrr: number;
+  /** All 0..1. */
+  playoff_prob: number;
+  top2_prob: number;
+  final_prob: number;
+  title_prob: number;
+  key_xi: { player_id: string; full_name: string; role: string }[];
+}
+
+export interface SeasonDelta {
+  team: string;
+  title_prob_delta: number;
+  playoff_prob_delta: number;
+  top2_prob_delta: number;
+  avg_wins_delta: number;
+}
+
+export interface SimulateSeasonResponse {
+  n_seasons: number;
+  era: SimulationEra;
+  seed: number;
+  league_matches: number;
+  playoff_matches: number;
+  overrides_applied: { team: string; remove_player_id: string; replacement_player_id: string; replacement_from_reserves: boolean } | null;
+  standings: SeasonStanding[];
+  baseline_comparison?: SeasonDelta[];
+  runtime_ms: number;
 }

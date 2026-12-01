@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { Bar, BarChart, CartesianGrid, Cell, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { History, LoaderCircle, Play, Shield, Sparkles, Target, X } from "lucide-react";
+import { ArrowLeftRight, History, LoaderCircle, Play, Shield, Sparkles, Target, X } from "lucide-react";
 import { useMeta } from "../components/Filters";
 import { SearchCombobox } from "../components/SearchCombobox";
 import { C, Card, EmptyState, ErrorBanner, Field, PageHeader, Pill, SectionTitle, Segmented, Select, Skeleton, axisProps, cx, inputCls, tooltipProps } from "../components/ui";
@@ -86,7 +86,59 @@ const pct = (v: number | null | undefined, digits = 0) => (isNum(v) ? `${(v * 10
 const pts = (v: number | null | undefined) => (isNum(v) ? `${v >= 0 ? "+" : "−"}${Math.abs(v * 100).toFixed(1)} pts` : "—");
 const intOr = (s: string) => (s.trim() === "" ? NaN : Number(s));
 
+const ImpactSubView = lazy(() => import("./ImpactSubView"));
+
+type WarView = "bowler" | "impact-sub";
+
+const HEADERS: Record<WarView, { title: string; subtitle: string }> = {
+  bowler: {
+    title: "Who bowls the next over?",
+    subtitle: "Set the match situation and up to six bowlers. The model simulates the coming over for each one against these two batters at this ground, then ranks them by the bowling side's win probability once the over is done.",
+  },
+  "impact-sub": {
+    title: "Who comes on as the Impact Sub?",
+    subtitle: "Since 2023 each side may swap one player mid-match for a named substitute. Give the match state and up to five candidates: the engine plays out the rest of the match with each one and ranks them by how much they lift your win chance.",
+  },
+};
+
 export default function WarRoomPage() {
+  const [view, setViewState] = useState<WarView>("bowler");
+  // Each studio mounts on first visit and stays mounted, so switching back keeps its inputs and results.
+  const [seen, setSeen] = useState<Set<WarView>>(() => new Set([view]));
+  const setView = (v: WarView) => {
+    setViewState(v);
+    setSeen((s) => (s.has(v) ? s : new Set(s).add(v)));
+  };
+  return (
+    <div>
+      <PageHeader eyebrow="War Room" title={HEADERS[view].title} subtitle={HEADERS[view].subtitle} />
+      <div className="no-scrollbar mb-5 overflow-x-auto">
+        <Segmented
+          value={view}
+          onChange={setView}
+          options={[
+            { value: "bowler", label: <span className="inline-flex items-center gap-1.5 whitespace-nowrap"><Target size={14} /> Next-Over Bowler Optimizer</span> },
+            { value: "impact-sub", label: <span className="inline-flex items-center gap-1.5 whitespace-nowrap"><ArrowLeftRight size={14} /> Impact Sub Engine</span> },
+          ]}
+        />
+      </div>
+      {seen.has("bowler") && (
+        <div className={view === "bowler" ? undefined : "hidden"}>
+          <BowlerOptimizer />
+        </div>
+      )}
+      {seen.has("impact-sub") && (
+        <div className={view === "impact-sub" ? undefined : "hidden"}>
+          <Suspense fallback={<Skeleton className="h-[480px] rounded-2xl" />}>
+            <ImpactSubView />
+          </Suspense>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function BowlerOptimizer() {
   const meta = useMeta();
   const [striker, setStriker] = useState<Picked | null>(null);
   const [nonStriker, setNonStriker] = useState<Picked | null>(null);
@@ -187,12 +239,6 @@ export default function WarRoomPage() {
 
   return (
     <div>
-      <PageHeader
-        eyebrow="War Room"
-        title="Who bowls the next over?"
-        subtitle="Set the match situation and up to six bowlers. The model simulates the coming over for each one against these two batters at this ground, then ranks them by the bowling side's win probability once the over is done."
-      />
-
       <div className="grid gap-3 sm:grid-cols-3">
         {PRESETS.map((p) => (
           <button

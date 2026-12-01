@@ -66,3 +66,21 @@ export function useClickOutside(ref: React.RefObject<HTMLElement | null>, onOuts
     return () => document.removeEventListener("mousedown", handler);
   }, [ref, onOutside]);
 }
+
+/** Runs one request at a time; a new run aborts the one in flight. */
+export function useRunner<T>() {
+  const [state, setState] = useState<{ data: T | null; error: unknown; loading: boolean }>({ data: null, error: null, loading: false });
+  const ctrl = useRef<AbortController | null>(null);
+  useEffect(() => () => ctrl.current?.abort(), []);
+  const run = useCallback((fn: (signal: AbortSignal) => Promise<T>) => {
+    ctrl.current?.abort();
+    const c = new AbortController();
+    ctrl.current = c;
+    setState((s) => ({ ...s, loading: true, error: null }));
+    fn(c.signal).then(
+      (data) => !c.signal.aborted && setState({ data, error: null, loading: false }),
+      (error) => !c.signal.aborted && setState((s) => ({ data: s.data, error, loading: false })),
+    );
+  }, []);
+  return { ...state, run };
+}

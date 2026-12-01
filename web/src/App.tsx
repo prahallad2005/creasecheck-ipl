@@ -14,6 +14,7 @@ const MatchupPage = lazy(() => import("./pages/MatchupPage"));
 const GroundsPage = lazy(() => import("./pages/GroundsPage"));
 const WinProbPage = lazy(() => import("./pages/WinProbPage"));
 const SimulatorPage = lazy(() => import("./pages/SimulatorPage"));
+const MoneyballPage = lazy(() => import("./pages/MoneyballPage"));
 
 export default function App() {
   const route = useRoute();
@@ -34,6 +35,7 @@ export default function App() {
           {route.tab === "win-prob" && <WinProbPage />}
           {/* Keyed by query so a deep link (e.g. "Optimize Entry Point" on a profile) re-seeds the lab. */}
           {route.tab === "simulator" && <SimulatorPage key={route.query.toString()} route={route} />}
+          {route.tab === "moneyball" && <MoneyballPage />}
         </Suspense>
       </main>
       <Footer />

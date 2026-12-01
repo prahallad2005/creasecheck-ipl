@@ -28,6 +28,10 @@ SPECS: dict[str, tuple[str, str]] = {
     "claims": ("models.claim_verifier", "ClaimVerifier"),
     "impact": ("models.impact_model", "ImpactModel"),
     "ball_sim": ("models.ball_simulator", "BallSimulatorModel"),
+    "player_wp": ("models.player_aware_wp", "PlayerAwareWinProbModel"),
+    "bowling": ("models.bowling_analytics", "BowlingAnalyticsModel"),
+    "moneyball": ("models.ipl_moneyball", "IPLMoneyballModel"),
+    "season": ("models.season_simulator", "SeasonAndImpactSubModel"),
 }
 
 TRAIN_HINT = "Train them with `uv run python -m models.train_all`."
@@ -38,7 +42,12 @@ class ModelUnavailable(RuntimeError):
 
 
 def models_ready() -> bool:
-    return METRICS_PATH.exists() and importlib.util.find_spec("models") is not None
+    return (
+        METRICS_PATH.exists()
+        and (MODEL_DIR / "win_probability.joblib").exists()
+        and (MODEL_DIR / "matchup_model.joblib").exists()
+        and importlib.util.find_spec("models") is not None
+    )
 
 
 class ModelRegistry:

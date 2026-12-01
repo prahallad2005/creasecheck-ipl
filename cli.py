@@ -652,6 +652,67 @@ def cmd_simulate(args: argparse.Namespace, style: Style) -> int:
     return EXIT_OK
 
 
+def cmd_war(args: argparse.Namespace, style: Style) -> int:
+    from api import main as api
+
+    result = api.moneyball_war(role=args.role, nationality=args.nationality, limit=args.limit)
+    if args.json:
+        _emit_json(result)
+        return EXIT_OK
+
+    print(style("IPL WINS ABOVE REPLACEMENT (WAR)", "bold", "cyan"))
+    rows = [[str(rank), player["full_name"], player["primary_role"], player["country"],
+             _num(player["total_war"], 2), _num(player["recent_war_per_season"], 2),
+             _num(player["recent_fair_cr"], 2)]
+            for rank, player in enumerate(result["players"], 1)]
+    if rows:
+        print(_table(["#", "<Player", "<Role", "<Country", "Career WAR", "Recent WAR/season", "Fair price (cr)"],
+                     rows, style))
+    else:
+        print("No players match these filters.")
+    return EXIT_OK
+
+
+def cmd_season(args: argparse.Namespace, style: Style) -> int:
+    from api import main as api
+    from api.schemas import SimulateSeasonRequest
+
+    overrides = None
+    removed_name = None
+    if any(value is not None for value in (args.remove_team, args.remove_player, args.replace_with)):
+        if not args.remove_team or not args.remove_player:
+            raise UsageError("Season overrides require both --remove-team and --remove-player.")
+        removed, _ = _resolve_player(args.remove_player, "removed player")
+        removed_name = removed["full_name"]
+        overrides = {"team": args.remove_team.strip(), "remove_player_id": removed["player_id"]}
+        if args.replace_with is not None:
+            replacement, _ = _resolve_player(args.replace_with, "replacement player")
+            overrides["replacement_player_id"] = replacement["player_id"]
+
+    result = api.simulator_season(SimulateSeasonRequest(n_seasons=args.seasons, era=args.era, overrides=overrides))
+    if args.json:
+        _emit_json(result)
+        return EXIT_OK
+
+    print(style("IPL SEASON SIMULATION", "bold", "cyan"))
+    print(f"{_int(result['n_seasons'])} seasons | {result['era']}")
+    standings = result["standings"]
+    rows = [[row["team"], _num(row["avg_wins"]), _num(row["avg_points"]), _signed(row["avg_nrr"], 2),
+             _pct(row["playoff_prob"]), _pct(row["top2_prob"]), _pct(row["final_prob"]), _pct(row["title_prob"])]
+            for row in standings]
+    print(_table(["<Team", "Avg wins", "Avg points", "NRR", "Playoff %", "Top 2 %", "Final %", "Title %"], rows, style))
+    if applied := result["overrides_applied"]:
+        team = applied["team"]
+        xi = next(row["key_xi"] for row in standings if row["team"] == team)
+        replacement_name = next(p["full_name"] for p in xi if p["player_id"] == applied["replacement_player_id"])
+        comparison = next(row for row in result["baseline_comparison"] if row["team"] == team)
+        print(_section(f"{team} what-if", style))
+        print(f"{replacement_name} replaces {removed_name}")
+        print(f"Change in average wins {_signed(comparison['avg_wins_delta'], 2)} | "
+              f"Title probability {_signed(comparison['title_prob_delta'] * 100)} percentage points")
+    return EXIT_OK
+
+
 # --------------------------------------------------------------------------- argument parsing
 
 
@@ -744,6 +805,21 @@ def build_parser() -> argparse.ArgumentParser:
                           help="number of simulations (default 1000)")
     simulate.add_argument("--list-presets", action="store_true", help="show the available presets")
     simulate.set_defaults(run=cmd_simulate)
+
+    war = subs.add_parser("war", parents=[common], help="IPL wins above replacement and fair auction prices")
+    war.add_argument("--role", choices=["Batter", "Bowler", "All-Rounder"])
+    war.add_argument("--nationality", choices=["all", "india", "overseas"], default="all")
+    war.add_argument("--limit", type=_bounded_int(1, 500), default=15, metavar="N", help="rows to show (default 15)")
+    war.set_defaults(run=cmd_war)
+
+    season = subs.add_parser("season", parents=[common], help="simulate IPL standings and a player replacement")
+    season.add_argument("--seasons", type=_bounded_int(100, 2000), default=300, metavar="N",
+                        help="number of seasons to simulate (default 300)")
+    season.add_argument("--era", choices=["impact_sub", "pre_impact_sub", "all_time"], default="impact_sub")
+    season.add_argument("--remove-team", metavar="TEAM", help="full franchise name for a player removal")
+    season.add_argument("--remove-player", metavar="NAME", help="player name or ID to remove")
+    season.add_argument("--replace-with", metavar="NAME", help="replacement name or ID (defaults to a squad reserve)")
+    season.set_defaults(run=cmd_season)
     return parser
 
 

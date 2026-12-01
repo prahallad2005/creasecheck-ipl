@@ -3,6 +3,7 @@ import { Area, Bar, BarChart, CartesianGrid, Cell, ComposedChart, LabelList, Leg
 import { ArrowLeft, Calendar, ChartLine, Crosshair, GitCompareArrows, MapPin, Swords, Timer, Zap } from "lucide-react";
 import { SplitFilterBar, activeFilterCount, useMeta, type SplitFilterState, toApiFilters } from "../components/Filters";
 import { ImpactCard } from "../components/ImpactCard";
+import { BowlerAnalyticsCard } from "../components/BowlerAnalyticsCard";
 import { PacingProfileCard } from "../components/PacingProfileCard";
 import { initials } from "../components/SearchCombobox";
 import { C, Card, ChartLegend, DataTable, EmptyState, ErrorBanner, Pill, SectionTitle, Segmented, Skeleton, SkeletonCard, Stat, axisProps, cx, tooltipProps, type Column } from "../components/ui";
@@ -33,7 +34,8 @@ export default function PlayerDetailView({ playerId, route }: { playerId: string
   const [filters, setFilters] = useState<SplitFilterState>(() => filtersFromQuery(route.query));
   const apiFilters = toApiFilters(filters);
   const profile = useAsync((s) => api.player(playerId, apiFilters, s), playerId + JSON.stringify(apiFilters));
-  const [roleOverride, setRoleOverride] = useState<Role | null>(null);
+  // #/players/{id}?role=bowling (from the bowler quadrant scatter) opens the bowling view directly.
+  const [roleOverride, setRoleOverride] = useState<Role | null>(() => (route.query.get("role") === "bowling" ? "bowling" : null));
 
   const p = profile.data;
   const defaultRole: Role = useMemo(() => {
@@ -82,6 +84,7 @@ export default function PlayerDetailView({ playerId, route }: { playerId: string
             <SummaryStrip p={p} role={role} filtered={activeFilterCount(filters) > 0} />
             <ImpactCard playerId={playerId} role={role} />
             {role === "batting" && <PacingProfileCard playerId={playerId} />}
+            {role === "bowling" && <BowlerAnalyticsCard playerId={playerId} />}
             {role === "batting" && <BowlingTypeSection rows={p.splits?.by_bowling_type ?? []} />}
             <div className="grid gap-5 xl:grid-cols-[1.25fr_1fr]">
               <PhaseSection rows={forRole(p.splits?.by_phase, role)} role={role} />

@@ -1,14 +1,13 @@
-import { useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { Bar, CartesianGrid, ComposedChart, Line, ReferenceArea, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { ArrowUpRight, Flame, History, Trophy, X } from "lucide-react";
 import { DeltaPill, ImpactCard, RatingBar, fmtWpa } from "../components/ImpactCard";
 import { useMeta } from "../components/Filters";
-import KimberPacingView from "./KimberPacingView";
 import { C, Card, ChartLegend, DataTable, EmptyState, ErrorBanner, Field, PageHeader, SectionTitle, Segmented, Select, Skeleton, SkeletonRows, axisProps, cx, tooltipProps, type Column } from "../components/ui";
 import { api } from "../lib/api";
 import { fmtInt, fmtNum, fmtSigned, isNum } from "../lib/format";
 import { useAsync } from "../lib/hooks";
-import { href } from "../lib/router";
+import { href, parseHash } from "../lib/router";
 import type { EraSeason, ImpactBattingRow, ImpactBowlingRow, ImpactRow, ImpactSort, Role } from "../types/api";
 
 /** The Impact Player substitute rule arrived in IPL 2023; everything from then on is shaded. */
@@ -42,23 +41,39 @@ const MIN_BALLS = [100, 250, 500, 1000, 1500, 2000].map((n) => ({ value: String(
 
 const isBat = (r: ImpactRow): r is ImpactBattingRow => "true_sr_delta" in r;
 
-type ImpactView = "wpa" | "pacing";
+type ImpactView = "wpa" | "pacing" | "bowling" | "left-right";
+
+const KimberPacingView = lazy(() => import("./KimberPacingView"));
+const BowlerQuadrantsView = lazy(() => import("./BowlerQuadrantsView"));
+const LeftRightView = lazy(() => import("./LeftRightView"));
 
 export default function ImpactPage() {
-  const [view, setView] = useState<ImpactView>("wpa");
+  // A deep link such as #/impact?view=bowling (from the player bowling card) opens that view first.
+  const [view, setView] = useState<ImpactView>(() => {
+    const v = parseHash(window.location.hash).query.get("view");
+    return v === "pacing" || v === "bowling" || v === "left-right" ? v : "wpa";
+  });
   return (
     <div>
-      <div className="mb-4 flex">
+      <div className="no-scrollbar mb-4 flex overflow-x-auto">
         <Segmented
           value={view}
           onChange={setView}
           options={[
-            { value: "wpa", label: "Impact & WPA" },
-            { value: "pacing", label: "Kimber Pacing & Quadrants" },
+            { value: "wpa", label: <span className="whitespace-nowrap">Impact &amp; WPA</span> },
+            { value: "pacing", label: <span className="whitespace-nowrap">Batter Kimber Pacing</span> },
+            { value: "bowling", label: <span className="whitespace-nowrap">Bowler Kimber Quadrants</span> },
+            { value: "left-right", label: <span className="whitespace-nowrap">Left-Right Partnerships</span> },
           ]}
         />
       </div>
-      {view === "wpa" ? <ImpactWpaView /> : <KimberPacingView />}
+      {view === "wpa" ? (
+        <ImpactWpaView />
+      ) : (
+        <Suspense fallback={<Skeleton className="h-[480px] rounded-2xl" />}>
+          {view === "pacing" ? <KimberPacingView /> : view === "bowling" ? <BowlerQuadrantsView /> : <LeftRightView />}
+        </Suspense>
+      )}
     </div>
   );
 }

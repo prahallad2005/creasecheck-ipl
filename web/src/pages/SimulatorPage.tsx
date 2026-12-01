@@ -1,12 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Area, Bar, BarChart, CartesianGrid, Cell, ComposedChart, ErrorBar, Line, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { ChevronDown, Crosshair, Dices, Loader2, Play, Sparkles, Users } from "lucide-react";
+import { ChevronDown, Crosshair, Dices, Trophy, Loader2, Play, Sparkles, Users } from "lucide-react";
 import { useMeta } from "../components/Filters";
 import { SearchCombobox, type SearchHit } from "../components/SearchCombobox";
 import { C, Card, ChartLegend, DataTable, EmptyState, ErrorBanner, Field, PageHeader, Pill, SectionTitle, Segmented, Select, Skeleton, Stat, axisProps, cx, inputCls, tooltipProps, type Column } from "../components/ui";
 import { api } from "../lib/api";
 import { fmtInt, fmtNum, fmtPct, fmtProb, shortVenue } from "../lib/format";
-import { useAsync } from "../lib/hooks";
+import { useAsync, useRunner } from "../lib/hooks";
 import { href, navigate, type Route } from "../lib/router";
 import type {
   BattingProjection,
@@ -21,7 +21,11 @@ import type {
   TeamProjection,
 } from "../types/api";
 
-type Mode = "match" | "entry";
+type Mode = "match" | "entry" | "season";
+
+const SeasonSimulatorView = lazy(() => import("./SeasonSimulatorView"));
+const MODE_QUERY: Record<Mode, string | undefined> = { match: undefined, entry: "entry-point", season: "season" };
+const modeFromQuery = (q: string | null): Mode => (q === "entry-point" ? "entry" : q === "season" ? "season" : "match");
 
 const ERA_OPTIONS: { value: SimulationEra; label: string }[] = [
   { value: "impact_sub", label: "Impact Sub Era 2023–26" },
@@ -43,33 +47,15 @@ const QUICK_PICKS = [
   { id: "4a8a2e3b", name: "MS Dhoni" },
 ];
 
-/** Runs one request at a time; a new run aborts the one in flight. */
-function useRunner<T>() {
-  const [state, setState] = useState<{ data: T | null; error: unknown; loading: boolean }>({ data: null, error: null, loading: false });
-  const ctrl = useRef<AbortController | null>(null);
-  useEffect(() => () => ctrl.current?.abort(), []);
-  const run = useCallback((fn: (signal: AbortSignal) => Promise<T>) => {
-    ctrl.current?.abort();
-    const c = new AbortController();
-    ctrl.current = c;
-    setState((s) => ({ ...s, loading: true, error: null }));
-    fn(c.signal).then(
-      (data) => !c.signal.aborted && setState({ data, error: null, loading: false }),
-      (error) => !c.signal.aborted && setState((s) => ({ data: s.data, error, loading: false })),
-    );
-  }, []);
-  return { ...state, run };
-}
-
 export default function SimulatorPage({ route }: { route: Route }) {
-  const [mode, setModeState] = useState<Mode>(route.query.get("mode") === "entry-point" ? "entry" : "match");
+  const [mode, setModeState] = useState<Mode>(modeFromQuery(route.query.get("mode")));
   // Mount each studio the first time it is opened and keep it mounted, so switching back keeps its results.
   const [seen, setSeen] = useState<Set<Mode>>(() => new Set([mode]));
   const setMode = (m: Mode) => {
     setModeState(m);
     setSeen((s) => (s.has(m) ? s : new Set(s).add(m)));
     // replaceState, not a hash change: App keys this page by the query, so a hash change would remount it.
-    window.history.replaceState(null, "", href("simulator", [], { mode: m === "entry" ? "entry-point" : undefined }));
+    window.history.replaceState(null, "", href("simulator", [], { mode: MODE_QUERY[m] }));
   };
 
   return (
@@ -79,13 +65,14 @@ export default function SimulatorPage({ route }: { route: Route }) {
         title="Play the match before it's played"
         subtitle="A ball-by-ball Monte Carlo engine: every delivery is drawn from how that batter scores against that bowling type, at that ground, in that phase and era. Thousands of runs of the same match give a spread of outcomes, not a single guess."
       />
-      <div className="mb-5">
+      <div className="no-scrollbar mb-5 overflow-x-auto">
         <Segmented
           value={mode}
           onChange={setMode}
           options={[
-            { value: "match", label: <span className="inline-flex items-center gap-1.5"><Dices size={14} /> 20-Over Match Simulator</span> },
-            { value: "entry", label: <span className="inline-flex items-center gap-1.5"><Crosshair size={14} /> Entry-Point Optimizer</span> },
+            { value: "match", label: <span className="inline-flex items-center gap-1.5 whitespace-nowrap"><Dices size={14} /> 20-Over Match Simulator</span> },
+            { value: "entry", label: <span className="inline-flex items-center gap-1.5 whitespace-nowrap"><Crosshair size={14} /> Entry-Point Optimizer</span> },
+            { value: "season", label: <span className="inline-flex items-center gap-1.5 whitespace-nowrap"><Trophy size={14} /> 74-Match Season Bracket</span> },
           ]}
         />
       </div>
@@ -97,6 +84,13 @@ export default function SimulatorPage({ route }: { route: Route }) {
       {seen.has("entry") && (
         <div className={mode === "entry" ? undefined : "hidden"}>
           <EntryPointOptimizer initialBatter={route.query.get("batter")} />
+        </div>
+      )}
+      {seen.has("season") && (
+        <div className={mode === "season" ? undefined : "hidden"}>
+          <Suspense fallback={<Skeleton className="h-[480px] rounded-2xl" />}>
+            <SeasonSimulatorView />
+          </Suspense>
         </div>
       )}
     </div>

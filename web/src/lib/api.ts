@@ -1,5 +1,21 @@
 import type {
   BatchFactCheckResponse,
+  BowlerProfile,
+  BowlerQuadrantParams,
+  BowlerQuadrantsResponse,
+  ImpactSubHistoryRow,
+  ImpactSubRequest,
+  ImpactSubResponse,
+  LeftRightSummary,
+  MoneyballSquadsResponse,
+  MoneyballWarParams,
+  MoneyballWarResponse,
+  PlayerAwareWinProbRequest,
+  PlayerAwareWinProbResponse,
+  SimulateSeasonRequest,
+  SimulateSeasonResponse,
+  SquadGapsRequest,
+  SquadGapsResponse,
   CompareParams,
   CompareResponse,
   EntryPointRequest,
@@ -222,4 +238,27 @@ export const api = {
   simulateMatch: (body: SimulateMatchRequest, signal?: AbortSignal) => request<SimulateMatchResponse>("/api/simulator/match", post(body, signal)),
 
   optimizeEntryPoint: (body: EntryPointRequest, signal?: AbortSignal) => request<EntryPointResponse>("/api/simulator/entry-point", post(body, signal)),
+
+  winProbPlayerAware: (body: PlayerAwareWinProbRequest, signal?: AbortSignal) =>
+    request<PlayerAwareWinProbResponse>("/api/models/win-prob-player-aware", post(body, signal)),
+
+  bowlerQuadrants: (params: BowlerQuadrantParams = {}, signal?: AbortSignal) =>
+    request<BowlerQuadrantsResponse>(`/api/bowling/quadrants${buildQuery({ ...params })}`, { signal }),
+
+  bowlerProfile: (playerId: string, signal?: AbortSignal) => request<BowlerProfile>(`/api/bowling/player/${enc(playerId)}`, { signal }),
+
+  leftRightSummary: (signal?: AbortSignal) => request<LeftRightSummary>("/api/partnerships/left-right", { signal }),
+
+  moneyballWar: (params: MoneyballWarParams = {}, signal?: AbortSignal) =>
+    request<MoneyballWarResponse>(`/api/moneyball/war${buildQuery({ ...params })}`, { signal }),
+
+  moneyballSquads: (signal?: AbortSignal) => request<MoneyballSquadsResponse>("/api/moneyball/squads", { signal }),
+
+  moneyballSquadGaps: (body: SquadGapsRequest, signal?: AbortSignal) => request<SquadGapsResponse>("/api/moneyball/squad-gaps", post(body, signal)),
+
+  impactSubHistory: (signal?: AbortSignal) => request<ImpactSubHistoryRow[]>("/api/tactics/impact-sub/history", { signal }),
+
+  recommendImpactSub: (body: ImpactSubRequest, signal?: AbortSignal) => request<ImpactSubResponse>("/api/tactics/impact-sub", post(body, signal)),
+
+  simulateSeason: (body: SimulateSeasonRequest, signal?: AbortSignal) => request<SimulateSeasonResponse>("/api/simulator/season", post(body, signal)),
 };

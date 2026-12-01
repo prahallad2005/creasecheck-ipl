@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { Area, CartesianGrid, ComposedChart, Legend, Line, LineChart, ReferenceDot, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { Activity, Calendar, Gauge, MapPin, ShieldCheck, Trophy } from "lucide-react";
+import { Activity, Calendar, Gauge, MapPin, ShieldCheck, Sparkles, Trophy, UserRound, X } from "lucide-react";
 import { useMeta } from "../components/Filters";
+import { SearchCombobox, type SearchHit } from "../components/SearchCombobox";
 import { AsyncBlock, C, Card, EmptyState, ErrorBanner, Field, PageHeader, Pill, SectionTitle, Segmented, Select, Skeleton, SkeletonRows, Stat, axisProps, cx, inputCls, tooltipProps } from "../components/ui";
 import { api } from "../lib/api";
-import { fmtDate, fmtNum, isNum, shortVenue } from "../lib/format";
+import { fmtDate, fmtNum, fmtSigned, isNum, shortVenue } from "../lib/format";
 import { useAsync, useDebounced } from "../lib/hooks";
-import type { CalibrationBin, MatchupMetrics, MatchupScoreBlock, ModelMetrics, RecentMatch, WinCurve, WinProbMetrics, WinProbRequest } from "../types/api";
+import type { CalibrationBin, MatchupMetrics, MatchupScoreBlock, ModelMetrics, PlayerAwareWinProbRequest, PlayerAwareWinProbResponse, RecentMatch, WinCurve, WinProbMetrics, WinProbRequest, WinProbResponse } from "../types/api";
 
 /** Every win probability the API returns is 0..1. */
 const toPct = (v: number | null | undefined) => (isNum(v) ? v * 100 : null);
@@ -263,18 +264,60 @@ function Simulator() {
     }
   }, [meta, venue]);
 
+  const [mode, setMode] = useState<SimMode>("context");
+  const [striker, setStriker] = useState<PickedPlayer | null>(null);
+  const [nonStriker, setNonStriker] = useState<PickedPlayer | null>(null);
+  const [bowlers, setBowlers] = useState<PickedPlayer[]>([]);
+
+  const applyPreset = () => {
+    setMode("player");
+    setInnings(2);
+    setBalls(96); // 16.0 overs
+    setRuns(152);
+    setWickets(5);
+    setTarget(205);
+    const chinnaswamy = meta?.grounds?.find((g) => /Chinnaswamy/i.test(g));
+    if (chinnaswamy) setVenue(chinnaswamy);
+    setStriker(PRESET.striker);
+    setNonStriker(PRESET.nonStriker);
+    setBowlers(PRESET.bowlers);
+  };
+
   const over = Math.floor(balls / 6) + (balls % 6) / 10;
   const body: WinProbRequest = { innings, over: Number(over.toFixed(1)), runs, wickets, venue_canonical: venue, target: innings === 2 ? target : null };
+  const paBody: PlayerAwareWinProbRequest = { ...body, striker_id: striker?.id ?? null, non_striker_id: nonStriker?.id ?? null, remaining_bowler_ids: bowlers.length ? bowlers.map((b) => b.id) : null };
   const deb = useDebounced(body, 250);
-  const res = useAsync((s) => api.winProb(deb, s), JSON.stringify(deb), !!deb.venue_canonical);
-  const r = res.data;
+  const debPa = useDebounced(paBody, 250);
+  const ctxRes = useAsync((s) => api.winProb(deb, s), JSON.stringify(deb), mode === "context" && !!deb.venue_canonical);
+  const paRes = useAsync((s) => api.winProbPlayerAware(debPa, s), JSON.stringify(debPa), mode === "player" && !!debPa.venue_canonical);
+  const res = mode === "player" ? paRes : ctxRes;
+  const r: WinProbResponse | null | undefined = mode === "player" ? paRes.data : ctxRes.data;
+  const pa = mode === "player" ? paRes.data : null;
   // Prefer the API's own chase arithmetic once it answers for the current inputs.
   const ballsLeft = innings === 2 && isNum(r?.balls_remaining) ? r.balls_remaining : 120 - balls;
   const need = innings === 2 && isNum(r?.runs_required) ? r.runs_required : target - runs;
 
   return (
     <Card>
-      <SectionTitle icon={<Gauge size={16} />} title="Match-state simulator" subtitle="Set the scoreboard and the model returns live win probability for the batting side." />
+      <SectionTitle
+        icon={<Gauge size={16} />}
+        title="Match-state simulator"
+        subtitle="Set the scoreboard and the model returns live win probability for the batting side. Player-Aware Mode also weighs who is batting and who is left to bowl."
+        right={
+          <Segmented
+            size="sm"
+            value={mode}
+            onChange={setMode}
+            options={[
+              { value: "context", label: "Context only" },
+              { value: "player", label: <span className="inline-flex items-center gap-1 whitespace-nowrap"><Sparkles size={12} /> Player-Aware Mode</span> },
+            ]}
+          />
+        }
+      />
+      {mode === "player" && (
+        <PlayerPickers striker={striker} nonStriker={nonStriker} bowlers={bowlers} setStriker={setStriker} setNonStriker={setNonStriker} setBowlers={setBowlers} onPreset={applyPreset} />
+      )}
       <div className="grid gap-6 md:grid-cols-[1fr_240px]">
         <div className="space-y-4">
           <div className="flex flex-wrap items-end gap-3">
@@ -331,6 +374,7 @@ function Simulator() {
               <WinGauge pct={toPct(r.batting_win_prob) ?? 50} />
             </div>
           )}
+          {pa && <PlayerAwareCompare pa={pa} />}
           <div className="mt-4 grid w-full grid-cols-2 gap-4">
             <Stat label="Venue par" value={fmtNum(r?.venue_par_score, 0)} />
             <Stat label="Current RR" value={fmtNum(r?.current_run_rate, 2)} />
@@ -339,7 +383,151 @@ function Simulator() {
           </div>
         </div>
       </div>
+      {pa && <SkillBreakdown pa={pa} />}
     </Card>
+  );
+}
+
+// ---------- Player-aware mode ----------
+
+type SimMode = "context" | "player";
+interface PickedPlayer {
+  id: string;
+  name: string;
+}
+
+const MAX_BOWLERS = 6;
+const PRESET = {
+  label: "AB de Villiers & Andre Russell vs Jasprit Bumrah",
+  striker: { id: "c4487b84", name: "AB de Villiers" },
+  nonStriker: { id: "bbd41817", name: "Andre Russell" },
+  bowlers: [{ id: "462411b3", name: "Jasprit Bumrah" }],
+};
+
+const pickPlayer = (h: SearchHit): PickedPlayer | null => (h.kind === "player" ? { id: h.player.player_id, name: h.player.full_name } : null);
+
+function PlayerPickers({
+  striker,
+  nonStriker,
+  bowlers,
+  setStriker,
+  setNonStriker,
+  setBowlers,
+  onPreset,
+}: {
+  striker: PickedPlayer | null;
+  nonStriker: PickedPlayer | null;
+  bowlers: PickedPlayer[];
+  setStriker: (p: PickedPlayer | null) => void;
+  setNonStriker: (p: PickedPlayer | null) => void;
+  setBowlers: (p: PickedPlayer[]) => void;
+  onPreset: () => void;
+}) {
+  return (
+    <div className="mb-5 rounded-xl border border-hair bg-chalk/60 p-4">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">Who is out there</span>
+        <button onClick={onPreset} className="inline-flex items-center gap-1.5 rounded-lg border border-hair bg-white px-2.5 py-1 text-[12px] font-semibold text-ink hover:border-ink">
+          <Sparkles size={12} className="text-amber" /> {PRESET.label}
+        </button>
+      </div>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Striker">
+          <SearchCombobox placeholder="Search a batter…" include={["players"]} selectedLabel={striker?.name ?? null} onClear={() => setStriker(null)} onSelect={(h) => setStriker(pickPlayer(h))} />
+        </Field>
+        <Field label="Non-striker">
+          <SearchCombobox placeholder="Search a batter…" include={["players"]} selectedLabel={nonStriker?.name ?? null} onClear={() => setNonStriker(null)} onSelect={(h) => setNonStriker(pickPlayer(h))} />
+        </Field>
+      </div>
+      <Field label={`Remaining bowlers (up to ${MAX_BOWLERS})`} className="mt-3">
+        <div className="space-y-2">
+          {bowlers.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {bowlers.map((b) => (
+                <span key={b.id} className="inline-flex items-center gap-1 rounded-full border border-hair bg-white py-0.5 pl-2.5 pr-1 text-[12px] font-semibold text-ink">
+                  {b.name}
+                  <button onClick={() => setBowlers(bowlers.filter((x) => x.id !== b.id))} aria-label={`Remove ${b.name}`} className="rounded-full p-0.5 text-muted hover:bg-chalk hover:text-crimson">
+                    <X size={12} />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+          {bowlers.length < MAX_BOWLERS && (
+            <SearchCombobox
+              key={bowlers.length}
+              placeholder="Add a bowler with overs left…"
+              include={["players"]}
+              onSelect={(h) => {
+                const p = pickPlayer(h);
+                if (p && !bowlers.some((b) => b.id === p.id)) setBowlers([...bowlers, p]);
+              }}
+            />
+          )}
+        </div>
+      </Field>
+      <p className="mt-2 text-[11px] text-muted">Leave any picker empty and the model treats that slot as a league-average player.</p>
+    </div>
+  );
+}
+
+function PlayerAwareCompare({ pa }: { pa: PlayerAwareWinProbResponse }) {
+  const delta = toPct(pa.player_skill_delta);
+  return (
+    <div className="mt-3 w-full rounded-xl border border-hair p-3">
+      <div className="grid grid-cols-2 gap-3 text-center">
+        <div>
+          <div className="text-[10px] font-semibold uppercase tracking-wider text-muted">Context-only</div>
+          <div className="num text-[22px] font-semibold text-ink-soft">{fmtNum(toPct(pa.context_win_prob), 1)}%</div>
+        </div>
+        <div>
+          <div className="text-[10px] font-semibold uppercase tracking-wider text-muted">Player-aware</div>
+          <div className="num text-[22px] font-semibold text-ink">{fmtNum(toPct(pa.player_aware_win_prob), 1)}%</div>
+        </div>
+      </div>
+      <div className="mt-2 flex justify-center">
+        <Pill tone={!isNum(delta) || Math.abs(delta) < 0.05 ? "slate" : delta > 0 ? "turf" : "crimson"}>{fmtSigned(delta, 1, "%")} from who is playing</Pill>
+      </div>
+    </div>
+  );
+}
+
+/** Skills are runs per ball above par for that phase and wicket state, shown per 100 balls so they read like strike-rate points. */
+const per100 = (v: number | null | undefined) => (isNum(v) ? v * 100 : null);
+
+function SkillBreakdown({ pa }: { pa: PlayerAwareWinProbResponse }) {
+  const sb = pa.skill_breakdown;
+  const tone = (v: number | null | undefined) => (!isNum(v) || Math.abs(v) < 0.5 ? undefined : v > 0 ? ("turf" as const) : ("crimson" as const));
+  const people = [
+    sb.striker && { ...sb.striker, label: "Striker", skill: per100(sb.striker.bat_skill) },
+    sb.non_striker && { ...sb.non_striker, label: "Non-striker", skill: per100(sb.non_striker.bat_skill) },
+    ...sb.remaining_bowlers.map((b) => ({ ...b, label: "Bowler", skill: per100(b.bowl_skill) })),
+  ].filter((x): x is NonNullable<typeof x> => !!x);
+  return (
+    <div className="mt-5 border-t border-hair pt-4">
+      <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+        <span className="text-sm font-bold">Skill scores</span>
+        <span className="text-[11px] text-muted">Runs per 100 balls above par (bowlers: runs and wickets saved)</span>
+      </div>
+      <div className="grid grid-cols-3 gap-4">
+        <Stat label="Crease batting" value={fmtSigned(per100(sb.crease_batting_skill), 1)} sub="60% striker, 40% non-striker" accent={tone(per100(sb.crease_batting_skill))} />
+        <Stat label="Batting depth" value={fmtSigned(per100(sb.remaining_batting_depth), 1)} sub="batters still to come" accent={tone(per100(sb.remaining_batting_depth))} />
+        <Stat label="Bowling left" value={fmtSigned(per100(sb.remaining_bowling_strength), 1)} sub="average of the attack" accent={tone(per100(sb.remaining_bowling_strength))} />
+      </div>
+      {people.length > 0 && (
+        <ul className="mt-4 grid gap-2 sm:grid-cols-2">
+          {people.map((p) => (
+            <li key={`${p.label}-${p.player_id}`} className="flex items-center gap-2 rounded-lg bg-chalk px-3 py-2 text-[12px]">
+              <UserRound size={14} className="shrink-0 text-muted" />
+              <span className="min-w-0 flex-1 truncate">
+                <span className="font-semibold text-ink">{p.full_name}</span> <span className="text-muted">· {p.label}</span>
+              </span>
+              <span className={cx("num font-semibold", isNum(p.skill) && p.skill > 0 ? "text-turf" : isNum(p.skill) && p.skill < 0 ? "text-crimson" : "text-ink-soft")}>{fmtSigned(p.skill, 1)}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   );
 }
 

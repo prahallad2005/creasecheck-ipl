@@ -18,6 +18,7 @@ const EXAMPLES = [
   "Suryakumar Yadav scores fast from ball one",
   "Delhi Capitals choke in big matches",
   "CSK dominate at Chepauk",
+  "Left-right combinations score faster against spin",
 ];
 
 /**
@@ -82,6 +83,7 @@ const CLAIM_TYPE_LABEL: Record<FactCheckResult["parsed_intent"]["claim_type"], s
   franchise_performance: "Franchise record & rivalry",
   player_pacing: "Innings pacing & settling",
   player_form_shift: "Career form shift",
+  left_right_partnership: "Left-right batting partnership",
   unsupported: "Not a testable pattern",
 };
 

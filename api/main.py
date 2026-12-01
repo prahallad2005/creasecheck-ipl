@@ -8,13 +8,16 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
-from typing import Any
+from typing import Annotated, Any
 from urllib.parse import unquote
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
+from fastapi.routing import APIRoute
+from fastapi.staticfiles import StaticFiles
+from starlette.routing import Match
 
 from models.jev_router import jev_enabled
 
@@ -23,10 +26,11 @@ from . import queries as q
 from . import teams as tm
 from .batch_claims import fact_check_batch
 from .db import DB_PATH, MANIFEST_PATH, METRICS_PATH, DatabaseUnavailable, dumps, read_json
+from .db import ROOT as REPO_ROOT
 from .model_registry import ModelUnavailable, models_ready, registry
 from .schemas import (
-    BatchFactCheckRequest, EntryPointRequest, FactCheckRequest, RecommendBowlerRequest,
-    SimulateMatchRequest, WinProbRequest,
+    BatchFactCheckRequest, EntryPointRequest, FactCheckRequest, ImpactSubRequest, PlayerAwareWinProbRequest,
+    RecommendBowlerRequest, SimulateMatchRequest, SimulateSeasonRequest, SquadGapsRequest, WinProbRequest,
 )
 from .search import search as run_search
 
@@ -286,6 +290,16 @@ def simulator_entry_point(req: EntryPointRequest) -> dict[str, Any]:
     return _model_call("ball_sim", "optimize_entry_point", **(req.model_dump() | {"venue_canonical": venue}))
 
 
+@app.post("/api/simulator/season")
+def simulator_season(req: SimulateSeasonRequest) -> dict[str, Any]:
+    if req.overrides is not None:
+        for field, label in (("remove_player_id", "removed player"), ("replacement_player_id", "replacement player")):
+            player_id = req.overrides.get(field)
+            if player_id is not None:
+                _require_player(player_id, label)
+    return _model_call("season", "simulate_season", **req.model_dump())
+
+
 # --------------------------------------------------------------------------- teams
 
 
@@ -411,6 +425,16 @@ def win_prob(req: WinProbRequest) -> Any:
     )
 
 
+@app.post("/api/models/win-prob-player-aware")
+def win_prob_player_aware(req: PlayerAwareWinProbRequest) -> dict[str, Any]:
+    venue = _require_ground(req.venue_canonical)
+    players = [req.striker_id, req.non_striker_id, *(req.remaining_batter_ids or []), *(req.remaining_bowler_ids or [])]
+    for player_id in dict.fromkeys(players):
+        if player_id is not None:
+            _require_player(player_id)
+    return _model_call("player_wp", "predict_state_player_aware", **(req.model_dump() | {"venue_canonical": venue}))
+
+
 @app.get("/api/models/metrics")
 def model_metrics() -> Any:
     if not METRICS_PATH.exists():
@@ -480,3 +504,94 @@ def recommend_bowler(req: RecommendBowlerRequest) -> Any:
         wickets=req.wickets,
         target=req.target,
     )
+
+
+@app.get("/api/tactics/impact-sub/history")
+def impact_sub_history() -> list[dict[str, Any]]:
+    return _model_call("season", "get_impact_sub_history")
+
+
+@app.post("/api/tactics/impact-sub")
+def impact_sub(req: ImpactSubRequest) -> dict[str, Any]:
+    venue = _require_ground(req.venue_canonical)
+    for player_id in dict.fromkeys(req.batting_team_batters + req.bowling_team_bowlers + req.sub_candidates):
+        _require_player(player_id)
+    return _model_call("season", "recommend_impact_sub", **(req.model_dump() | {"venue_canonical": venue}))
+
+
+# --------------------------------------------------------------------------- bowling & partnerships
+
+
+@app.get("/api/bowling/quadrants")
+def bowling_quadrants(
+    sort: str = "true_econ_delta",
+    quadrant: str | None = None,
+    bowling_category: str | None = None,
+    min_balls: Annotated[int, Query(ge=0)] = 250,
+    limit: Annotated[int, Query(ge=1)] = 100,
+) -> dict[str, Any]:
+    rows = _model_call(
+        "bowling", "get_bowler_quadrants", sort=sort, quadrant=quadrant, bowling_category=bowling_category,
+        min_balls=min_balls, limit=limit,
+    )
+    return {"sort": sort, "quadrant": quadrant, "min_balls": min_balls, "total": len(rows), "bowlers": rows}
+
+
+@app.get("/api/bowling/player/{player_id}")
+def bowling_player(player_id: str) -> dict[str, Any]:
+    _require_player(player_id)
+    return _model_call("bowling", "get_bowler_profile", player_id)
+
+
+@app.get("/api/partnerships/left-right")
+def partnerships_left_right() -> dict[str, Any]:
+    return _model_call("bowling", "get_left_right_summary")
+
+
+# --------------------------------------------------------------------------- moneyball
+
+
+@app.get("/api/moneyball/war")
+def moneyball_war(
+    role: str | None = None,
+    nationality: str = "all",
+    sort: str = "recent_fair_cr",
+    active_since: int | None = 2023,
+    min_balls: Annotated[int, Query(ge=0)] = 150,
+    limit: Annotated[int, Query(ge=1)] = 100,
+) -> dict[str, Any]:
+    nationality = nationality.strip().lower()
+    rows = _model_call(
+        "moneyball", "get_war_leaderboard", role=role, nationality=nationality, sort=sort,
+        active_since=active_since, min_balls=min_balls, limit=limit,
+    )
+    return {"sort": sort, "nationality": nationality, "role": role, "active_since": active_since,
+            "total": len(rows), "players": rows}
+
+
+@app.get("/api/moneyball/squads")
+def moneyball_squads() -> dict[str, Any]:
+    return {"squads": _model_call("moneyball", "get_default_squads")}
+
+
+@app.post("/api/moneyball/squad-gaps")
+def moneyball_squad_gaps(req: SquadGapsRequest) -> dict[str, Any]:
+    venue = _require_ground(req.venue_canonical)
+    for player_id in dict.fromkeys(req.current_xi_ids):
+        _require_player(player_id)
+    return _model_call("moneyball", "optimize_squad_gaps", **(req.model_dump() | {"venue_canonical": venue}))
+
+
+WEB_DIST = REPO_ROOT / "web" / "dist"
+if (WEB_DIST / "index.html").exists():
+    @app.api_route("/api/{path:path}", methods=["GET", "HEAD", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
+                   include_in_schema=False)
+    def missing_api_route(request: Request) -> None:
+        # The catch-all is a full match. Preserve 405 for any registered path
+        # that Starlette matched only partially because of the request method.
+        for route in app.routes:
+            if isinstance(route, APIRoute) and route.matches(request.scope)[0] is Match.PARTIAL:
+                raise HTTPException(405, detail="Method Not Allowed", headers={"Allow": ", ".join(sorted(route.methods))})
+        raise HTTPException(404, detail="Not Found")
+
+    app.mount("/", StaticFiles(directory=str(WEB_DIST), html=True), name="web")
