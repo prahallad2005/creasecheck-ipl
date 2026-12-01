@@ -6,6 +6,8 @@ import { useRoute } from "./lib/router";
 // Each tab is its own chunk, so the first paint only pays for the tab being opened.
 const FactCheckerPage = lazy(() => import("./pages/FactCheckerPage"));
 const PlayersPage = lazy(() => import("./pages/PlayersPage"));
+const ComparePage = lazy(() => import("./pages/ComparePage"));
+const TeamsPage = lazy(() => import("./pages/TeamsPage"));
 const ImpactPage = lazy(() => import("./pages/ImpactPage"));
 const WarRoomPage = lazy(() => import("./pages/WarRoomPage"));
 const MatchupPage = lazy(() => import("./pages/MatchupPage"));
@@ -21,6 +23,8 @@ export default function App() {
         <Suspense fallback={<SkeletonCard />}>
           {route.tab === "fact-check" && <FactCheckerPage route={route} />}
           {route.tab === "players" && <PlayersPage route={route} />}
+          {route.tab === "compare" && <ComparePage route={route} />}
+          {route.tab === "teams" && <TeamsPage route={route} />}
           {route.tab === "impact" && <ImpactPage />}
           {route.tab === "war-room" && <WarRoomPage />}
           {/* Keyed by query so a deep link from a player profile re-seeds the lab's pickers. */}

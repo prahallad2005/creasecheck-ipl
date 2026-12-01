@@ -1,0 +1,357 @@
+"""Franchise pages: team summaries, season trend, phase profile, rivalries and leaders.
+
+Every number is counted from `matches` and `deliveries` (Super Overs excluded,
+as in queries.py). Two economy conventions are used on purpose:
+
+* Team run rates (``batting_rpo``, ``bowling_econ`` and the phase rates) count
+  every run, extras included, because a team concedes byes and wides too.
+* Pace/spin economy counts only runs charged to the bowler, the same definition
+  the ground pages use, so a team's spin economy can be compared with a ground's.
+
+Win percentage is wins / (wins + losses). A tie is neither, even when a Super
+Over then settled it (``super_over_wins`` counts those). A final is the last
+match of a season, which in this data is exactly one match per season.
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from typing import Any
+
+from . import queries as q
+from .db import query, rnd
+
+STD = q.STD
+DECIDED = "result_type IN ('runs', 'wickets')"
+
+ABBREVIATIONS = {
+    "csk": "Chennai Super Kings",
+    "mi": "Mumbai Indians",
+    "rcb": "Royal Challengers Bengaluru",
+    "kkr": "Kolkata Knight Riders",
+    "srh": "Sunrisers Hyderabad",
+    "rr": "Rajasthan Royals",
+    "dc": "Delhi Capitals",
+    "dd": "Delhi Capitals",
+    "pbks": "Punjab Kings",
+    "kxip": "Punjab Kings",
+    "gt": "Gujarat Titans",
+    "lsg": "Lucknow Super Giants",
+    "deccan": "Deccan Chargers",
+    "gl": "Gujarat Lions",
+    "ktk": "Kochi Tuskers Kerala",
+    "pwi": "Pune Warriors",
+    "rps": "Rising Pune Supergiant",
+    # former names of the same franchise
+    "delhi daredevils": "Delhi Capitals",
+    "kings xi punjab": "Punjab Kings",
+    "royal challengers bangalore": "Royal Challengers Bengaluru",
+    "rising pune supergiants": "Rising Pune Supergiant",
+    "pune warriors india": "Pune Warriors",
+}
+
+
+def _rate(runs: Any, balls: Any) -> float | None:
+    return rnd(6.0 * runs / balls) if runs is not None and balls else None
+
+
+def _pct(num: Any, den: Any) -> float | None:
+    return rnd(100.0 * num / den, 1) if num is not None and den else None
+
+
+# --------------------------------------------------------------------------- summaries
+
+
+@lru_cache(maxsize=1)
+def _team_rows() -> dict[str, dict[str, Any]]:
+    """Summary dict per canonical team, keyed by team name."""
+    results = query(
+        f"""
+        WITH tm AS (
+            SELECT team1 AS team, * FROM matches
+            UNION ALL
+            SELECT team2 AS team, * FROM matches
+        ), finals AS (SELECT season, max(date) AS final_date FROM matches GROUP BY season)
+        SELECT team,
+               count(DISTINCT tm.season) AS seasons_played,
+               min(tm.season) AS first_season, max(tm.season) AS last_season,
+               count(*) AS matches,
+               count(*) FILTER (WHERE {DECIDED} AND winner = team) AS wins,
+               count(*) FILTER (WHERE {DECIDED} AND winner <> team) AS losses,
+               count(*) FILTER (WHERE result_type = 'tie') AS ties,
+               count(*) FILTER (WHERE result_type = 'tie' AND winner = team) AS super_over_wins,
+               count(*) FILTER (WHERE result_type = 'no result') AS no_results,
+               count(*) FILTER (WHERE {DECIDED} AND innings2_team = team) AS chases,
+               count(*) FILTER (WHERE {DECIDED} AND innings2_team = team AND winner = team) AS chase_wins,
+               count(*) FILTER (WHERE {DECIDED} AND innings1_team = team) AS defends,
+               count(*) FILTER (WHERE {DECIDED} AND innings1_team = team AND winner = team) AS defend_wins,
+               count(*) FILTER (WHERE toss_winner = team) AS tosses_won,
+               count(*) FILTER (WHERE toss_winner = team AND toss_decision = 'field') AS toss_field,
+               round(avg(innings1_runs) FILTER (WHERE innings1_team = team AND result_type <> 'no result'), 1)
+                   AS avg_first_innings,
+               count(*) FILTER (WHERE tm.date = f.final_date) AS finals,
+               count(*) FILTER (WHERE tm.date = f.final_date AND winner = team) AS titles
+        FROM tm LEFT JOIN finals f USING (season)
+        WHERE team IS NOT NULL
+        GROUP BY team
+        """
+    )
+    rates = query(
+        f"""
+        SELECT team, side, phase, bowling_category,
+               sum(runs_total) AS runs, sum({q.RUNS_CONCEDED}) AS bowler_runs,
+               sum(CAST(is_legal_ball AS INT)) AS balls,
+               sum(CAST(is_bowler_wicket AS INT)) AS wickets
+        FROM (
+            SELECT batting_team AS team, 'bat' AS side, * FROM deliveries WHERE {STD}
+            UNION ALL
+            SELECT bowling_team AS team, 'bowl' AS side, * FROM deliveries WHERE {STD}
+        )
+        GROUP BY team, side, phase, bowling_category
+        """
+    )
+    agg: dict[str, dict[tuple[str, str], dict[str, int]]] = {}
+
+    def add(team: str, key: tuple[str, str], r: dict[str, Any]) -> None:
+        slot = agg.setdefault(team, {}).setdefault(key, {"runs": 0, "bowler_runs": 0, "balls": 0, "wickets": 0})
+        for k in slot:
+            slot[k] += r[k] or 0
+
+    for r in rates:
+        add(r["team"], (r["side"], "all"), r)
+        add(r["team"], (r["side"], r["phase"]), r)
+        if r["side"] == "bowl" and r["bowling_category"] in ("Pace", "Spin"):
+            add(r["team"], ("cat", r["bowling_category"]), r)
+
+    out: dict[str, dict[str, Any]] = {}
+    for r in results:
+        team = r["team"]
+        a = agg.get(team, {})
+
+        def rate(side: str, key: str, runs: str = "runs") -> float | None:
+            s = a.get((side, key))
+            return _rate(s[runs], s["balls"]) if s else None
+
+        out[team] = {
+            "team": team,
+            "seasons_played": r["seasons_played"],
+            "first_season": r["first_season"],
+            "last_season": r["last_season"],
+            "matches": r["matches"],
+            "wins": r["wins"],
+            "losses": r["losses"],
+            "ties": r["ties"],
+            "super_over_wins": r["super_over_wins"],
+            "no_results": r["no_results"],
+            "win_pct": _pct(r["wins"], r["wins"] + r["losses"]),
+            "chase_win_pct": _pct(r["chase_wins"], r["chases"]),
+            "defend_win_pct": _pct(r["defend_wins"], r["defends"]),
+            "toss_field_pct": _pct(r["toss_field"], r["tosses_won"]),
+            "avg_first_innings": r["avg_first_innings"],
+            "batting_rpo": rate("bat", "all"),
+            "bowling_econ": rate("bowl", "all"),
+            "powerplay_rpo": rate("bat", "Powerplay"),
+            "middle_rpo": rate("bat", "Middle"),
+            "death_rpo": rate("bat", "Death"),
+            "powerplay_econ": rate("bowl", "Powerplay"),
+            "middle_econ": rate("bowl", "Middle"),
+            "death_econ": rate("bowl", "Death"),
+            "pace_econ": rate("cat", "Pace", "bowler_runs"),
+            "spin_econ": rate("cat", "Spin", "bowler_runs"),
+            "finals": r["finals"],
+            "titles": r["titles"],
+        }
+    return out
+
+
+def teams_list() -> list[dict[str, Any]]:
+    rows = [dict(r) for r in _team_rows().values()]
+    rows.sort(key=lambda r: (-r["matches"], r["team"]))
+    return rows
+
+
+def resolve_team(name: str) -> str | None:
+    """Canonical team for a full name, former name or abbreviation (case-insensitive)."""
+    wanted = " ".join(name.strip().lower().split())
+    if not wanted:
+        return None
+    teams = _team_rows()
+    hit = next((t for t in teams if t.lower() == wanted), None)
+    if hit is None:
+        alias = ABBREVIATIONS.get(wanted)
+        hit = alias if alias in teams else None
+    return hit
+
+
+# --------------------------------------------------------------------------- detail
+
+
+def _season_trend(team: str) -> list[dict[str, Any]]:
+    rows = query(
+        f"""
+        WITH m AS (
+            SELECT season, count(*) AS matches,
+                   count(*) FILTER (WHERE {DECIDED} AND winner = ?) AS wins,
+                   count(*) FILTER (WHERE {DECIDED} AND winner <> ?) AS losses
+            FROM matches WHERE ? IN (team1, team2) GROUP BY season
+        ), bat AS (
+            SELECT season, sum(runs_total) AS runs, sum(CAST(is_legal_ball AS INT)) AS balls
+            FROM deliveries WHERE {STD} AND batting_team = ? GROUP BY season
+        ), bowl AS (
+            SELECT season, sum(runs_total) AS runs, sum(CAST(is_legal_ball AS INT)) AS balls
+            FROM deliveries WHERE {STD} AND bowling_team = ? GROUP BY season
+        )
+        SELECT m.season, m.matches, m.wins, m.losses,
+               bat.runs AS bat_runs, bat.balls AS bat_balls, bowl.runs AS bowl_runs, bowl.balls AS bowl_balls
+        FROM m LEFT JOIN bat USING (season) LEFT JOIN bowl USING (season)
+        ORDER BY m.season
+        """,
+        [team] * 5,
+    )
+    return [
+        {
+            "season": r["season"],
+            "matches": r["matches"],
+            "wins": r["wins"],
+            "win_pct": _pct(r["wins"], r["wins"] + r["losses"]),
+            "batting_rpo": _rate(r["bat_runs"], r["bat_balls"]),
+            "bowling_econ": _rate(r["bowl_runs"], r["bowl_balls"]),
+        }
+        for r in rows
+    ]
+
+
+@lru_cache(maxsize=1)
+def _league_phase_rpo() -> dict[str, float | None]:
+    rows = query(
+        f"""SELECT phase, sum(runs_total) AS runs, sum(CAST(is_legal_ball AS INT)) AS balls
+            FROM deliveries WHERE {STD} GROUP BY phase"""
+    )
+    return {r["phase"]: _rate(r["runs"], r["balls"]) for r in rows}
+
+
+def _phase_profile(summary: dict[str, Any]) -> list[dict[str, Any]]:
+    # League runs scored and conceded are the same runs, so one league rate serves both columns.
+    league = _league_phase_rpo()
+    return [
+        {
+            "phase": phase,
+            "batting_rpo": summary[f"{key}_rpo"],
+            "league_batting_rpo": league.get(phase),
+            "bowling_econ": summary[f"{key}_econ"],
+            "league_bowling_econ": league.get(phase),
+        }
+        for phase, key in (("Powerplay", "powerplay"), ("Middle", "middle"), ("Death", "death"))
+    ]
+
+
+def _bowling_attack(team: str) -> list[dict[str, Any]]:
+    cats = query(
+        f"""SELECT bowling_category, sum(CAST(is_legal_ball AS INT)) AS balls,
+                   sum({q.RUNS_CONCEDED}) AS runs, sum(CAST(is_bowler_wicket AS INT)) AS wickets
+            FROM deliveries WHERE {STD} AND bowling_team = ? AND bowling_category IN ('Pace', 'Spin')
+            GROUP BY bowling_category ORDER BY bowling_category""",
+        [team],
+    )
+    total_wk = sum(c["wickets"] for c in cats)
+    return [
+        {
+            "bowling_category": c["bowling_category"],
+            "balls": c["balls"],
+            "overs": rnd(c["balls"] // 6 + (c["balls"] % 6) / 10, 1),
+            "runs": c["runs"],
+            "wickets": c["wickets"],
+            "economy": _rate(c["runs"], c["balls"]),
+            "strike_rate": rnd(c["balls"] / c["wickets"]) if c["wickets"] else None,
+            "wicket_share": _pct(c["wickets"], total_wk),
+        }
+        for c in cats
+    ]
+
+
+def _head_to_head(team: str) -> list[dict[str, Any]]:
+    rows = query(
+        f"""SELECT CASE WHEN team1 = ? THEN team2 ELSE team1 END AS opponent,
+                   count(*) AS matches,
+                   count(*) FILTER (WHERE {DECIDED} AND winner = ?) AS wins,
+                   count(*) FILTER (WHERE {DECIDED} AND winner <> ?) AS losses,
+                   count(*) FILTER (WHERE result_type = 'tie') AS ties,
+                   count(*) FILTER (WHERE result_type = 'no result') AS no_results
+            FROM matches WHERE ? IN (team1, team2)
+            GROUP BY opponent ORDER BY matches DESC, opponent""",
+        [team] * 4,
+    )
+    for r in rows:
+        r["win_pct"] = _pct(r["wins"], r["wins"] + r["losses"])
+    return rows
+
+
+def _top_batters(team: str, limit: int = 10) -> list[dict[str, Any]]:
+    return query(
+        f"""
+        WITH f AS (SELECT * FROM deliveries WHERE {STD} AND batting_team = ?),
+        b AS (
+            SELECT batter_id AS player_id, count(DISTINCT match_id) AS innings, sum(runs_batter) AS runs,
+                   sum(CAST(is_batter_ball AS INT)) AS balls,
+                   sum(CAST(is_four AS INT)) AS fours, sum(CAST(is_six AS INT)) AS sixes
+            FROM f GROUP BY batter_id
+        ),
+        o AS (SELECT player_out_id AS player_id, count(*) AS dismissals FROM f WHERE {q.OUT_ANY} GROUP BY 1)
+        SELECT b.player_id, p.full_name, b.innings, b.runs, b.balls, coalesce(o.dismissals, 0) AS dismissals,
+               round(b.runs::DOUBLE / nullif(o.dismissals, 0), 2) AS average,
+               round(100.0 * b.runs / nullif(b.balls, 0), 2) AS strike_rate,
+               b.fours, b.sixes
+        FROM b LEFT JOIN o USING (player_id) JOIN players p ON p.player_id = b.player_id
+        ORDER BY b.runs DESC, b.balls ASC, b.player_id LIMIT ?
+        """,
+        [team, limit],
+    )
+
+
+def _top_bowlers(team: str, limit: int = 10) -> list[dict[str, Any]]:
+    rows = query(
+        f"""
+        SELECT a.player_id, p.full_name, p.bowling_type, a.innings, a.wickets, a.balls,
+               (a.balls // 6) + (a.balls % 6) / 10.0 AS overs, a.runs_conceded,
+               round(6.0 * a.runs_conceded / nullif(a.balls, 0), 2) AS economy,
+               round(a.runs_conceded::DOUBLE / nullif(a.wickets, 0), 2) AS average,
+               round(a.balls::DOUBLE / nullif(a.wickets, 0), 2) AS strike_rate
+        FROM (
+            SELECT bowler_id AS player_id, count(DISTINCT match_id) AS innings,
+                   sum(CAST(is_legal_ball AS INT)) AS balls, sum({q.RUNS_CONCEDED}) AS runs_conceded,
+                   sum(CAST(is_bowler_wicket AS INT)) AS wickets
+            FROM deliveries WHERE {STD} AND bowling_team = ? GROUP BY bowler_id
+        ) a JOIN players p ON p.player_id = a.player_id
+        ORDER BY a.wickets DESC, economy ASC NULLS LAST, a.player_id LIMIT ?
+        """,
+        [team, limit],
+    )
+    for r in rows:
+        r["overs"] = rnd(r["overs"], 1)
+    return rows
+
+
+@lru_cache(maxsize=32)
+def team_detail(team: str) -> dict[str, Any] | None:
+    """Full franchise page for a canonical team name (resolve it with ``resolve_team`` first)."""
+    summary = _team_rows().get(team)
+    if summary is None:
+        return None
+    jobs = {
+        "season_trend": lambda: _season_trend(team),
+        "bowling_attack": lambda: _bowling_attack(team),
+        "head_to_head": lambda: _head_to_head(team),
+        "top_batters": lambda: _top_batters(team),
+        "top_bowlers": lambda: _top_bowlers(team),
+    }
+    futures = {k: q._POOL.submit(fn) for k, fn in jobs.items()}
+    res = {k: fut.result() for k, fut in futures.items()}
+    return {
+        "summary": dict(summary),
+        "season_trend": res["season_trend"],
+        "phase_profile": _phase_profile(summary),
+        "bowling_attack": res["bowling_attack"],
+        "head_to_head": res["head_to_head"],
+        "top_batters": res["top_batters"],
+        "top_bowlers": res["top_bowlers"],
+    }

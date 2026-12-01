@@ -1,5 +1,7 @@
-import { CircleAlert, CircleCheck, CircleQuestionMark, CircleX, Info } from "lucide-react";
-import type { Confidence, Verdict } from "../types/api";
+import { useEffect, useRef, useState } from "react";
+import { Check, CircleAlert, CircleCheck, CircleQuestionMark, CircleX, Copy, Info } from "lucide-react";
+import { fmtInt, fmtNum, fmtP, fmtSigned, isNum } from "../lib/format";
+import type { Confidence, FactCheckResult, Verdict } from "../types/api";
 import { cx } from "./ui";
 
 export const VERDICT_STYLE: Record<Verdict, { bg: string; text: string; border: string; solid: string; color: string; icon: typeof CircleCheck; blurb: string }> = {
@@ -44,5 +46,83 @@ export function ConfidencePill({ confidence }: { confidence: Confidence | string
       </span>
       {confidence} confidence
     </span>
+  );
+}
+
+/**
+ * Three plain-text lines a producer can paste into a chat or a broadcast script:
+ * the verdict, the number behind it against the league, and the significance test.
+ */
+export function verdictSummary(r: FactCheckResult): string {
+  const m = r.primary_metric;
+  const st = r.statistics;
+  const unit = m?.unit ?? "";
+  const line1 = `${r.verdict} (${r.confidence} confidence): "${r.claim}"`;
+  const line2 =
+    m && isNum(m.actual)
+      ? `${m.label}: ${fmtNum(m.actual)}${unit} vs league ${fmtNum(m.baseline)}${unit}${isNum(m.delta) ? ` (${fmtSigned(m.delta, 1)}${unit})` : ""}`
+      : r.headline;
+  const line3 = st
+    ? `p = ${fmtP(st.p_value)}${isNum(st.p_value) ? (st.p_value < 0.05 ? " (significant at 5%)" : " (not significant)") : ""} · n = ${fmtInt(st.sample_size)} ${st.sample_unit} · CreaseCheck`
+    : "No significance test: the claim did not match a testable pattern · CreaseCheck";
+  return [line1, line2, line3].join("\n");
+}
+
+async function writeClipboard(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    // Clipboard API is blocked on plain-http origins other than localhost; fall back to a hidden textarea.
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try {
+      ok = document.execCommand("copy");
+    } catch {
+      ok = false;
+    }
+    ta.remove();
+    return ok;
+  }
+}
+
+export function CopySummaryButton({ result, compact, className }: { result: FactCheckResult; compact?: boolean; className?: string }) {
+  const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+
+  const copy = async () => {
+    const ok = await writeClipboard(verdictSummary(result));
+    setState(ok ? "copied" : "failed");
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setState("idle"), 1600);
+  };
+
+  const label = state === "copied" ? "Copied" : state === "failed" ? "Copy failed" : "Copy summary";
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        void copy();
+      }}
+      title="Copy a 3-line summary: verdict, numbers, p-value"
+      aria-live="polite"
+      className={cx(
+        "inline-flex shrink-0 items-center gap-1.5 rounded-lg border font-semibold transition-colors",
+        compact ? "px-2 py-1 text-[11px]" : "px-3 py-1.5 text-[12px]",
+        state === "copied" ? "border-turf/40 bg-turf-soft text-turf" : state === "failed" ? "border-crimson/30 bg-crimson-soft text-crimson" : "border-hair bg-white text-ink-soft hover:border-ink hover:text-ink",
+        className,
+      )}
+    >
+      {state === "copied" ? <Check size={compact ? 12 : 13} strokeWidth={2.5} /> : <Copy size={compact ? 12 : 13} />}
+      {compact && state === "idle" ? <span className="sr-only sm:not-sr-only">{label}</span> : label}
+    </button>
   );
 }

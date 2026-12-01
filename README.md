@@ -24,7 +24,7 @@ Type a claim in plain English. Nicknames work (*VK*, *MSD*, *SKY*, *Chepauk*, *K
 | Rohit Sharma is weak against left-arm pace | **Unproven** | 131.7 vs 137.9 over 605 balls: a gap that size shows up by chance too often to call |
 | Chepauk is a spinners' paradise | **Unproven** | As bowled, spin goes for 7.30 an over there vs 8.52 for other styles. In the same season and phase the gap is 0.70, and it is 0.50 at other grounds: the extra 0.20 could be chance |
 | Winning the toss is a big advantage at the Wankhede | **Unproven** | Toss winners won 68 of 131 (51.9%): cannot be told apart from a coin flip |
-| MS Dhoni is the most clutch finisher | **Unproven** | -0.19 wins added in high-pressure moments, #107 of 208 batters, but the error bar (about 5 wins either way) is wide enough to reach the top tenth |
+| MS Dhoni is the most clutch finisher | **Unproven** | +0.71 wins added in high-pressure moments (#31 of 208 batters, vs −1.75 for an average batter over 234 matches), with a 95% interval of −4.20 to +5.63 that still reaches the top tenth |
 
 ### The five verdicts
 
@@ -57,18 +57,20 @@ Baselines are matched, not raw. "Struggles against spin" is compared within the 
 | `pipeline/` | Downloads Cricsheet data, cleans names and grounds, tags bowling styles, writes the unified database |
 | `data/unified/player_stats/` | **The directory itself as CSV**: every player's record `by_ground`, `by_bowling_type`, `by_innings`, `by_phase`, and `batter_vs_bowler`. Open these in Excel without running anything |
 | `models/` | The fact-checker and the models behind it |
-| `api/` | FastAPI server: search, leaderboards, ground pages, model endpoints |
-| `web/` | React app with seven views: Fact-Checker, Players, Impact & Clutch, War Room, Matchups, Grounds, Win Prob |
-| `tests/` | Pipeline, model and API tests |
+| `api/` | FastAPI server: search, leaderboards, franchise intelligence, player comparison & DNA, batch fact-checker, ground pages, model endpoints |
+| `cli.py` | Terminal CLI (`uv run creasecheck verify / player / matchup / impact / ground`, with `--json`) |
+| `web/` | React app with nine views: Fact-Checker (single & batch transcript), Players, Compare (6-axis DNA radar & archetypes), Teams, Impact & Clutch, War Room, Matchups, Grounds, Win Prob |
+| `tests/` | Pipeline, model, API, and CLI tests |
 | `ARCHITECTURE.md` | Data schema, model interfaces and the API contract |
+| `LICENSE` | MIT License |
 
 ### The models
 
-- **Win probability** (`models/win_probability.py`): the chance each side wins from any match state. It is tested by training a copy on 2008-2023 and scoring that copy on 2024-2026, which it never saw; the model the app uses is then refitted on every season. The fit does not depend on a random seed: every stage runs a fixed number of rounds, and each match always goes to the same one of the four groups used to tune the probabilities.
-- **Impact and clutch** (`models/impact_model.py`): credits every ball with the change in win probability it caused (Win Probability Added, WPA), and adjusts strike rates and economy rates for era, ground, phase and wickets in hand. The expected runs are scaled so that the league as a whole comes out exactly average: runs above average add up to zero across all players in each era, innings, phase and wickets-in-hand situation. Clutch WPA counts only the balls where the match was in the balance. A per-match ledger (`impact_match_ledger`) shows where each match's win went: the players' credits plus two small parts credited to nobody add up exactly to the result, and the test suite checks it.
+- **Win probability** (`models/win_probability.py`): the chance each side wins from any match state, fitted with match-weighted L2-regularized **Monotone I-Spline Logistic Regression** (plus a smooth 2D monotone I-spline for expected remaining runs). Because the objective is strictly convex over a convex box constraint and $C^2$-smooth everywhere, the fit has a unique deterministic global optimum with zero monotonicity violations and no tree or isotonic step discontinuities. It is tested by training a copy on 2008-2023 and scoring that copy on 2024-2026, which it never saw; the model the app uses is then refitted on every season.
+- **Impact and clutch** (`models/impact_model.py`): credits every ball with the change in win probability it caused (Win Probability Added, WPA), and adjusts strike rates and economy rates for era, ground, phase and wickets in hand. The expected runs are scaled so that the league as a whole comes out exactly average: runs above average add up to zero across all players in each era, innings, phase and wickets-in-hand situation. Clutch WPA weights balls continuously: full weight inside the 20%-80% win-probability band (10%-90% in a death-overs chase), tapering smoothly to zero outside 10%-90% (5%-95% in a death-overs chase) so a single ball near the boundary never creates a cliff jump. A per-match ledger (`impact_match_ledger`) shows where each match's win went: the players' credits plus two small parts credited to nobody add up exactly to the result, and the test suite checks it.
 - **Matchups** (`models/matchup_model.py`): expected runs and dismissal chance for a batter against a bowler or bowling style.
 - **War Room** (`recommend_bowlers` in `models/impact_model.py`): given the two batters, the score and the bowlers available, ranks who should bowl the next over.
-- **Fact-checker** (`models/claim_verifier.py`): parses a claim into one of 13 patterns and tests it.
+- **Fact-checker** (`models/claim_verifier.py` + `api/batch_claims.py`): parses a single claim into one of 13 patterns and tests it, or splits a full commentary transcript into claims and scores commentator accuracy.
 
 ## Run it
 
@@ -97,6 +99,18 @@ cd web && npm run dev
 
 Open http://127.0.0.1:5173.
 
+### Terminal CLI
+
+You can also query CreaseCheck directly from the command line (add `--json` to any command for machine-readable output):
+
+```bash
+uv run creasecheck verify "Virat Kohli struggles against left-arm spin in the middle overs"
+uv run creasecheck player "Jasprit Bumrah"
+uv run creasecheck matchup "Virat Kohli" --bowler "Jasprit Bumrah" --phase Powerplay
+uv run creasecheck impact --role batting --sort clutch_wpa --limit 10
+uv run creasecheck ground "Chepauk"
+```
+
 ### Tests
 
 ```bash
@@ -110,19 +124,19 @@ Each model is tested by training a copy on 2008-2023 and scoring it on 2024-2026
 
 | Model | Result | Read it as |
 |---|---|---|
-| Win probability, chasing innings | AUC 0.90, Brier 0.128 | Good. A coin flip scores 0.25 on Brier (lower is better) |
-| Win probability, first innings | AUC 0.72, Brier 0.214 | Modest. Before the target is known there is much less to go on |
+| Win probability, chasing innings | AUC 0.920, Brier 0.122 | Strong. A coin flip scores 0.25 on Brier (lower is better) |
+| Win probability, first innings | AUC 0.729, Brier 0.212 | Modest. Before the target is known there is much less to go on |
 | Matchup model | 1-2% better than the league average at predicting a ball | Small. A single ball is mostly luck |
 
 ## Limitations
 
 - **Head-to-head records barely move the matchup model.** When the model was fitted, the data said a batter's record against one specific bowler predicts almost nothing beyond what their records against that *style* of bowling already say, so it leans on style and phase instead. "Bumrah has Kohli's number" style claims are tested directly on the raw head-to-head balls by the fact-checker, with small samples flagged.
-- **The win-probability model is not sharp in the middle.** In the test above (the copy trained through 2023), when it said 35% in a chase the side actually won 26% of the time in 2024-2026; when it said 75%, they won 88%. It was under-confident in recent seasons, most likely because scoring jumped after the seasons it had learned from. The model the app uses has since been refitted with those seasons, which should narrow the gap, but by how much cannot be measured without seasons it has not seen. Everything built on it (WPA, clutch, War Room) inherits this.
-- **WPA treats every batter as average.** It does not know that Dhoni is at the crease, so it measures results against what an average batter would be expected to do from that position. A player's career WPA is also noisy: Dhoni's clutch WPA is -0.19 wins with a 95% interval of roughly -5.1 to +4.8. Rankings in the middle of the table are not meaningful; the top and bottom are. That is why "most clutch" claims about mid-table players come back Unproven, not Busted.
-- **A player's WPA also depends on how the win model was fitted, and the error bars do not include that.** WPA adds up thousands of small changes in a model's win probability, so it inherits any wobble in the model. Refit the model without two of its 1,185 matches and a regular player's career WPA moves by about 0.1 wins (half of the players move less). One batter in ten moves by more than 0.35 to 0.4 and one bowler in ten by more than 0.25 to 0.3; the largest move seen was 1.25 wins (Rohit Sharma's clutch figure, +2.39 to +1.14). For most players that is small beside match-to-match luck, about a seventh of a batter's own error bar and a tenth of a bowler's, but it is enough to tip a verdict that sits near a line. Of 211 clutch test sentences, 15 or 16 changed verdict when two matches were removed, about half of them between Partially true and Unproven; none moved between Confirmed and Busted. Treat a clutch verdict with a p-value near 0.05, or a player near the edge of the top tenth, as provisional. Every other kind of claim is counted straight from the balls and is not affected.
-- **Not all of a match's win is handed to players.** A match is worth one win, and two parts of it are credited to nobody; the ledger states both for every match. (1) Wides: a wide helps the batting side, but no batter earned it, so the bowler is charged and no batter is credited, about 0.08 wins a match. (2) The innings break: one model reads the first innings and a second reads the chase, and at the break they disagree by 0.044 wins on average. Mostly that is noise, but not always: for first-innings totals above 220 the first-innings model rates the total about 0.10 wins lower than the chase model does (and about 0.04 lower across 2024-2026), so the batters who built the biggest totals are a little under-credited and the bowlers who conceded them a little under-charged.
+- **The win-probability model is slightly under-confident in the 2024-2026 hold-out.** Combined across both innings, the worst calibration bin gap on the unseen 2024-2026 seasons is 0.087 (well within 0.12), though modern run-rate inflation leaves mid-chase probabilities slightly conservative when trained only through 2023. The shipped model is refitted on all seasons through 2026.
+- **WPA treats every batter as average and has a small batting-side baseline offset.** It does not know that Dhoni is at the crease, so it measures results against what an average batter would be expected to do from that position. Because wides (~0.08 wins/match) are charged to bowlers without being credited to batters, and the smooth model has slight mid-match drift, batters' summed WPA averages −0.127 wins per match (and an average batter's clutch figure over 234 matches is −1.75 wins). The fact-checker therefore compares every player against the average qualified player rather than zero. Career WPA is also noisy match to match: Dhoni's clutch WPA is +0.71 wins with a 95% interval of −4.20 to +5.63. Rankings in the middle of the table are not meaningful; the top and bottom are.
+- **Refit sensitivity is now tiny (~25-30× smaller than tree/isotonic models).** Earlier gradient-boosted tree + isotonic calibration models wobbled by ~0.12 wins median and up to 1.26 wins max when 2 of 1,185 matches were dropped from training, flipping 15-16 of 211 clutch verdicts. Switching to strictly convex **Monotone I-Spline Logistic Regression** and a **continuous clutch leverage ramp** reduced drop-two refit movement to **0.002-0.005 wins median** and **<0.045 wins max** across all 446 qualified batters and bowlers (at most 3% of a player's own standard error; median rank move 0). Across 211 clutch test sentences, only **1 to 2 borderline sentences** (between Partially true and Unproven, p = 0.11-0.22) moved when two matches were dropped, and **zero Confirmed or Busted verdicts flipped** (208 of 211 unchanged across all refits).
+- **Not all of a match's win is handed to players.** A match is worth one win, and two parts of it are credited to nobody; the ledger states both for every match. (1) Wides: a wide helps the batting side, but no batter earned it, so the bowler is charged and no batter is credited, about 0.077 wins a match. (2) The innings break: one model reads the first innings and a second reads the chase; their mean disagreement is essentially zero (−0.0018 wins), with a mean absolute gap of 0.052 wins.
 - **42 of the 1,243 matches get no WPA.** Innings cut short by rain, targets revised by the rain rules and abandoned matches (the 2023 final among them) are left out, because the win model assumes a full 20 overs and misreads them. Those matches still count for runs, strike rates, economy rates and the context-adjusted numbers, and WPA per match divides by the matches that were scored. A tied match counts as half a win each; the Super Over that follows is not scored.
-- **"Clutch" is one definition.** Here it means balls faced or bowled when the win probability was between 20% and 80%, or in a tight death-overs chase. Another reasonable definition would rank players differently.
+- **"Clutch" is one definition.** Here it weights balls continuously: full weight (1.0) inside the 20%-80% win-probability band (10%-90% in a death-overs chase), tapering linearly to zero outside 10%-90% (5%-95% in a death-overs chase). Another reasonable definition would rank players differently.
 - **The fact-checker matches patterns, not meaning.** It handles 13 kinds of claim. Anything else comes back as "not a testable pattern" rather than a guess. It reads "best finisher in the death overs" as a clutch claim over the whole innings, not the death overs alone. Whether a claim is praise or criticism is decided by keywords ("struggles", "dominates", "not good", "less effective"), so sarcasm and unusual wording can be read the wrong way round; the answer always states which way it read the claim. A surname that is also an everyday word (More, Green, Little, Hope, Deep, White, Holder, Cutting) counts as the player only with the first name or a capital letter mid-sentence, so "Kohli scores more when chasing" is not read as Kohli against Ronit More. For a bowler, "when defending" means the innings he bowls in (the second), and he is judged on runs conceded per over there, not on his batting.
 - **How the fact-checker counts a dismissal.** A batting average is runs divided by times out. For a claim about a batter at a ground, in a phase or in one innings, every way of getting out counts, including run-outs; the 55 of 14,655 dismissals where the batter was out before facing a ball that innings have no ball to be counted against and are left out. For a claim about a kind of bowling or one bowler, only dismissals credited to the bowler count (bowled, caught, lbw, stumped and the like), because a run-out says nothing about the bowling; the answer says so.
 - **Ball-by-ball data has no fielding positions, pitch reports or ball tracking.** "Struggles against the short ball" or "weak outside off" cannot be checked.

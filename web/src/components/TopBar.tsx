@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { Activity, Flame, Gauge, MapPin, Scale, Shield, Swords, Users } from "lucide-react";
+import { Activity, Flame, Gauge, GitCompareArrows, MapPin, Scale, Shield, Swords, Trophy, Users } from "lucide-react";
 import { api } from "../lib/api";
 import { fmtInt } from "../lib/format";
 import { useAsync } from "../lib/hooks";
@@ -10,6 +10,8 @@ import { cx } from "./ui";
 export const TABS: { key: TabKey; label: string; icon: typeof Scale }[] = [
   { key: "fact-check", label: "Fact-Checker", icon: Scale },
   { key: "players", label: "Players", icon: Users },
+  { key: "compare", label: "Compare", icon: GitCompareArrows },
+  { key: "teams", label: "Teams", icon: Trophy },
   { key: "impact", label: "Impact & Clutch", icon: Flame },
   { key: "war-room", label: "War Room", icon: Shield },
   { key: "matchup", label: "Matchups", icon: Swords },
@@ -110,12 +112,17 @@ export function TopBar({ tab }: { tab: TabKey }) {
           <SearchCombobox
             variant="global"
             inputRef={searchRef}
-            placeholder="Search players or grounds…"
-            onSelect={(hit) => (hit.kind === "player" ? navigate("players", [hit.player.player_id]) : navigate("grounds", [hit.ground.venue_canonical]))}
+            placeholder="Search players, teams or grounds…"
+            include={["players", "teams", "grounds"]}
+            onSelect={(hit) => {
+              if (hit.kind === "player") navigate("players", [hit.player.player_id]);
+              else if (hit.kind === "team") navigate("teams", [hit.team]);
+              else navigate("grounds", [hit.ground.venue_canonical]);
+            }}
           />
         </div>
       </div>
-      {/* Seven tabs: on narrow screens the strip scrolls sideways instead of wrapping onto two rows. */}
+      {/* Nine tabs: on narrow screens the strip scrolls sideways instead of wrapping onto two rows. */}
       <nav className="no-scrollbar mx-auto max-w-[1320px] overflow-x-auto px-1 sm:px-4">
         <ul className="flex min-w-max gap-0 sm:gap-1">
           {TABS.map((t) => {
@@ -126,7 +133,7 @@ export function TopBar({ tab }: { tab: TabKey }) {
                 <a
                   href={href(t.key)}
                   className={cx(
-                    "relative flex items-center gap-1.5 whitespace-nowrap px-2.5 py-2.5 text-[13px] font-semibold transition-colors lg:gap-2 lg:px-3",
+                    "relative flex items-center gap-1.5 whitespace-nowrap px-2 py-2.5 text-[13px] font-semibold transition-colors xl:px-2.5",
                     active ? "text-ink" : "text-muted hover:text-ink",
                   )}
                   aria-current={active ? "page" : undefined}

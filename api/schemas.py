@@ -19,6 +19,18 @@ class FactCheckRequest(BaseModel):
         return v
 
 
+class BatchFactCheckRequest(BaseModel):
+    text: str = Field(..., min_length=5, max_length=4000, description="Commentary passage, bullet list or transcript")
+
+    @field_validator("text")
+    @classmethod
+    def _strip(cls, v: str) -> str:
+        v = v.strip()
+        if len(v) < 5:
+            raise ValueError("text must contain at least 5 non-space characters")
+        return v
+
+
 class WinProbRequest(BaseModel):
     innings: Literal[1, 2]
     over: float = Field(..., ge=0, le=20, description="Overs completed, e.g. 14.3")

@@ -1,4 +1,7 @@
 import type {
+  BatchFactCheckResponse,
+  CompareParams,
+  CompareResponse,
   EraSeason,
   FactCheckResult,
   GroundDetail,
@@ -21,6 +24,8 @@ import type {
   RecommendBowlerRequest,
   RecommendBowlerResponse,
   SearchResponse,
+  TeamDetail,
+  TeamListResponse,
   WinCurve,
   WinProbMetrics,
   WinProbRequest,
@@ -185,6 +190,15 @@ export const api = {
   impactPlayer: (playerId: string, signal?: AbortSignal) => request<PlayerImpact>(`/api/impact/player/${enc(playerId)}`, { signal }),
 
   impactEras: (signal?: AbortSignal) => request<EraSeason[]>("/api/impact/eras", { signal }),
+
+  teams: (signal?: AbortSignal) => request<TeamListResponse>("/api/teams", { signal }),
+
+  team: (name: string, signal?: AbortSignal) => request<TeamDetail>(`/api/teams/${enc(name)}`, { signal }),
+
+  comparePlayers: ({ ids, ...filters }: CompareParams, signal?: AbortSignal) =>
+    request<CompareResponse>(`/api/players/compare${buildQuery({ ids: ids.join(","), ...filters })}`, { signal }),
+
+  factCheckBatch: (text: string, signal?: AbortSignal) => request<BatchFactCheckResponse>("/api/fact-check/batch", post({ text }, signal)),
 
   recommendBowler: (body: RecommendBowlerRequest, signal?: AbortSignal) => request<RecommendBowlerResponse>("/api/tactics/recommend-bowler", post(body, signal)),
 };

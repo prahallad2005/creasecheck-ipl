@@ -19,6 +19,20 @@ dependencies = [
     "uvicorn[standard]>=0.32.0",
 ]
 
+[project.scripts]
+creasecheck = "cli:main"
+
+# A build backend makes uv install the project itself, which is what puts the
+# `creasecheck` command on PATH. The install is editable, so the code still runs
+# from this folder and finds data/ beside it.
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+py-modules = ["cli"]
+packages = ["api", "models", "pipeline"]
+
 [dependency-groups]
 dev = [
     "pytest>=8.3.0",

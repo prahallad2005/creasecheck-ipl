@@ -15,10 +15,13 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 
+from . import compare as cmp
 from . import queries as q
+from . import teams as tm
+from .batch_claims import fact_check_batch
 from .db import DB_PATH, MANIFEST_PATH, METRICS_PATH, DatabaseUnavailable, dumps, read_json
 from .model_registry import ModelUnavailable, models_ready, registry
-from .schemas import FactCheckRequest, RecommendBowlerRequest, WinProbRequest
+from .schemas import BatchFactCheckRequest, FactCheckRequest, RecommendBowlerRequest, WinProbRequest
 from .search import search as run_search
 
 log = logging.getLogger("creasecheck.api")
@@ -51,6 +54,11 @@ app.add_middleware(
 
 @app.exception_handler(q.BadRequest)
 async def _bad_request(_: Request, exc: q.BadRequest) -> Response:
+    return SafeJSONResponse({"detail": str(exc)}, status_code=400)
+
+
+@app.exception_handler(cmp.CompareError)
+async def _compare_error(_: Request, exc: cmp.CompareError) -> Response:
     return SafeJSONResponse({"detail": str(exc)}, status_code=400)
 
 
@@ -161,6 +169,30 @@ def players(
     return q.leaderboard(role.strip().lower(), sort, min_balls, f, limit)
 
 
+# Registered before /api/players/{player_id}: FastAPI matches routes in order, and
+# the path parameter would otherwise swallow "compare" as a player id.
+@app.get("/api/players/compare")
+def players_compare(
+    ids: str = Query(..., min_length=1, max_length=200),
+    role: str = Query("batting"),
+    ground: str | None = None,
+    bowling_type: str | None = None,
+    bowling_category: str | None = None,
+    innings: int | None = None,
+    phase: str | None = None,
+    season_from: int | None = None,
+    season_to: int | None = None,
+) -> dict[str, Any]:
+    player_ids = cmp.parse_ids(ids)
+    role = role.strip().lower()
+    if role not in ("batting", "bowling"):
+        raise HTTPException(400, detail="role must be 'batting' or 'bowling'")
+    f = _filters(ground=ground, bowling_type=bowling_type, bowling_category=bowling_category, innings=innings,
+                 phase=phase, season_from=season_from, season_to=season_to)
+    metas = [_require_player(pid) for pid in player_ids]
+    return cmp.compare(metas, role, f)
+
+
 @app.get("/api/players/{player_id}")
 def player_profile(
     player_id: str,
@@ -195,6 +227,25 @@ def ground_detail(venue_canonical: str) -> dict[str, Any]:
     detail = q.ground_detail(venue)
     if detail is None:
         raise HTTPException(404, detail=f"Unknown ground '{venue}'")
+    return detail
+
+
+# --------------------------------------------------------------------------- teams
+
+
+@app.get("/api/teams")
+def teams() -> dict[str, Any]:
+    rows = tm.teams_list()
+    return {"total": len(rows), "teams": rows}
+
+
+@app.get("/api/teams/{team_name:path}")
+def team_detail(team_name: str) -> dict[str, Any]:
+    name = unquote(team_name)
+    team = tm.resolve_team(name)
+    detail = tm.team_detail(team) if team else None
+    if detail is None:
+        raise HTTPException(404, detail=f"Unknown team '{name}'")
     return detail
 
 
@@ -257,6 +308,14 @@ def matchups(
 @app.post("/api/fact-check")
 def fact_check(req: FactCheckRequest) -> Any:
     return _model_call("claims", "verify_claim", req.claim)
+
+
+@app.post("/api/fact-check/batch")
+def fact_check_batch_route(req: BatchFactCheckRequest) -> Any:
+    registry.get("claims")  # 503 before training, even for text with no candidate sentences
+    # Direct call, not _model_call: a ValueError on one sentence marks it untested
+    # inside fact_check_batch instead of failing the whole passage with a 400.
+    return fact_check_batch(req.text, lambda s: registry.call("claims", "verify_claim", s))
 
 
 @app.get("/api/fact-check/featured")

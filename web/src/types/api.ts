@@ -970,3 +970,234 @@ export interface RecommendBowlerResponse {
   non_striker: TacticsPerson | null;
   recommendations: BowlerRecommendation[];
 }
+
+// ---------------------------------------------------------------- Teams
+
+/** One franchise row from `/api/teams`. Rates and percentages are null when the team has no qualifying balls or games. */
+export interface TeamSummary {
+  team: string;
+  seasons_played: number;
+  first_season: number | null;
+  last_season: number | null;
+  matches: number;
+  wins: number;
+  losses: number;
+  ties: number;
+  super_over_wins: number;
+  no_results: number;
+  win_pct: Num;
+  chase_win_pct: Num;
+  defend_win_pct: Num;
+  toss_field_pct: Num;
+  avg_first_innings: Num;
+  batting_rpo: Num;
+  bowling_econ: Num;
+  powerplay_rpo: Num;
+  middle_rpo: Num;
+  death_rpo: Num;
+  powerplay_econ: Num;
+  middle_econ: Num;
+  death_econ: Num;
+  pace_econ: Num;
+  spin_econ: Num;
+  finals: number;
+  titles: number;
+}
+
+export interface TeamListResponse {
+  total: number;
+  teams: TeamSummary[];
+}
+
+export interface TeamSeasonPoint {
+  season: number;
+  matches: number;
+  wins: number;
+  win_pct: Num;
+  batting_rpo: Num;
+  bowling_econ: Num;
+}
+
+export interface TeamPhaseRow {
+  phase: Phase;
+  batting_rpo: Num;
+  league_batting_rpo: Num;
+  bowling_econ: Num;
+  league_bowling_econ: Num;
+}
+
+export interface TeamAttackRow {
+  bowling_category: "Pace" | "Spin";
+  balls: number;
+  overs: number;
+  runs: number;
+  wickets: number;
+  economy: Num;
+  strike_rate: Num;
+  /** Share of the team's wickets taken by this category, in percent. */
+  wicket_share: Num;
+}
+
+export interface HeadToHeadRow {
+  opponent: string;
+  matches: number;
+  wins: number;
+  losses: number;
+  ties: number;
+  no_results: number;
+  win_pct: Num;
+}
+
+export interface TeamTopBatter {
+  player_id: string;
+  full_name: string;
+  innings: number;
+  runs: number;
+  balls: number;
+  dismissals: number;
+  average: Num;
+  strike_rate: Num;
+  fours: number;
+  sixes: number;
+}
+
+export interface TeamTopBowler {
+  player_id: string;
+  full_name: string;
+  bowling_type: string | null;
+  innings: number;
+  wickets: number;
+  balls: number;
+  overs: number;
+  runs_conceded: number;
+  economy: Num;
+  average: Num;
+  strike_rate: Num;
+}
+
+export interface TeamDetail {
+  summary: TeamSummary;
+  season_trend: TeamSeasonPoint[];
+  phase_profile: TeamPhaseRow[];
+  bowling_attack: TeamAttackRow[];
+  head_to_head: HeadToHeadRow[];
+  top_batters: TeamTopBatter[];
+  top_bowlers: TeamTopBowler[];
+}
+
+// ---------------------------------------------------------------- Player comparison
+
+export interface CompareParams {
+  /** 2 to 4 distinct player ids. */
+  ids: string[];
+  role: Role;
+  ground?: string;
+  bowling_type?: string;
+  bowling_category?: string;
+  innings?: InningsNum;
+  phase?: Phase;
+  season_from?: number;
+  season_to?: number;
+}
+
+export interface RadarAxis {
+  key: string;
+  label: string;
+  description: string;
+}
+
+/** How the 0-100 DNA percentiles were computed, so the page can say so. */
+export interface DnaBasis {
+  scope: string;
+  qualify_balls: number;
+  split_min_balls: number;
+  clutch_available: boolean;
+}
+
+export interface ArchetypeDetail {
+  tag: string;
+  basis: string | null;
+  percentile: Num;
+  reason: string;
+}
+
+export interface CompareBattingImpact {
+  true_sr_delta: Num;
+  raa: Num;
+  total_wpa: Num;
+  clutch_wpa: Num;
+  impact_rating: Num;
+}
+
+export interface CompareBowlingImpact {
+  true_econ_delta: Num;
+  raa: Num;
+  total_wpa: Num;
+  clutch_wpa: Num;
+  impact_rating: Num;
+}
+
+export interface CompareImpact {
+  batting: CompareBattingImpact | null;
+  bowling: CompareBowlingImpact | null;
+}
+
+export interface CompareSeasonPoint {
+  season: number;
+  runs: number;
+  strike_rate: Num;
+  wickets: number;
+  economy: Num;
+}
+
+export interface ComparePlayer {
+  player: PlayerMeta;
+  batting_summary: BattingSummary | null;
+  bowling_summary: BowlingSummary | null;
+  /** Null when the impact model isn't trained. */
+  impact: CompareImpact | null;
+  /** 0-100 percentile per radar axis key; null when the player lacks the balls to qualify on that axis. */
+  dna: Record<string, Num>;
+  dna_qualified: boolean;
+  dna_balls: number;
+  archetypes: string[];
+  archetype_details: ArchetypeDetail[];
+  by_phase: PhaseSplitRow[];
+  /** Batting only; empty for bowling. */
+  by_bowling_type: BowlingTypeSplitRow[];
+  by_season: CompareSeasonPoint[];
+}
+
+export interface CompareResponse {
+  role: Role;
+  filters: Record<string, unknown>;
+  dna_basis: DnaBasis;
+  players: ComparePlayer[];
+  radar_axes: RadarAxis[];
+}
+
+// ---------------------------------------------------------------- Batch fact-check
+
+export type VerdictCounts = Record<Verdict, number>;
+
+export type BatchFactCheckResult = FactCheckResult & {
+  segment_index: number;
+  tested: boolean;
+};
+
+export interface BatchFactCheckResponse {
+  total_segments: number;
+  tested_claims: number;
+  skipped_segments: number;
+  counts: VerdictCounts;
+  decided_claims: number;
+  /** Percent of decided claims that held up (Partially True counts half); null when nothing was decided. */
+  accuracy_score: Num;
+  /** Tested results first. */
+  results: BatchFactCheckResult[];
+  /** Lines with no testable claim (filler, crowd noise). */
+  untested: string[];
+  /** Testable lines dropped because the transcript went over `max_claims`. */
+  segments_over_cap: string[];
+  max_claims: number;
+}

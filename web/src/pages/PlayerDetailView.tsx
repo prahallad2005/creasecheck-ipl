@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Area, Bar, BarChart, CartesianGrid, Cell, ComposedChart, LabelList, Legend, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { ArrowLeft, Calendar, ChartLine, Crosshair, MapPin, Swords, Timer, Zap } from "lucide-react";
+import { ArrowLeft, Calendar, ChartLine, Crosshair, GitCompareArrows, MapPin, Swords, Timer, Zap } from "lucide-react";
 import { SplitFilterBar, activeFilterCount, useMeta, type SplitFilterState, toApiFilters } from "../components/Filters";
 import { ImpactCard } from "../components/ImpactCard";
 import { initials } from "../components/SearchCombobox";
@@ -146,12 +146,20 @@ function CareerHeader({ p, role }: { p: PlayerProfile; role: Role }) {
             )}
           </div>
         </div>
+        <div className="flex flex-wrap items-center gap-2">
+        <button
+          onClick={() => navigate("compare", [], { ids: pl.player_id, role })}
+          className="inline-flex items-center gap-2 rounded-lg border border-hair bg-white px-3.5 py-2 text-[13px] font-semibold text-ink hover:border-ink"
+        >
+          <GitCompareArrows size={15} /> Compare
+        </button>
         <button
           onClick={() => navigate("matchup", [], role === "batting" ? { batter: pl.player_id, batter_name: pl.full_name } : { bowler: pl.player_id, bowler_name: pl.full_name })}
           className="inline-flex items-center gap-2 rounded-lg border border-ink bg-ink px-3.5 py-2 text-[13px] font-semibold text-white hover:bg-slate-800"
         >
           <Swords size={15} /> Open in Matchup Lab
         </button>
+        </div>
       </div>
       <div className="relative mt-6 grid grid-cols-2 gap-x-6 gap-y-5 border-t border-hair pt-5 sm:grid-cols-3 lg:grid-cols-7">
         <Stat label="Matches" value={fmtInt(pl.matches_played)} />

@@ -1,16 +1,21 @@
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
-import { LoaderCircle, MapPin, Search, User, X } from "lucide-react";
+import { LoaderCircle, MapPin, Search, Shield, User, X } from "lucide-react";
 import { api } from "../lib/api";
 import { fmtInt } from "../lib/format";
 import { useClickOutside, useDebounced } from "../lib/hooks";
 import type { SearchGround, SearchPlayer } from "../types/api";
 import { cx } from "./ui";
 
-export type SearchHit = { kind: "player"; player: SearchPlayer } | { kind: "ground"; ground: SearchGround };
+export type SearchHit = { kind: "player"; player: SearchPlayer } | { kind: "team"; team: string } | { kind: "ground"; ground: SearchGround };
+type SearchKind = "players" | "teams" | "grounds";
+
+const GROUP_LABEL: Record<SearchHit["kind"], string> = { player: "Players", team: "Teams", ground: "Grounds" };
+const hitKey = (h: SearchHit) => (h.kind === "player" ? `p-${h.player.player_id}` : h.kind === "team" ? `t-${h.team}` : `g-${h.ground.venue_canonical}`);
 
 interface Props {
   placeholder: string;
-  include?: ("players" | "grounds")[];
+  /** Result groups to show, in this order. */
+  include?: SearchKind[];
   onSelect: (hit: SearchHit) => void;
   /** Shown as a chip when a value is selected (picker mode). */
   selectedLabel?: string | null;
@@ -56,8 +61,15 @@ export function SearchCombobox({ placeholder, include = ["players", "grounds"], 
       .then((r) => {
         const inc = includeKey.split(",");
         const next: SearchHit[] = [
-          ...(inc.includes("players") ? r.players.map((p) => ({ kind: "player" as const, player: p })) : []),
-          ...(inc.includes("grounds") ? r.grounds.map((g) => ({ kind: "ground" as const, ground: g })) : []),
+          ...inc.flatMap((k): SearchHit[] =>
+            k === "players"
+              ? r.players.map((p) => ({ kind: "player", player: p }))
+              : k === "teams"
+                ? (r.teams ?? []).map((t) => ({ kind: "team", team: t }))
+                : k === "grounds"
+                  ? r.grounds.map((g) => ({ kind: "ground", ground: g }))
+                  : [],
+          ),
         ];
         setHits(next);
         setActive(0);
@@ -150,16 +162,13 @@ export function SearchCombobox({ placeholder, include = ["players", "grounds"], 
       {showDropdown && (
         <div id={listId} role="listbox" className="absolute left-0 right-0 top-full z-50 mt-1.5 max-h-[420px] overflow-auto rounded-xl border border-hair bg-white p-1.5 shadow-[0_16px_40px_-16px_rgba(15,23,42,0.35)]">
           {failed && <div className="px-3 py-3 text-[13px] text-amber">Search is unavailable while the API starts up.</div>}
-          {!failed && !loading && hits.length === 0 && debounced.length >= 2 && <div className="px-3 py-3 text-[13px] text-muted">No players or grounds match “{debounced}”.</div>}
+          {!failed && !loading && hits.length === 0 && debounced.length >= 2 && <div className="px-3 py-3 text-[13px] text-muted">No {include.join(", ").replace(/, ([^,]*)$/, " or $1")} match “{debounced}”.</div>}
           {hits.map((h, i) => {
             const isActive = i === active;
-            const firstGround = h.kind === "ground" && (i === 0 || hits[i - 1].kind !== "ground");
-            const firstPlayer = h.kind === "player" && i === 0;
+            const firstOfGroup = i === 0 || hits[i - 1].kind !== h.kind;
             return (
-              <div key={h.kind === "player" ? `p-${h.player.player_id}` : `g-${h.ground.venue_canonical}`}>
-                {(firstPlayer || firstGround) && (
-                  <div className="px-2.5 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-[0.14em] text-muted">{h.kind === "player" ? "Players" : "Grounds"}</div>
-                )}
+              <div key={hitKey(h)}>
+                {firstOfGroup && <div className="px-2.5 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-[0.14em] text-muted">{GROUP_LABEL[h.kind]}</div>}
                 <button
                   role="option"
                   aria-selected={isActive}
@@ -182,6 +191,14 @@ export function SearchCombobox({ placeholder, include = ["players", "grounds"], 
                       <span className="num shrink-0 text-right text-[11px] text-muted">
                         {fmtInt(h.player.total_runs)} r · {fmtInt(h.player.total_wickets)} w
                       </span>
+                    </>
+                  ) : h.kind === "team" ? (
+                    <>
+                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-amber-soft text-amber">
+                        <Shield size={14} />
+                      </span>
+                      <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-ink">{h.team}</span>
+                      <span className="shrink-0 text-[11px] text-muted">Franchise</span>
                     </>
                   ) : (
                     <>
