@@ -1,0 +1,40 @@
+{
+  "seasons": [
+    2008,
+    2009,
+    2010,
+    2011,
+    2012,
+    2013,
+    2014,
+    2015,
+    2016,
+    2017,
+    2018,
+    2019,
+    2020,
+    2021,
+    2022,
+    2023,
+    2024,
+    2025,
+    2026
+  ],
+  "matches": 1243,
+  "bowlers": 576,
+  "legal_balls": 284465,
+  "partnership_balls": 285650,
+  "partner_overs": 45187,
+  "tight_partner_overs": 18587,
+  "quadrant_counts_min_250_balls": {
+    "Expensive / Below Par": 76,
+    "Strike Enforcer": 58,
+    "All-Round Elite": 53,
+    "Defensive Strangler": 51
+  },
+  "actual_expected_deltas": {
+    "runs": 0.0,
+    "wickets": 0.0,
+    "dots": 0.0
+  }
+}

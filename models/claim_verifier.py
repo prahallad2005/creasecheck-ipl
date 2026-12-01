@@ -3,7 +3,7 @@
 A claim goes through three steps:
 
 1. Parse: resolve nicknames, grounds, bowling styles, phases, innings and
-   seasons with alias tables, then pick one of 17 archetypes from which
+   seasons with alias tables, then pick one of 18 archetypes from which
    entities are present and a few keywords.
 2. Measure: compute the claim's metric and a fair baseline. Baselines are
    matched on the mix of phases or seasons, so "struggles against spin" is
@@ -216,6 +216,23 @@ KO_UP = re.compile(r"\b(clutch|big[- ]match\w*|thriv\w*|step\w* up|deliver\w*|ri
                    r"brilliant|best|better|loves?|great|stars?|wins?)\b")
 KO_DOWN = re.compile(r"\b(chok\w*|fail\w*|flop\w*|struggl\w*|disappoint\w*|poor|worse|freez\w*|bottl\w*|"
                      r"crumbl\w*|wilt\w*|go(?:es)? missing|goes quiet|los\w+)\b")
+# Pattern 18: a left-handed and a right-handed batter together at the crease, against two batters of the same hand.
+# "Left right and centre" is an idiom for "everywhere", not a batting pair.
+LR_PAIR = re.compile(r"\b(?:left[- ]right(?! and cent(?:re|er))|right[- ]left(?! and cent(?:re|er))|lhb ?[-/] ?rhb|"
+                     r"rhb ?[-/] ?lhb|lefty[- ]righty|righty[- ]lefty|mixed[- ]hand\w*)\b")
+# the spelled-out forms read as a pairing only beside a word that says so ("left-hand right-hand combination")
+LR_PAIR_LONG = re.compile(r"\b(?:left[- ]hand\w*[- ](?:and[- ]|or[- ])?right[- ]hand\w*|"
+                          r"right[- ]hand\w*[- ](?:and[- ]|or[- ])?left[- ]hand\w*)\b")
+SAME_PAIR = re.compile(r"\b(?:same[- ]hand\w*|two left[- ]handers|two right[- ]handers)\b")
+PAIR_WORDS = re.compile(r"\b(?:partnerships?|combinations?|combos?|pairs?|pairings?|duos?|at the crease|together)\b")
+LR_DOT_CUE = re.compile(r"\b(?:dot[- ]?balls?|dots|rotat\w* (?:the )?strike|strike rotation)\b")
+LR_DOTS_DOWN = re.compile(r"\b(?:reduc\w*|fewer|less|lower\w*|cuts?|minimi[sz]\w*|avoid\w*|rotat\w*|limit\w*)\b")
+LR_DOTS_UP = re.compile(r"\b(?:more|increas\w*|higher|extra)\b")
+LR_WORSE = re.compile(r"\b(?:struggl\w*|slower|worse|easier to bowl|easy to bowl|less effective|scores? less|"
+                      r"fewer runs|stall\w*|stagnat\w*|disadvantage\w*)\b")
+# "overrated" says the effect is smaller than people think: tested as "no difference", like "is a myth"
+LR_NULL = re.compile(r"\b(?:overrated|overblown|myth)\b")
+
 NEGATOR = re.compile(r"\b(not|never|isn't|aren't|wasn't|doesn't|don't|hasn't|haven't|hardly|no longer|far from)\b")
 AGAINST = re.compile(r"\b(against|vs\.?|versus|facing|off)\b")
 
@@ -481,8 +498,8 @@ class ClaimVerifier:
         self.model_dir = Path(model_dir)
         d = load_deliveries(db_path)
         keep = ["match_id", "season", "venue_canonical", "innings", "phase", "batting_team", "bowling_team",
-                "batter_id", "batter_hand", "bowler_id", "bowling_type", "bowling_category", "runs_batter",
-                "runs_total", "bowler_runs", "is_legal_ball", "is_batter_ball", "is_four", "is_six", "is_dot",
+                "batter_id", "batter_hand", "non_striker_id", "bowler_id", "bowling_type", "bowling_category",
+                "runs_batter", "runs_total", "bowler_runs", "is_legal_ball", "is_batter_ball", "is_four", "is_six", "is_dot",
                 "is_boundary", "is_bowler_wicket", "is_wicket", "player_out_id", "wicket_kind"]
         d = d[keep].copy()
         d["mcode"] = pd.factorize(d["match_id"])[0]      # integer match code: the unit for standard errors
@@ -507,6 +524,8 @@ class ClaimVerifier:
         self.matches = load_matches(db_path)
         pl = load_players(db_path).set_index("player_id")
         self.pl = pl
+        # the partner's hand, for left-right partnership claims; both hands are known on 99.99% of faced balls
+        self.bat = self.bat.assign(non_striker_hand=self.bat["non_striker_id"].map(pl["batting_hand"]))
         self.bat_balls = self.bat.groupby("batter_id").size()
         self.bowl_balls = d[d.is_legal_ball].groupby("bowler_id").size()
         self._build_aliases()
@@ -839,14 +858,19 @@ class ClaimVerifier:
         return None
 
     def _classify_extended(self, p: dict) -> str | None:
-        """Patterns 14-17: playoffs, franchises, how an innings is paced, and form changing over time.
+        """Patterns 14-18: playoffs, franchises, how an innings is paced, form changing over time, and
+        left-right batting partnerships.
 
         They are tried before the original thirteen because each needs a cue the older patterns would
         otherwise swallow: "Kohli in the playoffs" has no phase or ground, "MI dominate CSK" has no player,
         "Rahul is a slow starter" names no phase, and "Narine's batting improved since 2023" would be
         read as "Narine since 2023". A claim without one of these cues reaches the old rules unchanged.
+        A left-right pairing goes first of all: "left-hand right-hand combinations" would otherwise be read
+        as a claim about left-handers, and it is a league-wide claim only while no player is named.
         """
         t, players, teams = p["text"], p["players"], p["teams"]
+        if not players and self._lr_cue(t):
+            return "left_right_partnership"
         if PLAYOFF_WORDS.search(t) and (len(players) == 1 or (not players and teams)):
             return "playoff_performance"
         if len(players) == 1:
@@ -866,6 +890,12 @@ class ClaimVerifier:
         if p["bowling"] or p["hand"] or GROUND_SCORING.search(t) or TEAM_ERA_WORDS.search(t):
             return None
         return "franchise_performance"
+
+    @staticmethod
+    def _lr_cue(t: str) -> bool:
+        if LR_PAIR.search(t):
+            return True
+        return bool((LR_PAIR_LONG.search(t) or SAME_PAIR.search(t)) and PAIR_WORDS.search(t))
 
     @staticmethod
     def _pacing_cue(p: dict) -> bool:
@@ -899,7 +929,8 @@ class ClaimVerifier:
             return bool(p["ground"])
         if kind == "batting_hand_vs_bowling_type":
             return bool(p["hand"] and p["bowling"])
-        return kind == "era_scoring_shift"
+        # compares every left-right ball in scope with every same-hand one: no player or ground is required
+        return kind in ("era_scoring_shift", "left_right_partnership")
 
     def verify_claim(self, claim_text: str) -> dict:
         if not claim_text or not claim_text.strip():
@@ -917,7 +948,7 @@ class ClaimVerifier:
             "era_scoring_shift": self._era_shift, "player_clutch_wpa": self._clutch,
             "ground_scoring": self._ground_scoring, "playoff_performance": self._playoffs,
             "franchise_performance": self._franchise, "player_pacing": self._pacing,
-            "player_form_shift": self._form_shift,
+            "player_form_shift": self._form_shift, "left_right_partnership": self._left_right,
         }
         router_used = "deterministic"
         sarcastic = False
@@ -1922,6 +1953,134 @@ class ClaimVerifier:
             {"player": None, "batting_hand": hand, "bowling_type": b, "ground": p["ground"]},
             p["hypothesis"], verdict, conf, headline, expl, _metric("Strike Rate", 100 * c.a, 100 * c.b), secs,
             self._stat_block(c.n, "balls", c.z, c.p, c.a, c.se_a, 100), chart, f"Strike Rate ({hl} vs {ohl})")
+
+    @staticmethod
+    def _lr_want(p: dict, dots: bool) -> int:
+        """+1: the claim says a left-right pair makes batting easier, -1 harder, 0 no difference.
+
+        The generic praise and criticism lists read this claim the wrong way round: "left-right pairs trouble
+        spinners" praises the batters with a word from the negative list. So the direction comes from the
+        partnership's own cues, read for the batting side, and is turned over when the subject is the
+        same-hand pair ("same-hand partnerships score slower"). A negated claim ("left-right pairs don't
+        disrupt pace") denies an advantage rather than asserting a disadvantage, so it is tested as no
+        difference: read as "left-right pairs score slower", a gap too small to matter would bust it.
+        """
+        t = p["text"]
+        if p["hypothesis"] == "null" or LR_NULL.search(t) or NEGATOR.search(t):
+            return 0
+        if dots:
+            want = -1 if LR_DOTS_UP.search(t) and not LR_DOTS_DOWN.search(t) else 1
+        else:
+            want = -1 if LR_WORSE.search(t) else 1
+        same, lr = SAME_PAIR.search(t), LR_PAIR.search(t) or LR_PAIR_LONG.search(t)
+        if same and (not lr or same.start() < lr.start()):
+            want = -want
+        return want
+
+    def _left_right(self, p: dict) -> dict:
+        """Pattern 18: balls faced with a left-hander and a right-hander at the crease, against same-hand pairs.
+
+        The pairs are compared ball by ball inside the same phase, season, bowling type and striker's hand.
+        The striker's hand matters most: left-handers face 50% of left-right balls but 18% of same-hand ones,
+        so an unmatched comparison would credit left-handers' own scoring rate to the partnership.
+        """
+        t = p["text"]
+        dots = bool(LR_DOT_CUE.search(t))
+        want = self._lr_want(p, dots)
+        b = p["bowling"][0] if p["bowling"] else None
+        hands = ("Right-hand", "Left-hand")
+        scope = self._scope(self.bat, p)
+        scope = scope[scope.bowling_type.isin(BOWLING_TYPES) & scope.batter_hand.isin(hands)
+                      & scope.non_striker_hand.isin(hands)]
+        mixed = scope.batter_hand != scope.non_striker_hand
+        allow = self._bowl_mask(scope, b) if b else pd.Series(True, index=scope.index)
+        lr, same = scope[mixed & allow], scope[~mixed & allow]
+        strata = ["phase", "season", "batter_hand"] + ([] if b in BOWLING_TYPES else ["bowling_type"])
+        out = "bout" if b else "out"      # against a bowling style, a run-out says nothing about the bowling
+        c_sr, c_dot = _Cmp(lr, same, "rpb", strata), _Cmp(lr, same, "isdot", strata)
+        c_bnd, c_out = _Cmp(lr, same, "bnd", strata), _Cmp(lr, same, out, strata)
+        if dots:      # fewer dot balls is the batting side's gain
+            c, cmp_want, sec = c_dot, -want, [(c_sr.rel, c_sr.p, want)]
+        else:
+            c, cmp_want, sec = c_sr, want, [(c_dot.rel, c_dot.p, -want), (c_bnd.rel, c_bnd.p, want)]
+        verdict, conf = self._decide(c.n, 500, c.rel, c.p, cmp_want, sec=sec, units=c.units)
+        ll, rr = same[same.batter_hand == "Left-hand"], same[same.batter_hand == "Right-hand"]
+        c_ll = _Cmp(ll, rr, "rpb", [s for s in strata if s != "batter_hand"])
+
+        lab = self._bowl_label(b) if b else None
+        lo, hi = p["seasons"] or (None, None)
+        when = ("" if lo is None else f"in {lo}" if lo == hi else f"since {lo}" if hi >= 10_000
+                else f"before {hi + 1}" if lo == 0 else f"in {lo}-{hi}")
+        where = " ".join(x for x in [f"against {lab}" if b else "",
+                                     f"in the {p['phase'].lower()} overs" if p["phase"] else "",
+                                     f"at {p['ground'].split(',')[0]}" if p["ground"] else "",
+                                     {1: "batting first", 2: "while chasing"}.get(p["innings"], ""), when] if x)
+        sp = f" {where}" if where else ""
+        matched = "phase, season, " + ("" if b in BOWLING_TYPES else "bowling type ") + "and striker's hand"
+        word = verdict.title() if verdict != "SMALL SAMPLE" else "Small sample"
+        if dots:
+            headline = (f"{word}: left-right pairs play out {100 * c_dot.a:.1f}% dot balls{sp} vs "
+                        f"{100 * c_dot.b:.1f}% for same-hand pairs, matched on {matched} ({c.n:,} balls).")
+        else:
+            headline = (f"{word}: left-right pairs strike at {100 * c_sr.a:.1f}{sp} vs {100 * c_sr.b:.1f} for "
+                        f"same-hand pairs, matched on {matched} ({c.n:,} balls).")
+        left_lr = 100 * (lr.batter_hand == "Left-hand").mean() if len(lr) else float("nan")
+        left_same = 100 * (same.batter_hand == "Left-hand").mean() if len(same) else float("nan")
+        expl = (f"Over {c.n:,} balls{sp} faced with a left-hander and a right-hander at the crease ({c.units} "
+                f"matches), the striker scores at {100 * c_sr.a:.1f} runs per 100 balls, with {100 * c_dot.a:.1f}% "
+                f"dot balls and {100 * c_bnd.a:.1f}% boundaries. The {len(same):,} balls faced by same-hand pairs, "
+                f"reweighted to the left-right balls' mix of {matched}, give {100 * c_sr.b:.1f}, "
+                f"{100 * c_dot.b:.1f}% and {100 * c_bnd.b:.1f}%. The test on "
+                f"{'dot-ball rate' if dots else 'strike rate'} gives z = {c.z:.2f}, {self._fmt_p(c.p)}, with "
+                f"matches as the independent unit. ")
+        if c_out.a > 0 and c_out.b > 0:
+            expl += (f"A dismissal{' credited to the bowler' if b else ''} comes every {1 / c_out.a:.0f} balls "
+                     f"vs {1 / c_out.b:.0f}. ")
+        if len(lr) and len(same):
+            expl += (f"Matching on the striker's own hand matters: left-handers face {left_lr:.0f}% of left-right "
+                     f"balls but {left_same:.0f}% of same-hand ones; unmatched, the strike rates are "
+                     f"{100 * lr.rpb.mean():.1f} and {100 * same.rpb.mean():.1f}. ")
+        if len(ll) and len(rr):
+            expl += (f"Within same-hand pairs, two left-handers strike at {100 * c_ll.a:.1f} vs "
+                     f"{100 * c_ll.b:.1f} for two right-handers in matched phases and seasons.")
+
+        val = "isdot" if dots else "rpb"
+        chart = []
+
+        def bar(label: str, g_lr: pd.DataFrame, g_same: pd.DataFrame, highlight: bool) -> None:
+            if len(g_lr) >= 100 and len(g_same) >= 100:
+                chart.append({"label": label, "value": _r(100 * g_lr[val].mean()),
+                              "baseline": _r(100 * g_same[val].mean()), "sample": int(len(g_lr)),
+                              "highlight": bool(highlight)})
+
+        if b and not p["phase"]:
+            for ph in PHASES:
+                bar(ph, lr[lr.phase == ph], same[same.phase == ph], False)
+        else:
+            all_lr, all_same = scope[mixed], scope[~mixed]
+            for grp in ("Off-spin", "Leg-spin", "Left-arm Orthodox", "Pace"):
+                cat = "Pace" if grp == "Pace" else CATEGORY_OF[grp]
+                pick = (lambda df: df.bowling_category == "Pace") if grp == "Pace" else (lambda df: df.bowling_type == grp)
+                bar(grp, all_lr[pick(all_lr)], all_same[pick(all_same)],
+                    b in (grp, cat) or (grp == "Pace" and CATEGORY_OF.get(b) == "Pace"))
+        label = "Dot Ball %" if dots else "Strike Rate"
+        primary = (_metric("Dot Ball %", 100 * c_dot.a, 100 * c_dot.b, "%") if dots
+                   else _metric("Strike Rate", 100 * c_sr.a, 100 * c_sr.b))
+        secs = [
+            _metric("Strike Rate", 100 * c_sr.a, 100 * c_sr.b) if dots
+            else _metric("Dot Ball %", 100 * c_dot.a, 100 * c_dot.b, "%"),
+            _metric("Boundary %", 100 * c_bnd.a, 100 * c_bnd.b, "%"),
+            _metric("Dismissals per 100 balls", 100 * c_out.a, 100 * c_out.b),
+            _metric("Strike Rate, unmatched", 100 * lr.rpb.mean() if len(lr) else None,
+                    100 * same.rpb.mean() if len(same) else None),
+            _metric("Same-hand split: Left-Left vs Right-Right Strike Rate", 100 * c_ll.a, 100 * c_ll.b),
+        ]
+        return self._result(
+            {"player": None, "partnership": "Left-Right vs Same-Hand", "bowling_type": b, "ground": p["ground"],
+             "metric": label},
+            {1: "positive", -1: "negative", 0: "null"}[want], verdict, conf, headline, expl, primary, secs,
+            self._stat_block(c.n, "balls", c.z, c.p, c.a, c.se_a, 100), chart,
+            f"{label} (Left-Right vs Same-Hand pairs)")
 
     def _era_shift(self, p: dict) -> dict:
         t = p["text"]

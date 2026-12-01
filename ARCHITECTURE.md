@@ -372,3 +372,44 @@ Must support natural-language alias resolution (e.g. `Kohli`/`VK` -> Virat Kohli
 - `POST /api/simulator/match`
 - `POST /api/simulator/entry-point`
 
+---
+
+## 8. Flagship IPL Intelligence Extensions (All 6 Upgrades)
+
+### A. Player-Aware Win Probability (`models/player_aware_wp.py`)
+- Class `PlayerAwareWinProbModel`: trains leak-free rolling player batting/bowling skill priors (only using matches strictly prior to date `D`) and fits a strictly convex **Monotone I-Spline Logistic Regression** adding 3 player-aware features (`crease_batting_skill`, `remaining_batting_depth`, `remaining_bowling_strength`) on top of the context features.
+- Chronological hold-out (`<= 2023` train, `2024–2026` test) comparing `context_only` vs `player_aware` AUC & Brier, saved to `data/models/player_aware_wp.joblib` and `data/models/player_aware_wp_metrics.json`.
+- `predict_state_player_aware(innings, over, runs, wickets, venue_canonical, target=None, striker_id=None, non_striker_id=None, remaining_batter_ids=None, remaining_bowler_ids=None) -> dict` returning BOTH `context_win_prob` and `player_aware_win_prob`, `player_skill_delta`, and skill breakdowns.
+
+### B. Bowler Kimber Quadrants, Spell Sequencing & Left-Right Partnerships (`models/bowling_analytics.py`)
+- Class `BowlingAnalyticsModel` (`train`, `load`, `get_bowler_quadrants`, `get_bowler_profile`, `get_left_right_summary`):
+  - **Bowler Kimber Metrics** (`data/models/bowler_analytics.parquet`): `player_id`, `full_name`, `bowling_type`, `bowling_category`, `country`, `balls`, `runs_conceded`, `wickets`, `raw_econ`, `expected_econ`, `true_econ_delta` (negative = better), `raw_sr`, `expected_sr`, `true_sr_delta` (negative = faster wicket-taker = better), `raw_dot_pct`, `expected_dot_pct`, `true_dot_delta`, `bowler_quadrant` (`"All-Round Elite"` | `"Defensive Strangler"` | `"Strike Enforcer"` | `"Expensive / Below Par"`), `partner_wicket_lift` (other-end wicket rate in the over immediately following a tight over by this bowler vs league baseline), `spell_overs_json` (Over 1, Over 2, Over 3, Over 4 of a spell: balls, economy, wicket rate, dot %).
+  - **Left-Right Batting Combination Analytics** (`data/models/left_right_partnerships.json`): exact `LR` (`batter_hand != non_striker_hand`) vs `RR`/`LL` (same-hand) splits across overall, phase (`Powerplay`/`Middle`/`Death`), and every `bowling_type` (`Off-spin`, `Leg-spin`, `Left-arm Orthodox`, `Left-arm Wrist-spin`, `Right-arm Pace`, `Left-arm Pace`), with SR, boundary %, dot %, dismissal %, and match-clustered p-value!
+
+### C. IPL Moneyball: `WAR`, Fair Auction Value (`₹ Cr`) & Squad-Gap Optimizer (`models/ipl_moneyball.py`)
+- Class `IPLMoneyballModel` (`train`, `load`, `get_war_leaderboard`, `optimize_squad_gaps`):
+  - Computes replacement-level baselines by role & nationality (`India` vs `Overseas`, reflecting IPL's 4-overseas-player cap and domestic specialist scarcity).
+  - Precomputes `data/models/ipl_war.parquet`: `player_id`, `full_name`, `country`, `is_overseas`, `primary_role` (`"Batter"` | `"Bowler"` | `"All-Rounder"`), `batting_hand`, `bowling_type`, `seasons_active`, `last_season`, `matches`, `batting_war`, `bowling_war`, `total_war`, `war_per_season`, `recent_war_per_season` (2023–2026), `scarcity_multiplier`, `fair_auction_cr` (fair IPL mega-auction valuation in ₹ Crore calibrated to real ₹120 Cr franchise purse across ~18–20 active squad slots), `recent_fair_cr`.
+  - `optimize_squad_gaps(team_name, current_xi_ids, venue_canonical, budget_cr=25.0, max_overseas_add=2, role_filter=None, limit=15)`: identifies the squad's biggest phase/bowling/batting gaps on that venue and ranks available players by `marginal_wins_added`, `fair_auction_cr`, `wins_per_10cr`, and `fit_reason`.
+
+### D. Impact Sub Tactical Engine & Full 74-Match IPL Season Simulator (`models/season_simulator.py`)
+- Class `SeasonAndImpactSubModel` (`load`, `recommend_impact_sub`, `get_impact_sub_history`, `simulate_season`):
+  - `recommend_impact_sub(batting_team_batters, bowling_team_bowlers, sub_candidates, side, venue_canonical, innings, over, runs, wickets, target=None, era="impact_sub", n_sims=600, seed=42)` — evaluates each candidate Impact Sub (batter or bowler) in the exact live match state via vectorized simulation from the current over to the end of the match, returning ranked `expected_win_prob`, `wp_gain_vs_no_sub`, `sub_role`, and `tactical_rationale`!
+  - `get_impact_sub_history()` — analyzes all 2023–2026 IPL matches (comparing 12-player Impact Sub usage across all 10 active franchises: frequency, batter-sub vs bowler-sub split, win %, scoring impact).
+  - `simulate_season(n_seasons=300, era="impact_sub", seed=42, overrides=None)` — simulates a full 10-team, 70-league-match + 4-playoff-match (Q1, Eliminator, Q2, Final) IPL season using each active franchise's latest realistic XI + home ground, computing projected `avg_points`, `avg_wins`, `avg_nrr`, `playoff_prob`, `top2_prob`, `final_prob`, `title_prob`, and optional `"what-if"` delta when `overrides` removes/swaps a player (e.g., injury simulation)!
+
+### E. 18th Fact-Checker Pattern (`models/claim_verifier.py`)
+- Pattern 18: `left_right_partnership` — tests claims like *"Left-right batting combinations disrupt spinners"*, *"Left-right pairs score faster against leg-spin"*, or *"Left-right combinations reduce dot balls in the middle overs"* using match-clustered `_Cmp` stratified by `(phase, season)`.
+
+### F. New REST API Endpoints (`api/main.py`)
+- `POST /api/models/win-prob-player-aware`
+- `GET /api/bowling/quadrants?sort=true_econ_delta|true_sr_delta|partner_wicket_lift&quadrant=&min_balls=250&limit=100`
+- `GET /api/bowling/player/{player_id}`
+- `GET /api/partnerships/left-right`
+- `GET /api/moneyball/war?role=&nationality=all|india|overseas&sort=recent_fair_cr|total_war|war_per_season|fair_auction_cr&active_since=2023&limit=100`
+- `POST /api/moneyball/squad-gaps`
+- `POST /api/tactics/impact-sub`
+- `GET /api/tactics/impact-sub/history`
+- `POST /api/simulator/season`
+- Static SPA serving: if `web/dist/index.html` exists, mount static assets & SPA fallback cleanly without interfering with `/api/*`.
+

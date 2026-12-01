@@ -1,0 +1,151 @@
+{
+  "players": 809,
+  "recent_from": 2023,
+  "qualified_recent_balls": 150,
+  "replacement_percentile": 0.2,
+  "replacement_raa_per_ball": {
+    "batting:Batter:domestic": -0.06942,
+    "batting:Batter:overseas": -0.07991,
+    "batting:All-Rounder:domestic": -0.19152,
+    "batting:All-Rounder:overseas": -0.16583,
+    "bowling:Bowler:domestic": -0.16849,
+    "bowling:Bowler:overseas": -0.12882,
+    "bowling:All-Rounder:domestic": -0.34654,
+    "bowling:All-Rounder:overseas": -0.13741
+  },
+  "runs_per_win": 19.4539,
+  "innings_break_runs_per_win": 75.0655,
+  "raw_run_transfer": 0.25916,
+  "calibration_matches": 286,
+  "run_calibration": "Half-win swing at 50% from venue-weighted win probability slopes at 21 balls remaining and at innings break; raw RAR is transferred from innings-break to death-run equivalents.",
+  "nationality_unknown": 2,
+  "league_purse_cr": 1200,
+  "target_core_purse_cr": 950.0,
+  "core_slots": 150,
+  "max_core_overseas": 40,
+  "recent_core_overseas": 40,
+  "career_core_spend_cr": 950.0,
+  "recent_core_spend_cr": 950.0,
+  "venue_weights": {
+    "ACA-VDCA Cricket Stadium, Visakhapatnam": [
+      1.036,
+      1.074,
+      0.997,
+      1.0,
+      1.154,
+      0.994
+    ],
+    "Arun Jaitley Stadium, Delhi": [
+      1.027,
+      1.018,
+      1.021,
+      1.0,
+      1.037,
+      1.043
+    ],
+    "BRSABV Ekana Cricket Stadium, Lucknow": [
+      0.934,
+      0.961,
+      0.958,
+      1.0,
+      0.924,
+      0.917
+    ],
+    "Barsapara Cricket Stadium, Guwahati": [
+      0.966,
+      1.055,
+      0.966,
+      1.0,
+      1.112,
+      0.933
+    ],
+    "Eden Gardens, Kolkata": [
+      1.023,
+      1.053,
+      1.052,
+      1.0,
+      1.109,
+      1.107
+    ],
+    "Himachal Pradesh Cricket Association Stadium, Dharamsala": [
+      1.064,
+      0.979,
+      1.092,
+      1.0,
+      0.959,
+      1.193
+    ],
+    "M. A. Chidambaram Stadium, Chennai": [
+      0.911,
+      1.03,
+      0.927,
+      1.0,
+      1.061,
+      0.86
+    ],
+    "M. Chinnaswamy Stadium, Bengaluru": [
+      1.024,
+      0.933,
+      1.013,
+      1.0,
+      0.871,
+      1.026
+    ],
+    "Maharaja Yadavindra Singh International Cricket Stadium, Mullanpur": [
+      1.003,
+      1.193,
+      0.989,
+      1.0,
+      1.35,
+      0.979
+    ],
+    "Narendra Modi Stadium, Ahmedabad": [
+      0.997,
+      0.96,
+      0.987,
+      1.0,
+      0.922,
+      0.975
+    ],
+    "Punjab Cricket Association IS Bindra Stadium, Mohali": [
+      1.004,
+      0.926,
+      0.992,
+      1.0,
+      0.857,
+      0.984
+    ],
+    "Rajiv Gandhi International Stadium, Hyderabad": [
+      1.026,
+      0.893,
+      0.99,
+      1.0,
+      0.85,
+      0.981
+    ],
+    "Sawai Mansingh Stadium, Jaipur": [
+      1.027,
+      0.952,
+      1.026,
+      1.0,
+      0.905,
+      1.052
+    ],
+    "Shaheed Veer Narayan Singh International Stadium, Raipur": [
+      0.978,
+      0.855,
+      0.984,
+      1.0,
+      0.85,
+      0.968
+    ],
+    "Wankhede Stadium, Mumbai": [
+      1.036,
+      1.063,
+      1.027,
+      1.0,
+      1.13,
+      1.056
+    ]
+  }
+}

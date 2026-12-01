@@ -1,0 +1,542 @@
+{
+  "overall": {
+    "left_right": {
+      "balls": 144532,
+      "sr": 134.1848,
+      "boundary_pct": 17.8659,
+      "dot_pct": 37.5917,
+      "dismissal_rate_per_100": 4.8135
+    },
+    "same_hand": {
+      "balls": 141118,
+      "sr": 132.6946,
+      "boundary_pct": 17.2579,
+      "dot_pct": 37.1866,
+      "dismissal_rate_per_100": 5.0135
+    },
+    "rr": {
+      "balls": 116015,
+      "sr": 132.0269,
+      "boundary_pct": 16.9831,
+      "dot_pct": 37.0487,
+      "dismissal_rate_per_100": 5.0881
+    },
+    "ll": {
+      "balls": 25103,
+      "sr": 135.7806,
+      "boundary_pct": 18.5277,
+      "dot_pct": 37.8242,
+      "dismissal_rate_per_100": 4.6688
+    },
+    "matched_left_right_balls": 144532,
+    "matched_same_hand_balls": 141118,
+    "matched_left_right_sr": 134.1848,
+    "matched_baseline_sr": 131.7856,
+    "delta_sr": 2.3993,
+    "match_clusters": 1243,
+    "clustered_se": 0.797861,
+    "p_value": 0.0026903503656930693
+  },
+  "by_phase": {
+    "Powerplay": {
+      "left_right": {
+        "balls": 48369,
+        "sr": 127.4577,
+        "boundary_pct": 20.5524,
+        "dot_pct": 48.1527,
+        "dismissal_rate_per_100": 3.9095
+      },
+      "same_hand": {
+        "balls": 41146,
+        "sr": 125.3828,
+        "boundary_pct": 20.0287,
+        "dot_pct": 48.255,
+        "dismissal_rate_per_100": 3.8011
+      },
+      "rr": {
+        "balls": 32467,
+        "sr": 123.0141,
+        "boundary_pct": 19.429,
+        "dot_pct": 48.3938,
+        "dismissal_rate_per_100": 3.8439
+      },
+      "ll": {
+        "balls": 8679,
+        "sr": 134.2436,
+        "boundary_pct": 22.2722,
+        "dot_pct": 47.7359,
+        "dismissal_rate_per_100": 3.641
+      },
+      "matched_left_right_balls": 48369,
+      "matched_same_hand_balls": 41146,
+      "matched_left_right_sr": 127.4577,
+      "matched_baseline_sr": 125.0816,
+      "delta_sr": 2.3761,
+      "match_clusters": 1243,
+      "clustered_se": 1.339919,
+      "p_value": 0.07642122037834514
+    },
+    "Middle": {
+      "left_right": {
+        "balls": 67002,
+        "sr": 128.3857,
+        "boundary_pct": 14.6503,
+        "dot_pct": 33.1423,
+        "dismissal_rate_per_100": 4.1969
+      },
+      "same_hand": {
+        "balls": 64875,
+        "sr": 124.353,
+        "boundary_pct": 13.7819,
+        "dot_pct": 33.3811,
+        "dismissal_rate_per_100": 4.1434
+      },
+      "rr": {
+        "balls": 53484,
+        "sr": 124.1418,
+        "boundary_pct": 13.6321,
+        "dot_pct": 33.2772,
+        "dismissal_rate_per_100": 4.1078
+      },
+      "ll": {
+        "balls": 11391,
+        "sr": 125.3446,
+        "boundary_pct": 14.4851,
+        "dot_pct": 33.8688,
+        "dismissal_rate_per_100": 4.3104
+      },
+      "matched_left_right_balls": 67002,
+      "matched_same_hand_balls": 64875,
+      "matched_left_right_sr": 128.3857,
+      "matched_baseline_sr": 125.4344,
+      "delta_sr": 2.9513,
+      "match_clusters": 1241,
+      "clustered_se": 1.081579,
+      "p_value": 0.0064477667834225505
+    },
+    "Death": {
+      "left_right": {
+        "balls": 29161,
+        "sr": 158.6674,
+        "boundary_pct": 20.7983,
+        "dot_pct": 30.2973,
+        "dismissal_rate_per_100": 7.7295
+      },
+      "same_hand": {
+        "balls": 35097,
+        "sr": 156.6858,
+        "boundary_pct": 20.4348,
+        "dot_pct": 31.2448,
+        "dismissal_rate_per_100": 8.0434
+      },
+      "rr": {
+        "balls": 30064,
+        "sr": 155.7877,
+        "boundary_pct": 20.3034,
+        "dot_pct": 31.5061,
+        "dismissal_rate_per_100": 8.1759
+      },
+      "ll": {
+        "balls": 5033,
+        "sr": 162.0505,
+        "boundary_pct": 21.2199,
+        "dot_pct": 29.6841,
+        "dismissal_rate_per_100": 7.2521
+      },
+      "matched_left_right_balls": 29161,
+      "matched_same_hand_balls": 35097,
+      "matched_left_right_sr": 158.6674,
+      "matched_baseline_sr": 157.4982,
+      "delta_sr": 1.1692,
+      "match_clusters": 1226,
+      "clustered_se": 1.758047,
+      "p_value": 0.5061321051597236
+    }
+  },
+  "by_bowling_category": {
+    "Spin": {
+      "left_right": {
+        "balls": 51506,
+        "sr": 128.9112,
+        "boundary_pct": 14.8002,
+        "dot_pct": 34.3843,
+        "dismissal_rate_per_100": 4.3995
+      },
+      "same_hand": {
+        "balls": 50274,
+        "sr": 124.6609,
+        "boundary_pct": 13.7984,
+        "dot_pct": 34.851,
+        "dismissal_rate_per_100": 4.5093
+      },
+      "rr": {
+        "balls": 41759,
+        "sr": 124.5815,
+        "boundary_pct": 13.6976,
+        "dot_pct": 34.6608,
+        "dismissal_rate_per_100": 4.5547
+      },
+      "ll": {
+        "balls": 8515,
+        "sr": 125.0499,
+        "boundary_pct": 14.2924,
+        "dot_pct": 35.7839,
+        "dismissal_rate_per_100": 4.2866
+      },
+      "matched_left_right_balls": 51506,
+      "matched_same_hand_balls": 50274,
+      "matched_left_right_sr": 128.9112,
+      "matched_baseline_sr": 123.9184,
+      "delta_sr": 4.9928,
+      "match_clusters": 1239,
+      "clustered_se": 1.14477,
+      "p_value": 1.3998164445324852e-05
+    },
+    "Pace": {
+      "left_right": {
+        "balls": 93025,
+        "sr": 137.1019,
+        "boundary_pct": 19.5625,
+        "dot_pct": 39.3679,
+        "dismissal_rate_per_100": 5.0427
+      },
+      "same_hand": {
+        "balls": 90838,
+        "sr": 137.1375,
+        "boundary_pct": 19.1715,
+        "dot_pct": 38.4806,
+        "dismissal_rate_per_100": 5.2929
+      },
+      "rr": {
+        "balls": 74250,
+        "sr": 136.2101,
+        "boundary_pct": 18.8296,
+        "dot_pct": 38.3933,
+        "dismissal_rate_per_100": 5.3886
+      },
+      "ll": {
+        "balls": 16588,
+        "sr": 141.2889,
+        "boundary_pct": 20.7017,
+        "dot_pct": 38.8715,
+        "dismissal_rate_per_100": 4.865
+      },
+      "matched_left_right_balls": 93025,
+      "matched_same_hand_balls": 90838,
+      "matched_left_right_sr": 137.1019,
+      "matched_baseline_sr": 136.0665,
+      "delta_sr": 1.0354,
+      "match_clusters": 1243,
+      "clustered_se": 0.953646,
+      "p_value": 0.2778219834864672
+    }
+  },
+  "by_bowling_type": {
+    "Right-arm Pace": {
+      "left_right": {
+        "balls": 72083,
+        "sr": 136.9116,
+        "boundary_pct": 19.4012,
+        "dot_pct": 39.1257,
+        "dismissal_rate_per_100": 4.9915
+      },
+      "same_hand": {
+        "balls": 71058,
+        "sr": 136.632,
+        "boundary_pct": 18.931,
+        "dot_pct": 38.3011,
+        "dismissal_rate_per_100": 5.2802
+      },
+      "rr": {
+        "balls": 57936,
+        "sr": 135.8068,
+        "boundary_pct": 18.6275,
+        "dot_pct": 38.2646,
+        "dismissal_rate_per_100": 5.3956
+      },
+      "ll": {
+        "balls": 13122,
+        "sr": 140.2759,
+        "boundary_pct": 20.2713,
+        "dot_pct": 38.4621,
+        "dismissal_rate_per_100": 4.7706
+      },
+      "matched_left_right_balls": 72083,
+      "matched_same_hand_balls": 71058,
+      "matched_left_right_sr": 136.9116,
+      "matched_baseline_sr": 135.5905,
+      "delta_sr": 1.3211,
+      "match_clusters": 1243,
+      "clustered_se": 1.07825,
+      "p_value": 0.22071347071482394
+    },
+    "Left-arm Pace": {
+      "left_right": {
+        "balls": 20942,
+        "sr": 137.7567,
+        "boundary_pct": 20.1175,
+        "dot_pct": 40.2015,
+        "dismissal_rate_per_100": 5.2192
+      },
+      "same_hand": {
+        "balls": 19780,
+        "sr": 138.9535,
+        "boundary_pct": 20.0354,
+        "dot_pct": 39.1254,
+        "dismissal_rate_per_100": 5.3387
+      },
+      "rr": {
+        "balls": 16314,
+        "sr": 137.6425,
+        "boundary_pct": 19.5476,
+        "dot_pct": 38.8501,
+        "dismissal_rate_per_100": 5.3635
+      },
+      "ll": {
+        "balls": 3466,
+        "sr": 145.1241,
+        "boundary_pct": 22.3312,
+        "dot_pct": 40.4212,
+        "dismissal_rate_per_100": 5.2222
+      },
+      "matched_left_right_balls": 20942,
+      "matched_same_hand_balls": 19780,
+      "matched_left_right_sr": 137.7567,
+      "matched_baseline_sr": 137.6574,
+      "delta_sr": 0.0992,
+      "match_clusters": 1076,
+      "clustered_se": 1.870934,
+      "p_value": 0.9577111523676114
+    },
+    "Off-spin": {
+      "left_right": {
+        "balls": 17656,
+        "sr": 122.423,
+        "boundary_pct": 13.8367,
+        "dot_pct": 35.9198,
+        "dismissal_rate_per_100": 4.0609
+      },
+      "same_hand": {
+        "balls": 13224,
+        "sr": 121.9525,
+        "boundary_pct": 13.3999,
+        "dot_pct": 35.7683,
+        "dismissal_rate_per_100": 4.0306
+      },
+      "rr": {
+        "balls": 8344,
+        "sr": 123.1663,
+        "boundary_pct": 13.3389,
+        "dot_pct": 35.187,
+        "dismissal_rate_per_100": 4.1946
+      },
+      "ll": {
+        "balls": 4880,
+        "sr": 119.877,
+        "boundary_pct": 13.5041,
+        "dot_pct": 36.7623,
+        "dismissal_rate_per_100": 3.75
+      },
+      "matched_left_right_balls": 17656,
+      "matched_same_hand_balls": 13224,
+      "matched_left_right_sr": 122.423,
+      "matched_baseline_sr": 119.9088,
+      "delta_sr": 2.5142,
+      "match_clusters": 1031,
+      "clustered_se": 1.980891,
+      "p_value": 0.2046506606141369
+    },
+    "Leg-spin": {
+      "left_right": {
+        "balls": 18932,
+        "sr": 132.5586,
+        "boundary_pct": 15.6085,
+        "dot_pct": 34.5183,
+        "dismissal_rate_per_100": 4.8806
+      },
+      "same_hand": {
+        "balls": 17988,
+        "sr": 127.1403,
+        "boundary_pct": 14.2095,
+        "dot_pct": 34.6842,
+        "dismissal_rate_per_100": 4.9644
+      },
+      "rr": {
+        "balls": 15463,
+        "sr": 126.599,
+        "boundary_pct": 14.0529,
+        "dot_pct": 34.5599,
+        "dismissal_rate_per_100": 4.9926
+      },
+      "ll": {
+        "balls": 2525,
+        "sr": 130.4554,
+        "boundary_pct": 15.1683,
+        "dot_pct": 35.4455,
+        "dismissal_rate_per_100": 4.7921
+      },
+      "matched_left_right_balls": 18932,
+      "matched_same_hand_balls": 17988,
+      "matched_left_right_sr": 132.5586,
+      "matched_baseline_sr": 126.5518,
+      "delta_sr": 6.0068,
+      "match_clusters": 1048,
+      "clustered_se": 1.984142,
+      "p_value": 0.0025268935354334525
+    },
+    "Left-arm Orthodox": {
+      "left_right": {
+        "balls": 12410,
+        "sr": 131.3537,
+        "boundary_pct": 14.8348,
+        "dot_pct": 32.5705,
+        "dismissal_rate_per_100": 4.0612
+      },
+      "same_hand": {
+        "balls": 17046,
+        "sr": 123.0083,
+        "boundary_pct": 13.4812,
+        "dot_pct": 34.4714,
+        "dismissal_rate_per_100": 4.3295
+      },
+      "rr": {
+        "balls": 16285,
+        "sr": 122.3089,
+        "boundary_pct": 13.3804,
+        "dot_pct": 34.6638,
+        "dismissal_rate_per_100": 4.2984
+      },
+      "ll": {
+        "balls": 761,
+        "sr": 137.9763,
+        "boundary_pct": 15.6373,
+        "dot_pct": 30.3548,
+        "dismissal_rate_per_100": 4.9934
+      },
+      "matched_left_right_balls": 12392,
+      "matched_same_hand_balls": 17046,
+      "matched_left_right_sr": 131.1975,
+      "matched_baseline_sr": 122.0486,
+      "delta_sr": 9.149,
+      "match_clusters": 1031,
+      "clustered_se": 2.110833,
+      "p_value": 1.60559275386683e-05
+    },
+    "Left-arm Wrist-spin": {
+      "left_right": {
+        "balls": 2508,
+        "sr": 134.9681,
+        "boundary_pct": 15.311,
+        "dot_pct": 31.5391,
+        "dismissal_rate_per_100": 4.8246
+      },
+      "same_hand": {
+        "balls": 2016,
+        "sr": 134.2758,
+        "boundary_pct": 15.4266,
+        "dot_pct": 33.5317,
+        "dismissal_rate_per_100": 5.1091
+      },
+      "rr": {
+        "balls": 1667,
+        "sr": 135.153,
+        "boundary_pct": 15.2969,
+        "dot_pct": 32.9334,
+        "dismissal_rate_per_100": 4.799
+      },
+      "ll": {
+        "balls": 349,
+        "sr": 130.086,
+        "boundary_pct": 16.0458,
+        "dot_pct": 36.3897,
+        "dismissal_rate_per_100": 6.5903
+      },
+      "matched_left_right_balls": 2484,
+      "matched_same_hand_balls": 1966,
+      "matched_left_right_sr": 134.9034,
+      "matched_baseline_sr": 133.4263,
+      "delta_sr": 1.4771,
+      "match_clusters": 199,
+      "clustered_se": 5.63364,
+      "p_value": 0.7934449787189505
+    }
+  },
+  "by_era": {
+    "Pre-Impact Sub": {
+      "left_right": {
+        "balls": 108395,
+        "sr": 128.8002,
+        "boundary_pct": 16.8135,
+        "dot_pct": 38.6466,
+        "dismissal_rate_per_100": 4.7179
+      },
+      "same_hand": {
+        "balls": 110377,
+        "sr": 127.8346,
+        "boundary_pct": 16.2199,
+        "dot_pct": 37.8811,
+        "dismissal_rate_per_100": 4.9684
+      },
+      "rr": {
+        "balls": 92318,
+        "sr": 127.8851,
+        "boundary_pct": 16.1128,
+        "dot_pct": 37.7066,
+        "dismissal_rate_per_100": 5.0629
+      },
+      "ll": {
+        "balls": 18059,
+        "sr": 127.5763,
+        "boundary_pct": 16.7673,
+        "dot_pct": 38.7729,
+        "dismissal_rate_per_100": 4.4853
+      },
+      "matched_left_right_balls": 108395,
+      "matched_same_hand_balls": 110377,
+      "matched_left_right_sr": 128.8002,
+      "matched_baseline_sr": 126.1289,
+      "delta_sr": 2.6713,
+      "match_clusters": 950,
+      "clustered_se": 0.882748,
+      "p_value": 0.0025441757692099788
+    },
+    "Impact Sub Era": {
+      "left_right": {
+        "balls": 36137,
+        "sr": 150.3362,
+        "boundary_pct": 21.0228,
+        "dot_pct": 34.4273,
+        "dismissal_rate_per_100": 5.1
+      },
+      "same_hand": {
+        "balls": 30741,
+        "sr": 150.1448,
+        "boundary_pct": 20.985,
+        "dot_pct": 34.6931,
+        "dismissal_rate_per_100": 5.1755
+      },
+      "rr": {
+        "balls": 23697,
+        "sr": 148.1622,
+        "boundary_pct": 20.3739,
+        "dot_pct": 34.4854,
+        "dismissal_rate_per_100": 5.1863
+      },
+      "ll": {
+        "balls": 7044,
+        "sr": 156.8143,
+        "boundary_pct": 23.0409,
+        "dot_pct": 35.3918,
+        "dismissal_rate_per_100": 5.1391
+      },
+      "matched_left_right_balls": 36137,
+      "matched_same_hand_balls": 30741,
+      "matched_left_right_sr": 150.3362,
+      "matched_baseline_sr": 148.7529,
+      "delta_sr": 1.5833,
+      "match_clusters": 293,
+      "clustered_se": 1.783598,
+      "p_value": 0.37541933128680344
+    }
+  }
+}

@@ -1,0 +1,302 @@
+[
+  {
+    "team": "Chennai Super Kings",
+    "matches_2023_26": 58,
+    "impact_sub_matches": 57,
+    "inferred_impact_sub_matches": 0,
+    "usage_pct": 98.28,
+    "batter_sub_pct": 52.63,
+    "bowler_sub_pct": 47.37,
+    "win_pct_with_sub": 46.43,
+    "win_pct_without_sub": 100.0,
+    "avg_sub_runs": 9.49,
+    "avg_sub_wickets": 0.51,
+    "most_used_subs": [
+      {
+        "player_id": "a4e37e47",
+        "full_name": "Shivam Dube",
+        "matches": 12
+      },
+      {
+        "player_id": "64839cb3",
+        "full_name": "Matheesha Pathirana",
+        "matches": 8
+      },
+      {
+        "player_id": "70d205c9",
+        "full_name": "Ambati Thirupathi Rayudu",
+        "matches": 6
+      }
+    ]
+  },
+  {
+    "team": "Delhi Capitals",
+    "matches_2023_26": 57,
+    "impact_sub_matches": 53,
+    "inferred_impact_sub_matches": 0,
+    "usage_pct": 92.98,
+    "batter_sub_pct": 49.06,
+    "bowler_sub_pct": 50.94,
+    "win_pct_with_sub": 44.23,
+    "win_pct_without_sub": 100.0,
+    "avg_sub_runs": 13.4,
+    "avg_sub_wickets": 0.36,
+    "most_used_subs": [
+      {
+        "player_id": "84d9c311",
+        "full_name": "Ashutosh Rambabu Sharma",
+        "matches": 8
+      },
+      {
+        "player_id": "ad3b6e95",
+        "full_name": "Abishek Porel",
+        "matches": 7
+      },
+      {
+        "player_id": "2cffab74",
+        "full_name": "Mukesh Kumar",
+        "matches": 5
+      }
+    ]
+  },
+  {
+    "team": "Gujarat Titans",
+    "matches_2023_26": 61,
+    "impact_sub_matches": 59,
+    "inferred_impact_sub_matches": 0,
+    "usage_pct": 96.72,
+    "batter_sub_pct": 49.15,
+    "bowler_sub_pct": 50.85,
+    "win_pct_with_sub": 55.93,
+    "win_pct_without_sub": 100.0,
+    "avg_sub_runs": 15.8,
+    "avg_sub_wickets": 0.34,
+    "most_used_subs": [
+      {
+        "player_id": "d5130a30",
+        "full_name": "Bhardwaj Sai Sudharsan",
+        "matches": 8
+      },
+      {
+        "player_id": "85e0cf10",
+        "full_name": "Muralikrishna Prasidh Krishna",
+        "matches": 7
+      },
+      {
+        "player_id": "39a2dfa8",
+        "full_name": "Rahul Tewatia",
+        "matches": 6
+      }
+    ]
+  },
+  {
+    "team": "Kolkata Knight Riders",
+    "matches_2023_26": 55,
+    "impact_sub_matches": 51,
+    "inferred_impact_sub_matches": 1,
+    "usage_pct": 92.73,
+    "batter_sub_pct": 31.37,
+    "bowler_sub_pct": 68.63,
+    "win_pct_with_sub": 50.0,
+    "win_pct_without_sub": 100.0,
+    "avg_sub_runs": 10.84,
+    "avg_sub_wickets": 0.59,
+    "most_used_subs": [
+      {
+        "player_id": "d7017798",
+        "full_name": "Angkrish Raghuvanshi",
+        "matches": 9
+      },
+      {
+        "player_id": "7c3b3b78",
+        "full_name": "Vaibhav Gopal Arora",
+        "matches": 8
+      },
+      {
+        "player_id": "9440ef41",
+        "full_name": "Suyash Sharma",
+        "matches": 8
+      }
+    ]
+  },
+  {
+    "team": "Lucknow Super Giants",
+    "matches_2023_26": 57,
+    "impact_sub_matches": 54,
+    "inferred_impact_sub_matches": 0,
+    "usage_pct": 94.74,
+    "batter_sub_pct": 48.15,
+    "bowler_sub_pct": 51.85,
+    "win_pct_with_sub": 44.44,
+    "win_pct_without_sub": 50.0,
+    "avg_sub_runs": 9.98,
+    "avg_sub_wickets": 0.39,
+    "most_used_subs": [
+      {
+        "player_id": "872b03f7",
+        "full_name": "Ayush Badoni",
+        "matches": 12
+      },
+      {
+        "player_id": "cf0ccafa",
+        "full_name": "Manimaran Siddharth",
+        "matches": 5
+      },
+      {
+        "player_id": "6b19d823",
+        "full_name": "Amit Mishra",
+        "matches": 3
+      }
+    ]
+  },
+  {
+    "team": "Mumbai Indians",
+    "matches_2023_26": 60,
+    "impact_sub_matches": 56,
+    "inferred_impact_sub_matches": 0,
+    "usage_pct": 93.33,
+    "batter_sub_pct": 48.21,
+    "bowler_sub_pct": 51.79,
+    "win_pct_with_sub": 39.29,
+    "win_pct_without_sub": 100.0,
+    "avg_sub_runs": 14.62,
+    "avg_sub_wickets": 0.57,
+    "most_used_subs": [
+      {
+        "player_id": "740742ef",
+        "full_name": "Rohit Gurunath Sharma",
+        "matches": 12
+      },
+      {
+        "player_id": "271f83cd",
+        "full_name": "Suryakumar Ashok Yadav",
+        "matches": 5
+      },
+      {
+        "player_id": "119678fd",
+        "full_name": "Karn Vinod Sharma",
+        "matches": 4
+      }
+    ]
+  },
+  {
+    "team": "Punjab Kings",
+    "matches_2023_26": 60,
+    "impact_sub_matches": 57,
+    "inferred_impact_sub_matches": 0,
+    "usage_pct": 95.0,
+    "batter_sub_pct": 42.11,
+    "bowler_sub_pct": 57.89,
+    "win_pct_with_sub": 48.21,
+    "win_pct_without_sub": 100.0,
+    "avg_sub_runs": 11.98,
+    "avg_sub_wickets": 0.37,
+    "most_used_subs": [
+      {
+        "player_id": "9418198b",
+        "full_name": "Prabhsimran Singh",
+        "matches": 16
+      },
+      {
+        "player_id": "9eb1455b",
+        "full_name": "Nathan Ellis",
+        "matches": 5
+      },
+      {
+        "player_id": "54e52590",
+        "full_name": "Vijaykumar Vyshak",
+        "matches": 4
+      }
+    ]
+  },
+  {
+    "team": "Rajasthan Royals",
+    "matches_2023_26": 59,
+    "impact_sub_matches": 55,
+    "inferred_impact_sub_matches": 0,
+    "usage_pct": 93.22,
+    "batter_sub_pct": 52.73,
+    "bowler_sub_pct": 47.27,
+    "win_pct_with_sub": 45.45,
+    "win_pct_without_sub": 100.0,
+    "avg_sub_runs": 14.98,
+    "avg_sub_wickets": 0.35,
+    "most_used_subs": [
+      {
+        "player_id": "6b2ff18f",
+        "full_name": "Shubham Badriprasad Dubey",
+        "matches": 10
+      },
+      {
+        "player_id": "470f446b",
+        "full_name": "Vaibhav Suryavanshi",
+        "matches": 6
+      },
+      {
+        "player_id": "99b75528",
+        "full_name": "Joseph Charles Buttler",
+        "matches": 4
+      }
+    ]
+  },
+  {
+    "team": "Royal Challengers Bengaluru",
+    "matches_2023_26": 60,
+    "impact_sub_matches": 57,
+    "inferred_impact_sub_matches": 0,
+    "usage_pct": 95.0,
+    "batter_sub_pct": 40.35,
+    "bowler_sub_pct": 59.65,
+    "win_pct_with_sub": 57.89,
+    "win_pct_without_sub": 100.0,
+    "avg_sub_runs": 11.95,
+    "avg_sub_wickets": 0.3,
+    "most_used_subs": [
+      {
+        "player_id": "2c25d4f5",
+        "full_name": "Devdutt Padikkal",
+        "matches": 7
+      },
+      {
+        "player_id": "9440ef41",
+        "full_name": "Suyash Sharma",
+        "matches": 7
+      },
+      {
+        "player_id": "983f2f61",
+        "full_name": "Swapnil Singh",
+        "matches": 4
+      }
+    ]
+  },
+  {
+    "team": "Sunrisers Hyderabad",
+    "matches_2023_26": 59,
+    "impact_sub_matches": 58,
+    "inferred_impact_sub_matches": 0,
+    "usage_pct": 98.31,
+    "batter_sub_pct": 44.83,
+    "bowler_sub_pct": 55.17,
+    "win_pct_with_sub": 47.37,
+    "win_pct_without_sub": 100.0,
+    "avg_sub_runs": 7.86,
+    "avg_sub_wickets": 0.45,
+    "most_used_subs": [
+      {
+        "player_id": "12b610c2",
+        "full_name": "Travis Michael Head",
+        "matches": 10
+      },
+      {
+        "player_id": "1399b39c",
+        "full_name": "Anmolpreet Singh",
+        "matches": 3
+      },
+      {
+        "player_id": "25228673",
+        "full_name": "Harsh Surendra Dubey",
+        "matches": 3
+      }
+    ]
+  }
+]

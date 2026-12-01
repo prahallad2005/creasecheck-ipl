@@ -1,4 +1,4 @@
-"""Claim patterns 14-17: playoffs, franchises, innings pacing and form shifts.
+"""Claim patterns 14-18: playoffs, franchises, innings pacing, form shifts and left-right partnerships.
 
 Runs against the real unified database, like tests/test_models.py. Verdicts are asserted only where the
 data is decisive (a clear p-value or a fact of the record); elsewhere the tests pin the direction of the
@@ -345,3 +345,143 @@ class TestJevIntegration:
         r = cv.verify_claim("Suryakumar Yadav scores fast from ball one")
         assert r["parsed_intent"]["router"] == "deterministic"
         assert r["verdict"] == "CONFIRMED"
+
+
+LR = "left_right_partnership"
+HANDS = ["Right-hand", "Left-hand"]
+
+
+class TestLeftRightPartnership:
+    """Pattern 18: balls faced with a left-hander and a right-hander at the crease, against same-hand pairs."""
+
+    @pytest.mark.parametrize("claim", [
+        "Left-right batting combinations score faster against spin",
+        "Left-right pairs disrupt leg-spin in the middle overs",
+        "Left-right combinations reduce dot balls",
+        "Left-right partnerships make no difference",
+        "LHB-RHB pairs trouble off-spinners",
+        "A left-hand right-hand combination is harder to bowl to at Chepauk",
+        "Lefty-righty partnerships score faster since 2023",
+        "Same-hand partnerships score slower against spin",
+    ])
+    def test_routes_and_fits_schema(self, cv, claim):
+        r = cv.verify_claim(claim)
+        assert r["parsed_intent"]["claim_type"] == LR
+        assert r["parsed_intent"]["entities"]["partnership"] == "Left-Right vs Same-Hand"
+        _check_schema(r)
+
+    @pytest.mark.parametrize("claim,kind", [
+        # an idiom for "everywhere", not a batting pair
+        ("Kohli hits it left right and centre", None),
+        # one batting hand with a bowling style stays the older pattern
+        ("Left-handers struggle against off-spin", "batting_hand_vs_bowling_type"),
+        # "same" with no pairing word is not a partnership claim
+        ("Left-handers and right-handers score at the same rate against spin", None),
+    ])
+    def test_other_claims_keep_their_route(self, cv, claim, kind):
+        got = cv.verify_claim(claim)["parsed_intent"]["claim_type"]
+        assert got != LR
+        if kind:
+            assert got == kind
+
+    def test_named_players_are_not_a_league_claim(self, cv):
+        assert cv.classify(cv.parse("Virat Kohli and Rohit Sharma are a great left-right combination")) != LR
+
+    def test_partner_hand_is_joined(self, cv):
+        both = cv.bat.batter_hand.isin(HANDS) & cv.bat.non_striker_hand.isin(HANDS)
+        assert both.mean() > 0.999
+        mixed = (cv.bat.batter_hand != cv.bat.non_striker_hand)[both]
+        assert 0.4 < mixed.mean() < 0.6
+
+    def test_score_faster_against_spin(self, cv):
+        r = cv.verify_claim("Left-right batting combinations score faster against spin")
+        ents = r["parsed_intent"]["entities"]
+        assert ents["bowling_type"] == "Spin" and ents["metric"] == "Strike Rate"
+        assert r["parsed_intent"]["hypothesis"] == "positive"
+        pm = r["primary_metric"]
+        assert pm["label"] == "Strike Rate" and pm["actual"] > pm["baseline"]
+        # a real gap (p < 0.05), but of a few percent: under the 5% floor that a CONFIRMED needs
+        assert r["statistics"]["p_value"] < 0.05
+        assert r["verdict"] in ("CONFIRMED", "PARTIALLY TRUE")
+        # a bowling filter with no phase: the chart splits the claim by phase
+        assert [b["label"] for b in r["comparison_chart"]] == ["Powerplay", "Middle", "Death"]
+        labels = {m["label"] for m in r["secondary_metrics"]}
+        assert {"Dot Ball %", "Boundary %", "Dismissals per 100 balls",
+                "Same-hand split: Left-Left vs Right-Right Strike Rate"} <= labels
+
+    def test_disrupt_leg_spin_middle_overs(self, cv):
+        r = cv.verify_claim("Left-right pairs disrupt leg-spin in the middle overs")
+        ents = r["parsed_intent"]["entities"]
+        assert ents["bowling_type"] == "Leg-spin" and ents["phase"] == "Middle"
+        assert r["parsed_intent"]["hypothesis"] == "positive"
+        pm = r["primary_metric"]
+        assert pm["actual"] > pm["baseline"]
+        assert r["verdict"] in ("CONFIRMED", "PARTIALLY TRUE", "UNPROVEN")
+        # a phase filter: the chart splits by bowling style and marks only leg-spin
+        chart = {b["label"]: b["highlight"] for b in r["comparison_chart"]}
+        assert set(chart) == {"Off-spin", "Leg-spin", "Left-arm Orthodox", "Pace"}
+        assert [k for k, v in chart.items() if v] == ["Leg-spin"]
+
+    def test_actual_strike_rate_matches_raw_deliveries(self, cv):
+        """The left-right number is the plain strike rate of those balls, recomputed here from the tables."""
+        from models.common import load_deliveries, load_players
+        d = load_deliveries(DEFAULT_DB)
+        hand = load_players(DEFAULT_DB).set_index("player_id")["batting_hand"]
+        d = d[d.is_batter_ball & (d.phase == "Middle") & (d.bowling_type == "Leg-spin")]
+        ns = d.non_striker_id.map(hand)
+        lr = d[d.batter_hand.isin(HANDS) & ns.isin(HANDS) & (d.batter_hand != ns)]
+        r = cv.verify_claim("Left-right pairs disrupt leg-spin in the middle overs")
+        assert r["statistics"]["sample_size"] == len(lr)
+        assert r["primary_metric"]["actual"] == round(100 * lr.runs_batter.mean(), 1)
+
+    def test_reduce_dot_balls(self, cv):
+        r = cv.verify_claim("Left-right combinations reduce dot balls")
+        pm = r["primary_metric"]
+        assert pm["label"] == "Dot Ball %" and pm["unit"] == "%"
+        assert r["chart_metric_label"].startswith("Dot Ball %")
+        assert r["parsed_intent"]["hypothesis"] == "positive"     # fewer dots: the batting side gains
+        assert r["secondary_metrics"][0]["label"] == "Strike Rate"
+        # across every ball the dot-ball gap is well under the 5% floor, so it cannot be confirmed
+        assert abs(pm["actual"] - pm["baseline"]) / pm["baseline"] < 0.05
+        assert r["verdict"] != "CONFIRMED"
+
+    def test_no_difference(self, cv):
+        r = cv.verify_claim("Left-right partnerships make no difference")
+        assert r["parsed_intent"]["hypothesis"] == "null"
+        # over ~145,000 balls the matched strike-rate gap is about 1% and its 95% range sits inside +/- 5%
+        assert r["statistics"]["sample_size"] > 100_000
+        assert r["verdict"] == "CONFIRMED"
+
+    def test_negated_claim_is_tested_as_no_difference(self, cv):
+        r = cv.verify_claim("Left-right pairs don't disrupt pace bowlers in the powerplay")
+        assert r["parsed_intent"]["claim_type"] == LR
+        assert r["parsed_intent"]["hypothesis"] == "null"
+
+    def test_same_hand_subject_turns_the_claim_over(self, cv):
+        lr = cv.verify_claim("Left-right batting combinations score faster against spin")
+        same = cv.verify_claim("Same-hand partnerships score slower against spin")
+        assert same["parsed_intent"]["hypothesis"] == "positive"
+        assert same["verdict"] == lr["verdict"]
+        assert same["primary_metric"] == lr["primary_metric"]
+
+    def test_baseline_is_matched_on_striker_hand(self, cv):
+        r = cv.verify_claim("Left-right partnerships make no difference")
+        raw = next(m for m in r["secondary_metrics"] if m["label"] == "Strike Rate, unmatched")
+        assert raw["actual"] == r["primary_metric"]["actual"]
+        assert raw["baseline"] != r["primary_metric"]["baseline"]
+        assert "striker's own hand" in r["explanation"]
+
+    def test_jev_can_route_here_without_entities(self, cv, monkeypatch):
+        claim = "Mixed batting pairs unsettle bowlers"
+        assert cv.classify(cv.parse(claim)) is None
+        assert cv._jev_entities_ready(LR, cv.parse(claim))
+        monkeypatch.setenv("JEV_API_KEY", "test-key")
+        import models.jev_router as jr
+        monkeypatch.setattr(jr, "route_claim_with_jev", lambda text, types, timeout=2.5: {
+            "is_testable_claim": 0.9, "claim_type": LR, "claim_type_confidence": 0.9,
+            "hypothesis": "positive", "hypothesis_confidence": 0.5, "is_superlative": 0.0, "is_sarcastic": 0.0,
+        })
+        r = cv.verify_claim(claim)
+        assert r["parsed_intent"]["router"] == "jev"
+        assert r["parsed_intent"]["claim_type"] == LR
+        _check_schema(r)

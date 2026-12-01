@@ -3,11 +3,9 @@
     uv run python -m models.train_all
 
 Order matters: the impact model scores every ball with the trained win
-probability model, and the claim verifier reads the impact tables, so they run
-in that sequence. metrics.json is what GET /api/models/metrics serves, so its
-accuracy numbers are out-of-sample ones: each model scores them with a copy
-fitted on <=2023 and tested on 2024+, then refits on every season before it is
-saved. The scores describe the method, not the saved model.
+probability model, Moneyball reads the impact tables, and the season simulator
+uses Moneyball squads and the trained ball simulator. GET /api/models/metrics
+serves model evaluations, fitted artifact summaries, and training timings.
 """
 
 from __future__ import annotations
@@ -22,9 +20,13 @@ from models.common import DEFAULT_DB, DEFAULT_MODEL_DIR
 
 def main(db_path: str | Path = DEFAULT_DB, out_dir: str | Path = DEFAULT_MODEL_DIR) -> dict:
     from models.ball_simulator import BallSimulatorModel
+    from models.bowling_analytics import BowlingAnalyticsModel
     from models.claim_verifier import ClaimVerifier
     from models.impact_model import ImpactModel
+    from models.ipl_moneyball import IPLMoneyballModel
     from models.matchup_model import MatchupPredictor
+    from models.player_aware_wp import PlayerAwareWinProbModel
+    from models.season_simulator import SeasonAndImpactSubModel
     from models.win_probability import WinProbabilityModel
 
     out = Path(out_dir)
@@ -57,6 +59,18 @@ def main(db_path: str | Path = DEFAULT_DB, out_dir: str | Path = DEFAULT_MODEL_D
     print(f"ball simulator: log loss {ball_metrics['model']['multiclass_logloss']:.4f} "
           f"({timings['ball_simulator']}s)", flush=True)
 
+    flagship_metrics = {}
+    for name, model in (
+        ("player_aware_wp", PlayerAwareWinProbModel),
+        ("bowling_analytics", BowlingAnalyticsModel),
+        ("ipl_moneyball", IPLMoneyballModel),
+        ("season_simulator", SeasonAndImpactSubModel),
+    ):
+        t = time.time()
+        flagship_metrics[name] = model().train(db_path, out)
+        timings[name] = round(time.time() - t, 1)
+        print(f"{name.replace('_', ' ')}: trained ({timings[name]}s)", flush=True)
+
     t = time.time()
     cv = ClaimVerifier(db_path, out)
     featured = cv.get_featured_claims()
@@ -74,6 +88,7 @@ def main(db_path: str | Path = DEFAULT_DB, out_dir: str | Path = DEFAULT_MODEL_D
         "matchup": mu_metrics,
         "impact": im_metrics,
         "ball_simulator": ball_metrics,
+        **flagship_metrics,
         "featured_claims": verdicts,
         "train_seconds": timings,
     }
