@@ -70,6 +70,7 @@ export function parseHash(hash: string): Route {
   const raw = hash.replace(/^#\/?/, "");
   const [path, qs = ""] = raw.split("?");
   const segs = path.split("/").filter(Boolean).map((s) => decodeURIComponent(s));
+  if (segs[0] === "matchups") segs[0] = "matchup";
   const tab = (TABS as string[]).includes(segs[0] ?? "") ? (segs[0] as TabKey) : "fact-check";
   return { tab, rest: tab === segs[0] ? segs.slice(1) : [], query: new URLSearchParams(qs) };
 }

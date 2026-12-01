@@ -217,7 +217,7 @@ function MatchSimulator() {
                       key={p.id}
                       onClick={() => applyPreset(p, true)}
                       className={cx(
-                        "rounded-xl border px-3.5 py-2.5 text-left transition-colors",
+                        "min-w-0 rounded-lg border px-3.5 py-2.5 text-left transition-colors",
                         presetId === p.id ? "border-ink bg-ink text-white" : "border-hair bg-paper hover:border-slate-300",
                       )}
                     >
@@ -371,12 +371,12 @@ function MatchResults({ d }: { d: SimulateMatchResponse }) {
 
   return (
     <>
-      <Card className="relative overflow-hidden">
-        <div className="pointer-events-none absolute -right-12 -top-24 h-60 w-60 rounded-full bg-turf-soft opacity-70 blur-2xl" />
+      <Card className="profile-header relative overflow-hidden">
+
         <div className="relative flex flex-wrap items-start justify-between gap-3">
           <div>
-            <div className="text-[11px] font-semibold uppercase tracking-[0.16em] text-turf">Win probability</div>
-            <h2 className="mt-1 text-[22px] font-extrabold tracking-tight">
+            <div className="eyebrow">Win probability</div>
+            <h2 className="editorial-heading mt-2 text-[clamp(1.8rem,3vw,2.7rem)]">
               {fav ? (
                 <>
                   {fav.name} win <span className="num">{fmtProb(fav.win_prob, 0)}</span> of {fmtInt(d.n_sims)} simulations
@@ -395,7 +395,7 @@ function MatchResults({ d }: { d: SimulateMatchResponse }) {
           </div>
         </div>
         <div className="relative mt-5">
-          <div className="mb-1.5 flex justify-between text-[13px] font-bold">
+          <div className="mb-2 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-[13px] font-bold">
             <span style={{ color: T1 }}>
               {d.team1.name} <span className="num">{fmtPct(t1, 1)}</span>
             </span>
@@ -705,11 +705,11 @@ function EntryResults({ d }: { d: EntryPointResponse }) {
 
   return (
     <>
-      <Card className="relative overflow-hidden">
-        <div className="pointer-events-none absolute -right-12 -top-24 h-60 w-60 rounded-full bg-turf-soft opacity-70 blur-2xl" />
+      <Card className="profile-header relative overflow-hidden">
+
         <div className="relative grid gap-5 md:grid-cols-[auto_1fr] md:items-center">
           <div className="text-center md:border-r md:border-hair md:pr-8">
-            <div className="text-[11px] font-semibold uppercase tracking-[0.16em] text-turf">Best entry</div>
+            <div className="eyebrow">Best entry</div>
             <div className="num mt-1 text-[56px] font-extrabold leading-none text-ink">
               <span className="text-[22px] font-bold text-muted">Over </span>
               {d.optimal_entry_over}

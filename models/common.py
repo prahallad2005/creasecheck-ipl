@@ -7,6 +7,7 @@ read it at the same time without Windows file-lock errors.
 from __future__ import annotations
 
 import math
+import os
 from functools import lru_cache
 from pathlib import Path
 
@@ -32,7 +33,12 @@ ERA_BUCKETS = ((2008, 2012), (2013, 2017), (2018, 2022), (2023, 2026))
 
 
 def connect(db_path: str | Path | None = None) -> duckdb.DuckDBPyConnection:
-    return duckdb.connect(str(db_path or DEFAULT_DB), read_only=True)
+    con = duckdb.connect(str(db_path or DEFAULT_DB), read_only=True)
+    mem_limit = os.environ.get("CREASECHECK_DUCKDB_MEM")
+    if mem_limit:
+        con.execute(f"SET memory_limit='{mem_limit}'")
+        con.execute("SET threads=2")
+    return con
 
 
 def era_bucket(season: int) -> str:

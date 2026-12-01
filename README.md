@@ -122,13 +122,19 @@ uv run creasecheck war --nationality india --limit 10
 uv run creasecheck season --seasons 300 --remove-team "Mumbai Indians" --remove-player "Jasprit Bumrah"
 ```
 
+### Deploy to Render (Free Tier — $0/month)
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/prahallad2005/creasecheck-ipl)
+
+[`render.yaml`](render.yaml) is preconfigured for Render's **Free Tier** (512 MB RAM, no paid disk required). During build, [`Dockerfile`](Dockerfile) unpacks the prebuilt ~10 MB `data-latest` IPL DuckDB + trained models bundle from GitHub Releases so the container boots in ~3 seconds and runs under ~385 MB RAM. Switch `plan: free` to `plan: starter` in `render.yaml` for always-on hosting with no idle spin-down.
+
 ### Docker (single-container production deploy)
 
 ```bash
 docker compose up --build      # builds web UI + API, serves everything on http://localhost:8000
 ```
 
-Set `CREASECHECK_REBUILD=1` to force a fresh Cricsheet download and model retrain inside the container, or deploy directly with `render.yaml` on Render.
+Set `CREASECHECK_REBUILD=1` to force a fresh Cricsheet download and model retrain inside the container.
 
 ### Tests
 

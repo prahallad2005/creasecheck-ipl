@@ -496,13 +496,25 @@ class ClaimVerifier:
     def __init__(self, db_path: str | Path = DEFAULT_DB, model_dir: str | Path = DEFAULT_MODEL_DIR) -> None:
         self.db_path = db_path
         self.model_dir = Path(model_dir)
-        d = load_deliveries(db_path)
-        keep = ["match_id", "season", "venue_canonical", "innings", "phase", "batting_team", "bowling_team",
-                "batter_id", "batter_hand", "non_striker_id", "bowler_id", "bowling_type", "bowling_category",
-                "runs_batter", "runs_total", "bowler_runs", "is_legal_ball", "is_batter_ball", "is_four", "is_six", "is_dot",
-                "is_boundary", "is_bowler_wicket", "is_wicket", "player_out_id", "wicket_kind"]
-        d = d[keep].copy()
-        d["mcode"] = pd.factorize(d["match_id"])[0]      # integer match code: the unit for standard errors
+        # Query only the columns ClaimVerifier uses instead of pinning a full 42-column
+        # copy in models.common._load_deliveries_cached (saves ~250 MB RAM in production).
+        with connect(db_path) as con:
+            d = con.execute(
+                """
+                SELECT match_id, season, venue_canonical, innings, phase, batting_team,
+                       batter_id, batter_hand, non_striker_id, bowler_id, bowling_type, bowling_category,
+                       runs_batter, runs_total, runs_conceded AS bowler_runs,
+                       is_legal_ball, is_batter_ball, is_four, is_six, is_dot,
+                       (is_four OR is_six) AS is_boundary, is_bowler_wicket,
+                       player_out_id, wicket_kind
+                FROM deliveries
+                WHERE innings IN (1, 2) AND NOT is_super_over
+                ORDER BY date, match_id, innings, over_num, ball_in_over
+                """
+            ).df()
+        for col in ("season", "innings", "runs_batter", "runs_total", "bowler_runs"):
+            d[col] = d[col].astype("int32")
+        d["mcode"] = pd.factorize(d["match_id"])[0].astype("int32")      # integer match code: the unit for standard errors
         d["rpb"] = d["runs_batter"].astype(float)
         d["out"], d["bout"] = self._dismissals_on_faced_balls(d)
         d["isdot"] = d["is_dot"].astype(float)
@@ -512,22 +524,40 @@ class ClaimVerifier:
         d["brun"] = d["bowler_runs"].astype(float)
         d["rt"] = d["runs_total"].astype(float)
         # balls the batter had already faced in this innings when this one arrived (0 on his first ball)
-        ib = d["is_batter_ball"].astype(int)
-        d["bfb"] = ib.groupby([d.mcode, d.innings, d.batter_id], sort=False).cumsum() - ib
+        ib = d["is_batter_ball"].astype("int32")
+        d["bfb"] = (ib.groupby([d.mcode, d.innings, d.batter_id], sort=False).cumsum() - ib).astype("int32")
         self.stages = self._load_stages(db_path)
         stage = self.stages.set_index("match_id")["stage"] if len(self.stages) else pd.Series(dtype=object)
         d["stage"] = d["match_id"].map(stage).fillna("League")
         d["playoff"] = d["stage"] != "League"
-        self.d = d
-        self.bat = d[d.is_batter_ball]
-        self.bowl = self._per_legal_ball(d)
+        for col in ("venue_canonical", "phase", "batting_team", "batter_hand",
+                    "bowling_type", "bowling_category", "stage", "player_out_id", "wicket_kind"):
+            d[col] = d[col].astype("category")
         self.matches = load_matches(db_path)
         pl = load_players(db_path).set_index("player_id")
         self.pl = pl
+        bat_cols = ["match_id", "mcode", "season", "venue_canonical", "innings", "phase", "batting_team",
+                    "batter_id", "batter_hand", "bowler_id", "bowling_type", "bowling_category",
+                    "player_out_id", "wicket_kind",
+                    "rpb", "out", "bout", "isdot", "bnd", "six", "bfb", "stage", "playoff"]
+        bowl_full = self._per_legal_ball(d)
+        bowl_cols = ["match_id", "mcode", "season", "venue_canonical", "innings", "phase",
+                     "batter_id", "batter_hand", "bowler_id", "bowling_type", "bowling_category",
+                     "isdot", "bnd", "six", "bwk", "brun", "rt", "stage", "playoff"]
+        self.bowl = bowl_full[bowl_cols].copy()
+        del bowl_full
+        bat_mask = d["is_batter_ball"]
+        self.bat = d.loc[bat_mask, bat_cols].copy()
         # the partner's hand, for left-right partnership claims; both hands are known on 99.99% of faced balls
-        self.bat = self.bat.assign(non_striker_hand=self.bat["non_striker_id"].map(pl["batting_hand"]))
+        self.bat["non_striker_hand"] = d.loc[bat_mask, "non_striker_id"].map(pl["batting_hand"]).astype("category")
         self.bat_balls = self.bat.groupby("batter_id").size()
-        self.bowl_balls = d[d.is_legal_ball].groupby("bowler_id").size()
+        self.bowl_balls = self.bowl.groupby("bowler_id").size()
+        d_cols = ["match_id", "season", "venue_canonical", "innings", "phase", "bowler_id",
+                  "bowling_type", "bowling_category", "stage", "playoff",
+                  "runs_total", "bowler_runs", "is_legal_ball", "is_batter_ball", "is_bowler_wicket",
+                  "player_out_id", "wicket_kind", "brun", "bwk", "out", "bout"]
+        self.d = d[d_cols].copy()
+        del d
         self._build_aliases()
         self._impact = None
         self._featured: list[dict] | None = None
@@ -1251,7 +1281,7 @@ class ClaimVerifier:
                 + f" elsewhere (z = {c.z:.2f}, {self._fmt_p(c.p)}). "
                 f"The ground itself lifts every batter's strike rate by {100 * ground_boost:+.1f}%, so relative to the "
                 f"venue {name} is {100 * adj_rel:+.1f}% {'better' if adj_rel >= 0 else 'worse'} than usual.")
-        top = mine.groupby("venue_canonical").agg(n=("rpb", "size"), sr=("rpb", "mean")).query("n >= 60")
+        top = mine.groupby("venue_canonical", observed=True).agg(n=("rpb", "size"), sr=("rpb", "mean")).query("n >= 60")
         top = top.sort_values("n", ascending=False).head(7)
         if g not in top.index and len(here):
             top.loc[g] = [len(here), here.rpb.mean()]
@@ -1287,7 +1317,7 @@ class ClaimVerifier:
                 f"every {1 / w.a:.0f} balls" if w.a > 0 else f"Over {c.n} balls at {gname}, {name} concedes "
                 f"{econ(c.a):.2f} an over")
         expl += f", against a season-matched {econ(c.b):.2f} elsewhere (z = {c.z:.2f}, {self._fmt_p(c.p)})."
-        top = mine.groupby("venue_canonical").agg(n=("brun", "size"), r=("brun", "mean")).query("n >= 60")
+        top = mine.groupby("venue_canonical", observed=True).agg(n=("brun", "size"), r=("brun", "mean")).query("n >= 60")
         top = top.sort_values("n", ascending=False).head(7)
         chart = [{"label": v.split(",")[0], "value": _r(6 * r.r), "baseline": _r(6 * mine.brun.mean()),
                   "sample": int(r.n), "highlight": v == g} for v, r in top.iterrows()]
@@ -2427,9 +2457,9 @@ class ClaimVerifier:
         want = self._cue_want(p, KO_UP, KO_DOWN)
         min_n = MIN_FINAL_BALLS if finals else MIN_PLAYOFF_BALLS
         # what knockouts do to everyone's numbers, in this player's own mix of seasons and phases
-        w = po.groupby(strata).size() / max(len(po), 1)
-        cp = scope[is_po(scope)].groupby(strata)[val].mean().reindex(w.index)
-        cl = scope[~scope.playoff].groupby(strata)[val].mean().reindex(w.index)
+        w = po.groupby(strata, observed=True).size() / max(len(po), 1)
+        cp = scope[is_po(scope)].groupby(strata, observed=True)[val].mean().reindex(w.index)
+        cl = scope[~scope.playoff].groupby(strata, observed=True)[val].mean().reindex(w.index)
         ok = cp.notna() & cl.notna()
         den = float((w * cl)[ok].sum()) if ok.any() else 0.0
         shift = float((w * cp)[ok].sum()) / den - 1 if den > 0 else 0.0

@@ -17,10 +17,10 @@ export interface PercentileTier {
 }
 
 const TIERS: PercentileTier[] = [
-  { key: "low", label: "Below average", fill: "#A3AFC0", text: "text-slate-600", pill: "border-slate-200 bg-slate-100" },
-  { key: "mid", label: "Around average", fill: "#CDBB9E", text: "text-[#7A6648]", pill: "border-[#E7DCC8] bg-[#F6F1E7]" },
-  { key: "good", label: "Above average", fill: "#2BA59A", text: "text-[#0F766E]", pill: "border-teal-200 bg-teal-50" },
-  { key: "elite", label: "Elite", fill: "#047857", text: "text-white", pill: "border-[#047857] bg-[#047857]" },
+  { key: "low", label: "Below average", fill: "#7e93a1", text: "text-slate-600", pill: "border-slate-200 bg-slate-100" },
+  { key: "mid", label: "Around average", fill: "#b69d76", text: "text-[#7A6648]", pill: "border-[#E7DCC8] bg-[#F6F1E7]" },
+  { key: "good", label: "Above average", fill: "#419487", text: "text-[#0F766E]", pill: "border-teal-200 bg-teal-50" },
+  { key: "elite", label: "Elite", fill: "#11684f", text: "text-white", pill: "border-[#11684f] bg-[#11684f]" },
 ];
 
 export function percentileTier(p: number): PercentileTier {
@@ -58,7 +58,7 @@ export function PercentileBar({ label, description, value, percentile, missing, 
   const tier = has ? percentileTier(p) : null;
 
   return (
-    <div className={cx(GRID, "py-2")}>
+    <div className={cx(GRID, "py-2.5")}>
       <div className="flex min-w-0 items-center gap-1.5">
         <span className="truncate text-[13px] font-semibold text-ink">{label}</span>
         {description && (
@@ -78,17 +78,18 @@ export function PercentileBar({ label, description, value, percentile, missing, 
 
       {has ? (
         <div
-          className="relative h-[10px] rounded-full bg-[#EFEDE6]"
+          className="relative h-[7px] rounded-full bg-[#e6eae4]"
           role="meter"
           aria-valuemin={0}
           aria-valuemax={100}
           aria-valuenow={p}
           aria-label={`${label}: ${p}${ordinal(p)} percentile`}
         >
-          <div className="pct-fill absolute inset-y-0 left-0 rounded-full" style={{ width: `${Math.max(p, 2)}%`, background: tier!.fill }} />
+          <div className="pct-fill absolute inset-y-0 left-0 rounded-full" style={{ width: `${p}%`, background: tier!.fill }} />
+          <span className="absolute top-1/2 z-[1] h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-paper shadow-sm" style={{ left: `${p}%`, background: tier!.fill }} />
           {/* Median and elite reference ticks sit above the fill so they read against any colour. */}
-          <span className="absolute -inset-y-[3px] left-1/2 w-px bg-ink/25" aria-hidden />
-          <span className="absolute -inset-y-[3px] left-[85%] w-px bg-ink/25" aria-hidden />
+          <span className="absolute -inset-y-[2px] left-1/2 w-px bg-ink/25" aria-hidden />
+          <span className="absolute -inset-y-[2px] left-[85%] w-px bg-ink/25" aria-hidden />
         </div>
       ) : (
         <div className="flex h-[10px] items-center rounded-full border border-dashed border-hair px-2 text-[10.5px] leading-none text-muted">
@@ -152,10 +153,10 @@ export function PercentileGroup({
       <div className={cx(GRID, "hidden border-b border-hair pb-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-muted sm:grid")}>
         <span>Metric</span>
         <span className="text-right">{valueHeader}</span>
-        <span className="relative">
+        <span className="relative pb-4">
           {peerHeader}
-          <span className="num absolute left-1/2 -translate-x-1/2 font-medium normal-case tracking-normal text-muted/80 max-lg:hidden">50</span>
-          <span className="num absolute left-[85%] -translate-x-1/2 font-medium normal-case tracking-normal text-muted/80 max-lg:hidden">85</span>
+          <span className="num absolute bottom-0 left-1/2 -translate-x-1/2 font-medium normal-case tracking-normal text-muted/80 max-lg:hidden">50</span>
+          <span className="num absolute bottom-0 left-[85%] -translate-x-1/2 font-medium normal-case tracking-normal text-muted/80 max-lg:hidden">85</span>
         </span>
         <span className="text-right">Pctl</span>
       </div>

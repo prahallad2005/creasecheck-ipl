@@ -156,7 +156,7 @@ function WarBoard() {
       { key: "role", label: "Role", sortValue: (r) => r.primary_role, render: (r) => <span className="whitespace-nowrap text-ink-soft">{r.primary_role}</span> },
       (hasAge || hasStage) && {
         key: "age",
-        label: "Age",
+        label: hasStage ? "Age / stage" : "Age",
         sortValue: (r) => r.age,
         render: (r) => (
           <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
@@ -187,7 +187,7 @@ function WarBoard() {
         label: priceLabel,
         align: "right",
         sortValue: price,
-        className: "bg-turf-soft/50",
+        className: "border-l border-turf/20 bg-turf-soft/65 text-turf",
         render: (r) => <span className="font-bold text-turf">{fmtNum(price(r), 2)}</span>,
       },
     ];
@@ -231,7 +231,7 @@ function WarBoard() {
           <p className="mt-3 text-[12px] text-amber">This API build doesn't send ages yet, so the stage filter and Win-Now price fall back to the standard 2023-onward values.</p>
         )}
         {board.data && hasStage && winNow && !hasWinNow && <p className="mt-3 text-[12px] text-amber">Win-Now prices are missing from this response, so the 3-year price is shown.</p>}
-        <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <Field label="Nationality">
             <div className="w-fit">
               <Segmented
@@ -313,7 +313,7 @@ function WarBoard() {
 // ------------------------------------------------------------ Aging curves
 
 const CURVES: { key: "batter" | "pace" | "spin"; label: string; color: string }[] = [
-  { key: "batter", label: "Batters", color: "#4F46E5" },
+  { key: "batter", label: "Batters", color: "#55577d" },
   { key: "pace", label: "Pace bowlers", color: C.pace },
   { key: "spin", label: "Spinners", color: C.spin },
 ];
@@ -406,7 +406,7 @@ function AgeCurveCard() {
                 <span className="text-[11px] text-muted">Dashed lines mark each peak age.</span>
               </div>
             </div>
-            <div className="space-y-3 self-center">
+            <div className="space-y-3 self-center border-t border-hair pt-4 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-5">
               {CURVES.map((k) => (
                 <div key={k.key} className="flex items-center justify-between rounded-xl border border-hair bg-chalk/60 px-3.5 py-2.5">
                   <span className="inline-flex items-center gap-2 text-[13px] font-semibold text-ink">
@@ -524,16 +524,16 @@ function SquadGapOptimizer() {
           </Field>
         </div>
 
-        <div className="mt-4 flex flex-wrap gap-1.5">
+        <div className="mt-5 flex flex-wrap gap-1.5 rounded-lg border border-hair bg-chalk px-3 py-3">
           {xi.map((id) => (
-            <span key={id} className="inline-flex items-center gap-1 rounded-full border border-hair bg-chalk py-1 pl-3 pr-1.5 text-[12px] font-semibold text-ink">
+            <span key={id} className="inline-flex items-center gap-1 rounded-md border border-hair bg-paper py-1 pl-3 pr-1.5 text-[12px] font-semibold text-ink">
               {names[id] ?? id}
               <button aria-label={`Remove ${names[id] ?? id}`} onClick={() => setXi((x) => x.filter((p) => p !== id))} className="rounded-full p-0.5 text-muted hover:bg-white hover:text-crimson">
                 <X size={13} />
               </button>
             </span>
           ))}
-          <span className="num self-center pl-1 text-[12px] text-muted">{xi.length}/11</span>
+          <span className="num ml-auto self-center pl-2 text-xs font-semibold text-turf">{xi.length}/11</span>
         </div>
 
         <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-center">

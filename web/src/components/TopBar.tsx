@@ -89,7 +89,7 @@ export function TopBar({ tab }: { tab: TabKey }) {
   const subRoutes = hub.routes.length > 1 ? hub.routes : null;
 
   // The header grows a row on multi-route hubs and wraps on phones, so its live height is published
-  // as --header-h for anything that sticks just below it (the player filter bar).
+  // as --header-h so report links scroll clear of the masthead.
   useEffect(() => {
     const el = headerRef.current;
     if (!el) return;
@@ -116,24 +116,24 @@ export function TopBar({ tab }: { tab: TabKey }) {
   }, []);
 
   return (
-    <header ref={headerRef} className="sticky top-0 z-40 border-b border-hair bg-chalk/90 backdrop-blur-md">
-      <div className="mx-auto flex max-w-[1320px] flex-wrap items-center gap-x-5 gap-y-3 px-4 py-3 sm:px-6">
+    <header ref={headerRef} className="sticky top-0 z-40 border-b border-hair bg-chalk/95 shadow-[0_2px_6px_-4px_#1d352b40] backdrop-blur-xl">
+      <div className="relative mx-auto flex max-w-[1320px] flex-wrap items-center gap-x-5 gap-y-2 px-4 py-2.5 sm:px-6 md:py-3.5">
         <a href={href("fact-check")} className="flex shrink-0 items-center gap-2.5">
-          <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-ink">
-            <span className="flex gap-[3px]">
+          <span className="brand-mark flex h-9 w-9 items-center justify-center rounded-md bg-ink">
+            <span className="flex -skew-x-6 gap-[3px]">
               <span className="h-4 w-[3px] rounded-sm bg-chalk" />
               <span className="h-4 w-[3px] rounded-sm bg-chalk" />
-              <span className="h-4 w-[3px] rounded-sm bg-[#2DD4BF]" />
+              <span className="h-4 w-[3px] rounded-sm bg-[#abcf98]" />
             </span>
           </span>
-          <span className="text-[17px] font-extrabold tracking-tight text-ink">
+          <span className="text-[23px] font-extrabold tracking-[-.065em] text-ink">
             Crease<span className="text-turf">Check</span>
           </span>
         </a>
-        <div className="hidden md:block">
+        <div className="hidden border-l border-hair pl-5 md:block">
           <CoveragePill />
         </div>
-        <div className="order-last w-full md:order-none md:ml-auto md:w-[380px] lg:w-[440px]">
+        <div className="min-w-0 flex-1 md:ml-auto md:max-w-[375px]">
           <SearchCombobox
             variant="global"
             inputRef={searchRef}
@@ -148,7 +148,7 @@ export function TopBar({ tab }: { tab: TabKey }) {
         </div>
       </div>
       {/* Seven hubs fit one row from ~760px up; below that the strip scrolls sideways rather than wrapping. */}
-      <nav aria-label="Sections" className="no-scrollbar mx-auto max-w-[1320px] overflow-x-auto px-1 sm:px-4">
+      <nav aria-label="Sections" className="no-scrollbar mx-auto max-w-[1320px] overflow-x-auto border-t border-hair/80 px-1 sm:px-4">
         <ul className="flex min-w-max gap-0.5 sm:gap-2 lg:gap-4">
           {HUBS.map((h) => {
             const Icon = HUB_ICONS[h.key];
@@ -159,13 +159,13 @@ export function TopBar({ tab }: { tab: TabKey }) {
                   href={href(h.routes[0].tab)}
                   className={cx(
                     "group relative flex items-center gap-2 whitespace-nowrap px-2.5 py-3 text-[13.5px] font-semibold transition-colors",
-                    active ? "text-ink" : "text-muted hover:text-ink",
+                    active ? "text-turf" : "text-ink-soft hover:text-turf",
                   )}
                   aria-current={active ? "page" : undefined}
                 >
                   <Icon size={15} className={cx("shrink-0 transition-colors", active ? "text-turf" : "text-muted/80 group-hover:text-ink-soft")} />
                   {h.label}
-                  <span className={cx("absolute inset-x-2.5 -bottom-px h-[2px] rounded-full transition-all", active ? "bg-turf opacity-100" : "bg-hair opacity-0 group-hover:opacity-100")} />
+                  <span className={cx("absolute inset-x-2.5 bottom-0 h-[3px] transition-all", active ? "bg-turf opacity-100" : "bg-hair opacity-0 group-hover:opacity-100")} />
                 </a>
               </li>
             );
@@ -176,7 +176,7 @@ export function TopBar({ tab }: { tab: TabKey }) {
         </ul>
       </nav>
       {subRoutes && (
-        <div className="border-t border-hair/80 bg-paper/60">
+        <div className="border-t border-hair/80 bg-[#f0f3ed]/80">
           <nav aria-label={`${hub.label} views`} className="no-scrollbar mx-auto max-w-[1320px] overflow-x-auto px-4 sm:px-6">
             <ul className="flex min-w-max items-center gap-1.5 py-2">
               {subRoutes.map((r) => {

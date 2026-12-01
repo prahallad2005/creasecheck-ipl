@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Bar, CartesianGrid, Cell, ComposedChart, LabelList, Line, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { ArrowRight, ChevronDown, FileText, ListChecks, LoaderCircle, MessageSquareQuote, Scale, Sparkles } from "lucide-react";
 import { AsyncBlock, C, Card, ChartLegend, Delta, EmptyState, ErrorBanner, Pill, Skeleton, axisProps, cx, tooltipProps } from "../components/ui";
+import { PitchIllustration } from "../components/PitchIllustration";
 import { ConfidencePill, CopySummaryButton, VERDICT_STYLE, VerdictBadge, verdictStyle } from "../components/Verdict";
 import { api } from "../lib/api";
 import { fmtInt, fmtNum, fmtP, isNum } from "../lib/format";
@@ -60,8 +61,8 @@ const VERDICT_ORDER: Verdict[] = ["CONFIRMED", "PARTIALLY TRUE", "BUSTED", "UNPR
 type Mode = "single" | "batch";
 
 const MODES: { value: Mode; label: string; icon: typeof Scale }[] = [
-  { value: "single", label: "Single Claim", icon: MessageSquareQuote },
-  { value: "batch", label: "Commentary Transcript (Batch)", icon: ListChecks },
+  { value: "single", label: "Single claim", icon: MessageSquareQuote },
+  { value: "batch", label: "Commentary transcript", icon: ListChecks },
 ];
 
 /** Readable names for `parsed_intent.claim_type` (the handlers in models/claim_verifier.py). */
@@ -106,6 +107,7 @@ export default function FactCheckerPage({ route }: { route: Route }) {
   const health = useAsync((s) => api.health(s), "health");
   const jevOn = health.data?.jev_enabled === true;
   const [mode, setMode] = useState<Mode>(route.query.get("mode") === "batch" ? "batch" : "single");
+  const [showAllExamples, setShowAllExamples] = useState(false);
   const [batchText, setBatchText] = useState("");
   const [batch, setBatch] = useState<BatchFactCheckResponse | null>(null);
   const [batchError, setBatchError] = useState<unknown>(null);
@@ -185,15 +187,11 @@ export default function FactCheckerPage({ route }: { route: Route }) {
   return (
     <div className="space-y-10">
       {/* Hero */}
-      <section className="relative overflow-hidden rounded-3xl border border-hair bg-ink px-5 py-10 text-white sm:px-10 sm:py-14">
-        <div
-          className="pointer-events-none absolute inset-0 opacity-[0.07]"
-          style={{ backgroundImage: "repeating-linear-gradient(90deg, #fff 0 1px, transparent 1px 64px)" }}
-        />
-        <div className="pointer-events-none absolute -right-24 -top-24 h-72 w-72 rounded-full bg-turf opacity-30 blur-3xl" />
-        <div className="relative max-w-3xl">
-          <div className="mb-3 inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/5 px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.16em] text-teal-200">
-            <Scale size={13} /> Commentator claim fact-checker
+      <section className="claim-desk relative isolate overflow-hidden rounded-xl text-white">
+        <PitchIllustration />
+        <div className="claim-workbench relative">
+          <div className="desk-kicker inline-flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[.15em] text-[#c8d6be]">
+            <Scale size={15} /> The fact-check desk
           </div>
           {jevOn && (
             <div
@@ -203,15 +201,15 @@ export default function FactCheckerPage({ route }: { route: Route }) {
               <Sparkles size={12} /> Jev semantic router on
             </div>
           )}
-          <h1 className="text-3xl font-extrabold leading-[1.1] tracking-tight sm:text-[44px]">
-            Test what the commentators say<span className="text-teal-300">.</span>
+          <h1 className="desk-headline editorial-heading">
+            Test what the<br /><em>commentators say.</em>
           </h1>
-          <p className="mt-3 max-w-2xl text-[15px] leading-relaxed text-slate-300">
+          <p className="mt-4 max-w-[56ch] text-[14px] leading-relaxed text-[#dee6db] sm:text-[15px]">
             {mode === "single"
-              ? "Type a claim in plain English. CreaseCheck parses it, pulls every relevant IPL delivery, compares it to the league baseline and runs the significance test."
+              ? "Check a cricket claim against the IPL ball-by-ball archive. See the league baseline, the sample size and whether the difference holds up."
               : "Paste a stretch of commentary. CreaseCheck splits it into lines, skips the filler, tests every checkable claim and scores how much of it held up."}
           </p>
-          <div className="mt-6 inline-flex flex-wrap rounded-xl border border-white/15 bg-white/5 p-1" role="radiogroup" aria-label="Fact-check mode">
+          <div className="mt-6 inline-flex flex-wrap border-b border-white/25" role="radiogroup" aria-label="Fact-check mode">
             {MODES.map((o) => {
               const Icon = o.icon;
               const on = mode === o.value;
@@ -222,9 +220,9 @@ export default function FactCheckerPage({ route }: { route: Route }) {
                   role="radio"
                   aria-checked={on}
                   onClick={() => setMode(o.value)}
-                  className={cx("inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-semibold transition-colors", on ? "bg-white text-ink shadow-sm" : "text-slate-300 hover:text-white")}
+                  className={cx("-mb-px inline-flex items-center gap-1.5 border-b-2 px-2.5 py-2 text-xs font-semibold transition-colors", on ? "border-[#c8dfab] text-white" : "border-transparent text-[#cad6cc] hover:text-white")}
                 >
-                  <Icon size={14} className={on ? "text-turf" : undefined} />
+                  <Icon size={14} className={on ? "text-[#c8dfab]" : undefined} />
                   {o.label}
                 </button>
               );
@@ -234,36 +232,39 @@ export default function FactCheckerPage({ route }: { route: Route }) {
             <BatchForm text={batchText} setText={setBatchText} pending={batchPending} onRun={runBatch} />
           ) : (
           <>
-          <form onSubmit={submit} className="mt-4 flex flex-col gap-2 sm:flex-row">
+          <form onSubmit={submit} className="claim-input mt-3 flex flex-col gap-1 rounded-lg bg-white p-1.5 sm:flex-row">
             <input
               value={text}
               onChange={(e) => setText(e.target.value)}
               placeholder="e.g. Kohli struggles against left-arm spin in the middle overs"
-              className="h-12 min-w-0 flex-1 rounded-xl border border-white/15 bg-white px-4 text-[15px] text-ink outline-none placeholder:text-slate-400 focus:ring-4 focus:ring-teal-400/30"
+              className="h-11 min-w-0 flex-1 rounded-md bg-white px-2.5 text-sm text-ink outline-none placeholder:text-muted"
               aria-label="Claim to fact-check"
             />
             <button
               type="submit"
               disabled={pending || !text.trim()}
-              className="inline-flex h-12 items-center justify-center gap-2 rounded-xl bg-turf px-6 text-[15px] font-bold text-white transition hover:bg-teal-600 disabled:opacity-60"
+              className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-md bg-turf px-5 text-sm font-bold text-white transition hover:bg-[#0a5e58] disabled:bg-[#477264]"
             >
-              {pending ? <LoaderCircle size={18} className="animate-spin" /> : <Sparkles size={17} />}
+              {pending ? <LoaderCircle size={18} className="animate-spin" /> : <ArrowRight size={17} />}
               {pending ? "Checking…" : "Fact-check"}
             </button>
           </form>
-          <div className="mt-4 flex flex-wrap gap-2">
-            {EXAMPLES.map((ex) => (
+          <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2">
+            {(showAllExamples ? EXAMPLES : EXAMPLES.slice(0, 2)).map((ex) => (
               <button
                 key={ex}
                 onClick={() => {
                   setText(ex);
                   navigate("fact-check", [], { claim: ex });
                 }}
-                className="rounded-full border border-white/15 bg-white/5 px-3 py-1 text-xs text-slate-200 transition hover:border-teal-300/50 hover:bg-white/10"
+                className="text-left text-xs leading-relaxed text-[#d6e1d1] underline decoration-white/30 underline-offset-4 hover:text-white hover:decoration-white"
               >
                 {ex}
               </button>
             ))}
+            <button type="button" aria-expanded={showAllExamples} onClick={() => setShowAllExamples(!showAllExamples)} className="inline-flex items-center gap-1 text-xs font-semibold text-[#dcebd3] hover:underline">
+              {showAllExamples ? "Fewer examples" : "More examples"} <ChevronDown size={13} className={showAllExamples ? "rotate-180" : undefined} />
+            </button>
           </div>
           </>
           )}
@@ -271,7 +272,7 @@ export default function FactCheckerPage({ route }: { route: Route }) {
       </section>
 
       {/* Report */}
-      <div ref={reportRef} className="scroll-mt-32">
+      <div ref={reportRef} className="scroll-mt-[calc(var(--header-h,100px)+1rem)] empty:hidden">
         {mode === "single" ? (
           <>
             {error != null && <ErrorBanner error={error} onRetry={() => run(text)} />}
@@ -289,12 +290,11 @@ export default function FactCheckerPage({ route }: { route: Route }) {
 
       {/* Featured */}
       <section>
-        <div className="mb-4 flex flex-wrap items-end justify-between gap-2">
+        <div className="mb-4 flex flex-wrap items-end justify-between gap-2 border-b border-ink/60 pb-3">
           <div>
-            <div className="text-[11px] font-semibold uppercase tracking-[0.16em] text-turf">The myth board</div>
-            <h2 className="text-xl font-extrabold tracking-tight">Iconic commentator claims, freshly verified</h2>
+            <h2 className="editorial-heading text-[clamp(2rem,3vw,2.7rem)]">The Myth Board</h2>
           </div>
-          <span className="text-xs text-muted">Each verdict is recomputed from the live dataset.</span>
+          <span className="text-xs text-muted">Commentator claims, checked against the live dataset.</span>
         </div>
         <AsyncBlock
           state={featured}
@@ -322,19 +322,19 @@ export default function FactCheckerPage({ route }: { route: Route }) {
                     key={c.claim}
                     onClick={() => showFeatured(c)}
                     className={cx(
-                      "group flex flex-col rounded-2xl border bg-white p-4 text-left transition hover:-translate-y-0.5 hover:shadow-[0_12px_28px_-18px_rgba(15,23,42,0.4)]",
+                      "group flex min-w-0 flex-col rounded-lg border bg-paper p-5 text-left transition hover:border-turf hover:shadow-md",
                       selected ? "border-ink ring-1 ring-ink" : "border-hair",
                     )}
                   >
-                    <div className="mb-3 flex items-center justify-between gap-2">
+                    <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
                       <VerdictBadge verdict={c.verdict} />
                       <span className="num text-[11px] text-muted">
                         n={fmtInt(c.statistics?.sample_size)} {c.statistics?.sample_unit}
                       </span>
                     </div>
-                    <div className="text-[15px] font-bold leading-snug text-ink">“{c.claim}”</div>
+                    <div className="font-editorial text-[23px] font-semibold leading-[1.17] tracking-tight text-ink">“{c.claim}”</div>
                     <div className="mt-2 line-clamp-2 text-[13px] leading-relaxed text-ink-soft">{c.headline}</div>
-                    <div className={cx("mt-auto flex items-center gap-1 pt-3 text-xs font-semibold", s.text)}>
+                    <div className={cx("mt-auto flex items-center gap-1 pt-5 text-xs font-semibold", s.text)}>
                       See the evidence <ArrowRight size={13} className="transition group-hover:translate-x-0.5" />
                     </div>
                   </button>
@@ -413,7 +413,7 @@ function VerdictReport({ r, dim, actions }: { r: FactCheckResult; dim?: boolean;
           </span>
         </div>
         <div className="mt-4 text-[13px] font-medium text-ink-soft">“{r.claim}”</div>
-        <h2 className="mt-1 text-[22px] font-extrabold leading-snug tracking-tight text-ink sm:text-[26px]">{r.headline}</h2>
+        <h2 className="editorial-heading mt-2 max-w-[46ch] text-[clamp(1.65rem,3vw,2.5rem)] text-ink">{r.headline}</h2>
         <p className="mt-2 max-w-4xl text-[14px] leading-relaxed text-ink-soft">{r.explanation}</p>
         {entities.length > 0 && (
           <div className="mt-4 flex flex-wrap items-center gap-1.5">
@@ -437,7 +437,7 @@ function VerdictReport({ r, dim, actions }: { r: FactCheckResult; dim?: boolean;
         )}
       </div>
 
-      <div className="grid gap-6 p-6 lg:grid-cols-[1fr_1.15fr]">
+      <div className="grid gap-5 p-4 sm:p-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)]">
         <div className="space-y-4">
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <StatBox label="Sample" value={fmtInt(st.sample_size)} sub={st.sample_unit} />
@@ -472,10 +472,10 @@ function VerdictReport({ r, dim, actions }: { r: FactCheckResult; dim?: boolean;
             <EmptyState title="No comparison data" hint="This claim type has no split chart." />
           ) : (
             <ResponsiveContainer width="100%" height={Math.max(220, chart.length * 44 + 40)}>
-              <ComposedChart data={chart} layout="vertical" margin={{ top: 4, right: 48, bottom: 4, left: 4 }}>
+              <ComposedChart data={chart} layout="vertical" margin={{ top: 20, right: 49, bottom: 4, left: 0 }}>
                 <CartesianGrid horizontal={false} stroke={C.grid} />
                 <XAxis type="number" {...axisProps} domain={[0, "auto"]} />
-                <YAxis type="category" dataKey="label" width={150} {...axisProps} tick={{ ...axisProps.tick, fontFamily: "Plus Jakarta Sans, sans-serif", fill: C.inkSoft }} />
+                <YAxis type="category" dataKey="label" width="auto" {...axisProps} tick={{ ...axisProps.tick, fontFamily: "Plus Jakarta Sans, sans-serif", fill: C.inkSoft }} />
                 <Tooltip
                   {...tooltipProps}
                   formatter={(v, name) => [fmtNum(Number(v)), name === "value" ? r.chart_metric_label || "Value" : "Baseline"]}
@@ -525,23 +525,23 @@ function CIBar({ metric, lo, hi, color }: { metric: ClaimMetric; lo: number; hi:
   const x = (v: number) => `${((v - a) / (b - a)) * 100}%`;
   return (
     <div className="rounded-xl border border-hair p-4">
-      <div className="mb-3 flex items-center justify-between text-xs">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-1 text-xs">
         <span className="font-semibold text-ink">95% confidence interval · {metric.label}</span>
         <span className="text-muted">Does the interval clear the league line?</span>
       </div>
-      <div className="relative h-10">
+      <div className="ci-ruler relative h-10">
         <div className="absolute inset-x-0 top-1/2 h-px bg-hair" />
         <div className="absolute top-1/2 h-2.5 -translate-y-1/2 rounded-full opacity-30" style={{ left: x(lo), width: `calc(${x(hi)} - ${x(lo)})`, background: color }} />
         {isNum(metric.actual) && <div className="absolute top-1/2 h-4 w-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow" style={{ left: x(metric.actual), background: color }} />}
         {isNum(metric.baseline) && (
           <div className="absolute top-0 h-full -translate-x-1/2 border-l-2 border-dashed border-ink" style={{ left: x(metric.baseline) }}>
-            <span className="absolute -top-4 left-1 whitespace-nowrap text-[10px] font-semibold text-ink">League</span>
+            <span className="absolute -top-1 left-0 -translate-x-1/2 whitespace-nowrap rounded bg-white px-1 text-[10px] font-semibold text-ink">League</span>
           </div>
         )}
       </div>
       <div className="num mt-1 flex justify-between text-[11px] text-muted">
-        <span>{fmtNum(lo)}</span>
-        <span>{fmtNum(hi)}</span>
+        <span>{fmtNum(a)}</span>
+        <span>{fmtNum(b)}</span>
       </div>
     </div>
   );

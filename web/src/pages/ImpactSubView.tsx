@@ -496,7 +496,7 @@ function HistoryAudit() {
           <ResponsiveContainer width="100%" height={300}>
             <ComposedChart data={chartRows} margin={{ top: 8, right: 8, bottom: 0, left: -12 }}>
               <CartesianGrid stroke={C.grid} vertical={false} />
-              <XAxis dataKey="team" {...axisProps} interval={0} />
+              <XAxis dataKey="team" {...axisProps} interval="preserveStartEnd" />
               <YAxis domain={[0, 100]} tickFormatter={(v) => `${v}%`} {...axisProps} />
               <Tooltip {...tooltipProps} formatter={(v) => `${Number(v).toFixed(1)}%`} labelFormatter={(_, p) => (p?.[0]?.payload as { full?: string } | undefined)?.full ?? ""} />
               <Legend wrapperStyle={{ fontSize: 12 }} />

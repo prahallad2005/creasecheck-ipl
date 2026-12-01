@@ -234,12 +234,12 @@ function GroundBody({ d }: { d: GroundDetail }) {
 
   return (
     <>
-      <Card className="relative overflow-hidden">
-        <div className="pointer-events-none absolute -right-10 -top-20 h-56 w-56 rounded-full bg-turf-soft opacity-70 blur-2xl" />
+      <Card className="profile-header relative overflow-hidden">
+
         <div className="relative flex flex-wrap items-start justify-between gap-4">
           <div>
-            <div className="text-[11px] font-semibold uppercase tracking-[0.16em] text-turf">Ground profile</div>
-            <h1 className="mt-1 text-[28px] font-extrabold leading-tight tracking-tight">{name}</h1>
+            <div className="eyebrow">Ground profile</div>
+            <h1 className="editorial-heading mt-1 text-[clamp(2rem,3.5vw,3.1rem)]">{name}</h1>
             <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[13px] text-muted">
               <MapPin size={13} /> {g.city ?? cityParts.join(",").trim()}
               {isNum(g.first_season) && isNum(g.last_season) && (

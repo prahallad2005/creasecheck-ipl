@@ -194,7 +194,7 @@ export function SavantProfileCard({ playerId, role }: { playerId: string; role: 
   const underQualified = isNum(balls) && balls < QUALIFY_BALLS;
 
   return (
-    <Card>
+    <Card className="profile-percentiles">
       <SectionTitle
         icon={<BarChart3 size={16} />}
         title="Savant Percentile Profile"

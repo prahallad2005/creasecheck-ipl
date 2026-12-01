@@ -1,27 +1,28 @@
-# Render Blueprint: one Docker web service with a persistent disk for the database and trained models.
+# Render Blueprint: one Docker web service hosting both the React UI and FastAPI backend.
 #
-# The first deploy builds data/unified/ipl.duckdb and trains the models onto the disk (about 6 minutes);
-# later deploys and restarts find them there and start in seconds. Training needs about 2 GB of memory,
-# so the plan is "standard"; smaller plans run out during the first start.
+# The Docker build pulls the ~10 MB prebuilt IPL database and trained models bundle from the
+# GitHub Release (`data-latest`), so Render Free Tier (512 MB RAM, $0/month, no persistent disk)
+# boots in ~3 seconds with zero startup training overhead.
+# Switch `plan: free` -> `plan: starter` ($7/month) if you want always-on hosting with no idle sleep.
 services:
   - type: web
     name: creasecheck
-    runtime: docker            # Render's current name for the older `env: docker`
+    runtime: docker
     dockerfilePath: ./Dockerfile
     dockerContext: .
-    plan: standard
+    plan: free
     region: singapore
     healthCheckPath: /api/health
     autoDeploy: true
     envVars:
       # Render sets PORT itself; the entrypoint reads it
+      - key: CREASECHECK_DUCKDB_MEM
+        value: "96MB"
+      - key: MALLOC_ARENA_MAX
+        value: "2"
       - key: TYPESAFE_API_KEY
         sync: false            # optional: enter in the dashboard to route claims through Jev
       - key: JEV_API_KEY
         sync: false
       - key: CREASECHECK_REBUILD
-        value: "0"             # set to 1 and redeploy to re-download Cricsheet and retrain
-    disk:
-      name: creasecheck-data
-      mountPath: /app/data
-      sizeGB: 1
+        value: "0"             # set to 1 (on Standard plan) to re-download Cricsheet and retrain at boot

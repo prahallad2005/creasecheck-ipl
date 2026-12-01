@@ -136,12 +136,12 @@ function CareerHeader({ p, role }: { p: PlayerProfile; role: Role }) {
   ].filter(Boolean);
 
   return (
-    <Card className="relative overflow-hidden">
-      <div className="pointer-events-none absolute -right-16 -top-16 h-48 w-48 rounded-full bg-turf-soft opacity-60 blur-2xl" />
+    <Card className="profile-header relative overflow-hidden">
+
       <div className="relative flex flex-wrap items-center gap-4">
-        <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl bg-ink text-xl font-extrabold text-white">{initials(pl.full_name || pl.name)}</div>
+        <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-full border-2 border-[#9db8a5] bg-[#173f36] font-editorial text-2xl font-semibold text-chalk">{initials(pl.full_name || pl.name)}</div>
         <div className="min-w-0 flex-1">
-          <h1 className="text-[26px] font-extrabold leading-tight tracking-tight">{pl.full_name || pl.name}</h1>
+          <h1 className="editorial-heading text-[clamp(2rem,3.5vw,3.1rem)]">{pl.full_name || pl.name}</h1>
           <div className="mt-1 flex flex-wrap items-center gap-1.5">
             {facts.map((f) => (
               <Pill key={String(f)}>{f}</Pill>
@@ -296,7 +296,7 @@ function BowlingTypeSection({ rows }: { rows: BowlingTypeSplitRow[] }) {
             <ResponsiveContainer width="100%" height={240}>
               <BarChart data={data} margin={{ top: 18, right: 8, bottom: 4, left: -12 }}>
                 <CartesianGrid vertical={false} stroke={C.grid} />
-                <XAxis dataKey="bowling_type" {...axisProps} tick={{ ...axisProps.tick, fontSize: 10 }} interval={0} />
+                <XAxis dataKey="bowling_type" {...axisProps} tick={{ ...axisProps.tick, fontSize: 10 }} interval="preserveStartEnd" />
                 <YAxis {...axisProps} />
                 <Tooltip {...tooltipProps} formatter={(v) => [fmtNum(Number(v)), "Strike rate"]} labelFormatter={(l, pl) => `${l} · ${fmtInt(pl?.[0]?.payload?.balls)} balls`} />
                 <Bar dataKey="sr" radius={[6, 6, 0, 0]} barSize={36} isAnimationActive={false}>
@@ -462,7 +462,7 @@ function GroundSection({ rows, role }: { rows: GroundSplitRow[]; role: Role }) {
           <ResponsiveContainer width="100%" height={260}>
             <ComposedChart data={top} margin={{ top: 8, right: 0, bottom: 4, left: -12 }}>
               <CartesianGrid vertical={false} stroke={C.grid} />
-              <XAxis dataKey="short" {...axisProps} tick={{ ...axisProps.tick, fontSize: 10, fontFamily: "Plus Jakarta Sans" }} interval={0} angle={-18} textAnchor="end" height={56} />
+              <XAxis dataKey="short" {...axisProps} tick={{ ...axisProps.tick, fontSize: 10, fontFamily: "Plus Jakarta Sans" }} interval="preserveStartEnd" angle={-18} textAnchor="end" height={56} />
               <YAxis yAxisId="l" {...axisProps} />
               <YAxis yAxisId="r" orientation="right" {...axisProps} />
               <Tooltip {...tooltipProps} labelFormatter={(_, pl) => String(pl?.[0]?.payload?.venue_canonical ?? "")} formatter={(v, n) => [fmtNum(Number(v), n === "main" ? 0 : role === "batting" ? 1 : 2), n === "main" ? (role === "batting" ? "Runs" : "Wickets") : role === "batting" ? "Strike rate" : "Economy"]} />

@@ -31,6 +31,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     UV_PYTHON_DOWNLOADS=never \
     UV_PROJECT_ENVIRONMENT=/app/.venv \
     PATH="/app/.venv/bin:$PATH" \
+    MALLOC_ARENA_MAX=2 \
+    CREASECHECK_DUCKDB_MEM=96MB \
     PORT=8000
 
 WORKDIR /app
@@ -49,6 +51,19 @@ COPY data/models/*.json data/models/
 RUN uv sync --frozen --no-dev
 
 COPY --from=web /app/web/dist web/dist
+
+# Bake the ~10 MB prebuilt IPL DuckDB + trained models release bundle into the image so Render Free
+# Tier (512 MB RAM, no disk) boots in ~3 seconds instead of training for 6 minutes at startup.
+# Override or disable with `--build-arg DATA_BUNDLE_URL=""` to build from Cricsheet at first boot.
+ARG DATA_BUNDLE_URL="https://github.com/prahallad2005/creasecheck-ipl/releases/download/data-latest/creasecheck-data-bundle.tar.gz"
+RUN if [ -n "$DATA_BUNDLE_URL" ]; then \
+      python -c "import io, sys, tarfile, urllib.request; \
+        url = sys.argv[1]; \
+        print('[creasecheck] downloading prebuilt bundle:', url); \
+        data = urllib.request.urlopen(url, timeout=60).read(); \
+        tarfile.open(fileobj=io.BytesIO(data), mode='r:gz').extractall('/app', filter='data'); \
+        print('[creasecheck] unpacked', round(len(data)/1e6, 2), 'MB')" "$DATA_BUNDLE_URL"; \
+    fi
 
 COPY --chmod=755 <<'EOF' /usr/local/bin/creasecheck-start
 #!/bin/sh

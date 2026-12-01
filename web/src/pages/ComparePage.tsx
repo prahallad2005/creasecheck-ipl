@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Bar, BarChart, CartesianGrid, Line, LineChart, PolarAngleAxis, PolarGrid, PolarRadiusAxis, Radar, RadarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { Bar, BarChart, CartesianGrid, Line, LineChart, PolarAngleAxis, PolarGrid, PolarRadiusAxis, Radar, RadarChart, ResponsiveContainer, Text, Tooltip, XAxis, YAxis } from "recharts";
 import { GitCompareArrows, Sparkles, X } from "lucide-react";
 import { RatingBar, fmtWpa } from "../components/ImpactCard";
 import { PercentileGroup } from "../components/PercentileBar";
@@ -178,7 +178,7 @@ function CompareBody({ d, ids }: { d: CompareResponse; ids: string[] }) {
 
   return (
     <div className="space-y-5">
-      <div className={cx("grid gap-4 md:grid-cols-2", players.length >= 3 && "xl:grid-cols-3", players.length === 4 && "2xl:grid-cols-4")}>
+      <div className={cx("grid gap-4 md:grid-cols-2", players.length === 3 && "xl:grid-cols-3", players.length === 4 && "xl:grid-cols-4")}>
         {players.map((p, i) => (
           <DnaCard key={p.player.player_id} p={p} role={d.role} color={colorOf(i)} qualifyBalls={d.dna_basis.qualify_balls} />
         ))}
@@ -226,21 +226,21 @@ function DnaCard({ p, role, color, qualifyBalls }: { p: ComparePlayer; role: Rol
         ];
 
   return (
-    <Card className="relative overflow-hidden">
+    <Card className="@container relative overflow-hidden">
       <div className="absolute inset-x-0 top-0 h-1" style={{ background: color }} />
       <div className="flex items-start gap-3">
         <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-[15px] font-extrabold text-white" style={{ background: color }}>
           {initials(name)}
         </span>
         <div className="min-w-0 flex-1">
-          <a href={href("players", [pl.player_id])} className="block truncate text-[17px] font-extrabold leading-tight tracking-tight text-ink hover:underline" title={`Open ${name}'s profile`}>
+          <a href={href("players", [pl.player_id])} className="block font-editorial text-[23px] font-semibold leading-[1.08] tracking-tight text-ink hover:underline" title={`Open ${name}'s profile`}>
             {name}
           </a>
-          <div className="mt-0.5 truncate text-[12px] text-muted">{[...facts, seasons].filter(Boolean).join(" · ")}</div>
+          <div className="mt-1 text-[12px] leading-snug text-muted">{[...facts, seasons].filter(Boolean).join(" · ")}</div>
         </div>
       </div>
 
-      <div className="mt-4 grid grid-cols-3 gap-x-3 gap-y-3 border-t border-hair pt-4">
+      <div className="mt-4 grid grid-cols-3 gap-x-3 gap-y-3 border-y border-hair py-3">
         {summary.map((s) => (
           <div key={s.label} className="min-w-0">
             <div className="truncate text-[10px] font-semibold uppercase tracking-wider text-muted">{s.label}</div>
@@ -293,7 +293,7 @@ function ImpactStrip({ p, role }: { p: ComparePlayer; role: Role }) {
 
   return (
     <div className="mt-4 rounded-xl border border-hair bg-chalk/60 p-3">
-      <div className="grid grid-cols-4 gap-2">
+      <div className="grid grid-cols-2 gap-2 @[22rem]:grid-cols-4">
         {cells.map((c) => (
           <div key={c.label} className="min-w-0 cursor-help" title={c.help}>
             <div className="truncate text-[9.5px] font-semibold uppercase tracking-wider text-muted">{c.label}</div>
@@ -350,9 +350,11 @@ function RadarSection({ d, players, series }: { d: CompareResponse; players: Com
       />
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] lg:gap-8">
         <ResponsiveContainer width="100%" height={380}>
-          <RadarChart data={data} outerRadius="70%" margin={{ top: 12, right: 32, bottom: 12, left: 32 }}>
+          <RadarChart data={data} outerRadius="63%" margin={{ top: 12, right: 32, bottom: 12, left: 32 }}>
             <PolarGrid stroke={C.grid} />
-            <PolarAngleAxis dataKey="axis" tick={{ fill: C.inkSoft, fontSize: 12, fontFamily: "Plus Jakarta Sans" }} />
+            <PolarAngleAxis dataKey="axis" tick={({ x, y, textAnchor, payload }) => (
+              <Text x={x} y={y} width={64} textAnchor={textAnchor} verticalAnchor="middle" fill={C.inkSoft} fontSize={11}>{String(payload.value)}</Text>
+            )} />
             <PolarRadiusAxis domain={[0, 100]} tickCount={5} angle={90} tick={{ fill: C.muted, fontSize: 10, fontFamily: "JetBrains Mono" }} axisLine={false} />
             <Tooltip
               {...tooltipProps}
@@ -505,7 +507,7 @@ function GroupedBars({ data, series, digits, height = 280 }: { data: Record<stri
     <ResponsiveContainer width="100%" height={height}>
       <BarChart data={data} margin={{ top: 8, right: 8, bottom: 0, left: -12 }} barCategoryGap="22%">
         <CartesianGrid vertical={false} stroke={C.grid} />
-        <XAxis dataKey="cat" {...axisProps} interval={0} tick={{ ...axisProps.tick, fontFamily: "Plus Jakarta Sans", fontSize: 11 }} />
+        <XAxis dataKey="cat" {...axisProps} interval="preserveStartEnd" tick={{ ...axisProps.tick, fontFamily: "Plus Jakarta Sans", fontSize: 11 }} />
         <YAxis {...axisProps} domain={[0, "auto"]} />
         <Tooltip
           {...tooltipProps}

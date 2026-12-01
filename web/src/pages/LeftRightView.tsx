@@ -149,7 +149,7 @@ function EdgeChart({ d }: { d: LeftRightSummary }) {
           <ResponsiveContainer width="100%" height={300}>
             <BarChart data={data} margin={{ top: 8, right: 12, bottom: 4, left: -8 }} barGap={2}>
               <CartesianGrid vertical={false} stroke={C.grid} />
-              <XAxis dataKey="label" interval={0} {...axisProps} tick={{ ...axisProps.tick, fontSize: 10 }} />
+              <XAxis dataKey="label" interval="preserveStartEnd" {...axisProps} tick={{ ...axisProps.tick, fontSize: 10 }} />
               <YAxis domain={[(min: number) => Math.floor((min - 10) / 10) * 10, "auto"]} allowDataOverflow {...axisProps} />
               <Tooltip
                 {...tooltipProps}

@@ -398,8 +398,8 @@ function Results({ d }: { d: RecommendBowlerResponse }) {
 
   return (
     <div className="space-y-5">
-      <Card className="relative overflow-hidden">
-        <div className="pointer-events-none absolute -right-20 -top-20 h-56 w-56 rounded-full bg-turf-soft opacity-50 blur-2xl" />
+      <Card className="profile-header relative overflow-hidden">
+
         <div className="relative flex flex-wrap items-center gap-6">
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-1.5">
@@ -411,7 +411,7 @@ function Results({ d }: { d: RecommendBowlerResponse }) {
               </Pill>
               <Pill>{ms.balls_in_simulated_over} balls simulated</Pill>
             </div>
-            <div className="mt-2 text-[20px] font-extrabold leading-tight text-ink">{batters || "Batters"}</div>
+            <div className="editorial-heading mt-2 text-[clamp(1.7rem,3vw,2.3rem)] text-ink">{batters || "Batters"}</div>
             <div className="num mt-0.5 text-[13px] text-ink-soft">{situation}</div>
           </div>
           <div className="w-full sm:w-72">
@@ -517,7 +517,7 @@ function SwingChart({ recs }: { recs: BowlerRecommendation[] }) {
             <BarChart data={data} layout="vertical" margin={{ top: 4, right: 12, bottom: 0, left: 4 }}>
               <CartesianGrid horizontal={false} stroke={C.grid} />
               <XAxis type="number" {...axisProps} tickFormatter={(v: number) => v.toFixed(1)} />
-              <YAxis type="category" dataKey="name" {...axisProps} width={84} tick={{ ...axisProps.tick, fontSize: 11 }} />
+              <YAxis type="category" dataKey="name" {...axisProps} width={98} tick={{ ...axisProps.tick, fontSize: 11 }} />
               <ReferenceLine x={0} stroke={C.muted} />
               <Tooltip {...tooltipProps} labelFormatter={(_, p) => p?.[0]?.payload?.full ?? ""} formatter={(v) => [`${Number(v) >= 0 ? "+" : ""}${Number(v).toFixed(1)} pts`, "ΔWP"]} />
               <Bar dataKey="swing" radius={4} isAnimationActive={false}>
@@ -534,7 +534,7 @@ function SwingChart({ recs }: { recs: BowlerRecommendation[] }) {
             <BarChart data={data} layout="vertical" margin={{ top: 4, right: 12, bottom: 0, left: 4 }}>
               <CartesianGrid horizontal={false} stroke={C.grid} />
               <XAxis type="number" {...axisProps} domain={[0, "dataMax + 1"]} tickFormatter={(v: number) => v.toFixed(0)} />
-              <YAxis type="category" dataKey="name" {...axisProps} width={84} tick={{ ...axisProps.tick, fontSize: 11 }} />
+              <YAxis type="category" dataKey="name" {...axisProps} width={98} tick={{ ...axisProps.tick, fontSize: 11 }} />
               <Tooltip {...tooltipProps} labelFormatter={(_, p) => p?.[0]?.payload?.full ?? ""} formatter={(v) => [fmtNum(Number(v), 1), "Expected runs"]} />
               <Bar dataKey="runs" radius={4} isAnimationActive={false}>
                 {data.map((d) => (

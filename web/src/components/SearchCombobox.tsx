@@ -43,6 +43,7 @@ export function SearchCombobox({ placeholder, include = ["players", "grounds"], 
   const localRef = useRef<HTMLInputElement>(null);
   const ref = inputRef ?? localRef;
   const listId = useId();
+  const showDropdown = open && q.trim().length >= 2;
   const includeKey = include.join(",");
 
   useClickOutside(wrapRef, useCallback(() => setOpen(false), []));
@@ -96,12 +97,16 @@ export function SearchCombobox({ placeholder, include = ["players", "grounds"], 
     if (e.key === "ArrowDown") {
       e.preventDefault();
       setOpen(true);
-      setActive((a) => Math.min(a + 1, Math.max(hits.length - 1, 0)));
+      const next = Math.min(active + 1, Math.max(hits.length - 1, 0));
+      setActive(next);
+      document.getElementById(listId + "-" + next)?.scrollIntoView({ block: "nearest" });
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
-      setActive((a) => Math.max(a - 1, 0));
+      const next = Math.max(active - 1, 0);
+      setActive(next);
+      document.getElementById(listId + "-" + next)?.scrollIntoView({ block: "nearest" });
     } else if (e.key === "Enter") {
-      if (hits[active]) {
+      if (showDropdown && hits[active]) {
         e.preventDefault();
         choose(hits[active]);
       }
@@ -110,8 +115,6 @@ export function SearchCombobox({ placeholder, include = ["players", "grounds"], 
       ref.current?.blur();
     }
   };
-
-  const showDropdown = open && q.trim().length >= 2;
 
   if (selectedLabel && variant === "picker") {
     return (
@@ -128,14 +131,15 @@ export function SearchCombobox({ placeholder, include = ["players", "grounds"], 
   }
 
   return (
-    <div ref={wrapRef} className="relative w-full">
+    <div ref={wrapRef} className={cx("relative w-full", variant === "global" && "global-search")}>
       <div
         className={cx(
-          "flex items-center gap-2 rounded-lg border bg-white px-2.5 transition",
-          variant === "global" ? "h-10 border-hair focus-within:border-turf focus-within:ring-2 focus-within:ring-turf/15" : "h-9 border-hair focus-within:border-turf focus-within:ring-2 focus-within:ring-turf/15",
+          "relative flex items-center gap-2 rounded-lg border bg-white px-2.5 transition",
+          variant === "global" ? "h-9 border-hair shadow-[inset_0_1px_2px_#172f2310] hover:border-turf/40 focus-within:border-turf focus-within:ring-2 focus-within:ring-turf/15" : "h-9 border-hair focus-within:border-turf focus-within:ring-2 focus-within:ring-turf/15",
         )}
       >
         <Search size={15} className="shrink-0 text-muted" />
+        {variant === "global" && !q && <span aria-hidden="true" className="pointer-events-none absolute left-8 text-[13px] text-muted sm:hidden">Search</span>}
         <input
           ref={ref}
           value={q}
@@ -149,18 +153,20 @@ export function SearchCombobox({ placeholder, include = ["players", "grounds"], 
           placeholder={placeholder}
           className="min-w-0 flex-1 bg-transparent text-[13px] text-ink outline-none placeholder:text-slate-400"
           role="combobox"
+          aria-label={placeholder}
+          aria-activedescendant={showDropdown && hits[active] ? listId + "-" + active : undefined}
           aria-expanded={showDropdown}
           aria-controls={listId}
           aria-autocomplete="list"
         />
         {loading && <LoaderCircle size={14} className="shrink-0 animate-spin text-muted" />}
         {variant === "global" && !loading && (
-          <kbd className="hidden shrink-0 rounded border border-hair bg-chalk px-1.5 py-0.5 font-mono text-[10px] text-muted sm:inline">Ctrl K</kbd>
+          <kbd className="hidden shrink-0 rounded border border-hair bg-chalk px-1.5 py-0.5 font-mono text-[10px] text-muted md:inline">{/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ K" : "Ctrl K"}</kbd>
         )}
       </div>
 
       {showDropdown && (
-        <div id={listId} role="listbox" className="absolute left-0 right-0 top-full z-50 mt-1.5 max-h-[420px] overflow-auto rounded-xl border border-hair bg-white p-1.5 shadow-[0_16px_40px_-16px_rgba(15,23,42,0.35)]">
+        <div id={listId} role="listbox" className="absolute left-0 right-0 top-full z-50 mt-1.5 max-h-[min(60dvh,420px)] overflow-auto rounded-xl border border-hair bg-white p-1.5 shadow-[0_16px_40px_-16px_rgba(15,23,42,0.35)]">
           {failed && <div className="px-3 py-3 text-[13px] text-amber">Search is unavailable while the API starts up.</div>}
           {!failed && !loading && hits.length === 0 && debounced.length >= 2 && <div className="px-3 py-3 text-[13px] text-muted">No {include.join(", ").replace(/, ([^,]*)$/, " or $1")} match “{debounced}”.</div>}
           {hits.map((h, i) => {
@@ -170,12 +176,13 @@ export function SearchCombobox({ placeholder, include = ["players", "grounds"], 
               <div key={hitKey(h)}>
                 {firstOfGroup && <div className="px-2.5 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-[0.14em] text-muted">{GROUP_LABEL[h.kind]}</div>}
                 <button
+                  id={listId + "-" + i}
                   role="option"
                   aria-selected={isActive}
                   onMouseEnter={() => setActive(i)}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => choose(h)}
-                  className={cx("flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left", isActive ? "bg-turf-soft/50" : "hover:bg-chalk")}
+                  className={cx("flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left", isActive ? "bg-turf-soft/75 shadow-[inset_2px_0_0_#0f766e]" : "hover:bg-chalk")}
                 >
                   {h.kind === "player" ? (
                     <>

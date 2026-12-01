@@ -21,7 +21,7 @@ export default function WinProbPage() {
         subtitle="Replay any IPL match through the win-probability model, or set up a match state yourself. The model's out-of-sample scores are at the bottom, so you can judge how far to trust it."
       />
       <MatchReplay />
-      <div className="grid gap-6 xl:grid-cols-[1.1fr_1fr]">
+      <div className="grid gap-6 xl:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
         <Simulator />
         <ModelEvaluation />
       </div>
@@ -42,13 +42,13 @@ function MatchReplay() {
     <Card pad={false} className="overflow-hidden">
       <div className="grid lg:grid-cols-[340px_1fr]">
         <div className="border-b border-hair lg:border-b-0 lg:border-r">
-          <div className="border-b border-hair px-4 py-3">
+          <div className="border-b border-hair bg-chalk px-4 py-3">
             <div className="flex items-center gap-2 text-[15px] font-bold">
               <Activity size={16} className="text-turf" /> Live match replay
             </div>
             <div className="text-xs text-muted">Thrillers, finals and recent seasons first.</div>
           </div>
-          <div className="max-h-[520px] overflow-auto p-2">
+          <div className="max-h-56 overflow-auto p-2 lg:max-h-[520px]">
             <AsyncBlock state={matches} skeleton={<SkeletonRows rows={8} className="p-2" />} isEmpty={(d) => d.matches.length === 0} empty={<EmptyState title="No matches available" />}>
               {(d) => (
                 <ul className="space-y-1">
@@ -123,7 +123,7 @@ function WormChart({ c }: { c: WinCurve }) {
     <div>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h3 className="text-[20px] font-extrabold tracking-tight">
+          <h3 className="editorial-heading text-[clamp(1.7rem,3vw,2.3rem)]">
             <span style={{ color: C.turf }}>{c.team1}</span> <span className="text-muted">vs</span> <span style={{ color: C.amber }}>{c.team2}</span>
           </h3>
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
@@ -318,7 +318,7 @@ function Simulator() {
       {mode === "player" && (
         <PlayerPickers striker={striker} nonStriker={nonStriker} bowlers={bowlers} setStriker={setStriker} setNonStriker={setNonStriker} setBowlers={setBowlers} onPreset={applyPreset} />
       )}
-      <div className="grid gap-6 md:grid-cols-[1fr_240px]">
+      <div className="grid gap-6 md:grid-cols-[minmax(0,1fr)_minmax(0,220px)]">
         <div className="space-y-4">
           <div className="flex flex-wrap items-end gap-3">
             <Field label="Innings">

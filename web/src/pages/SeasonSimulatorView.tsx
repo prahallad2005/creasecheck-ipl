@@ -129,7 +129,7 @@ export default function SeasonSimulatorView() {
         >
           What if Bumrah gets injured for MI?
         </button>
-        <div className="grid gap-3 sm:grid-cols-[1fr_1fr_1fr_auto] sm:items-end">
+        <div className="grid gap-3 sm:grid-cols-2 sm:items-end lg:grid-cols-[1fr_1fr_1fr_auto]">
           <Field label="Team">
             <Select value={team} onChange={(t) => { setTeam(t); setRemove(""); setReplacement(null); }} options={teams} placeholder={squads.data ? "Choose a team" : "Loading…"} />
           </Field>
@@ -237,8 +237,8 @@ function ProbabilityChart({ standings }: { standings: SeasonStanding[] }) {
           <YAxis type="category" dataKey="team" width={52} {...axisProps} />
           <Tooltip {...tooltipProps} formatter={(v) => `${Number(v).toFixed(1)}%`} labelFormatter={(_, p) => (p?.[0]?.payload as { full?: string } | undefined)?.full ?? ""} />
           <Legend wrapperStyle={{ fontSize: 12 }} />
-          <Bar dataKey="Playoffs" fill={C.turfLight} radius={[0, 4, 4, 0]} barSize={12} isAnimationActive={false} />
-          <Bar dataKey="Title" fill={C.amber} radius={[0, 4, 4, 0]} barSize={12} isAnimationActive={false} />
+          <Bar dataKey="Playoffs" fill={C.baseline} radius={[0, 4, 4, 0]} barSize={12} isAnimationActive={false} />
+          <Bar dataKey="Title" fill={C.turf} radius={[0, 4, 4, 0]} barSize={12} isAnimationActive={false} />
         </BarChart>
       </ResponsiveContainer>
     </Card>

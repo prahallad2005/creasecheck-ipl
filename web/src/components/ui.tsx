@@ -12,23 +12,25 @@ export function cx(...parts: (string | false | null | undefined)[]): string {
 export const C = {
   ink: "#0F172A",
   inkSoft: "#334155",
-  muted: "#94A3B8",
-  hair: "#E2E8F0",
-  grid: "#EDEBE4",
+  muted: "#758484",
+  hair: "#D8DED8",
+  grid: "#E7EBE5",
   turf: "#0F766E",
-  turfLight: "#5EAAA0",
-  crimson: "#DC2626",
-  amber: "#D97706",
-  slate: "#64748B",
-  baseline: "#CBD5E1",
+  turfLight: "#75A99D",
+  crimson: "#B73832",
+  amber: "#A06A23",
+  slate: "#58676B",
+  baseline: "#AFC0BB",
   pace: "#0F766E",
   spin: "#B45309",
 };
 
 export const axisProps = {
   stroke: C.muted,
-  tick: { fill: "#64748B", fontSize: 11, fontFamily: "JetBrains Mono, monospace" },
+  tick: { fill: "#58676B", fontSize: 11, fontFamily: "JetBrains Mono, monospace" },
   tickLine: false,
+  tickMargin: 6,
+  minTickGap: 10,
   axisLine: { stroke: C.hair },
 } as const;
 
@@ -36,31 +38,32 @@ export const tooltipProps = {
   contentStyle: {
     background: "#fff",
     border: `1px solid ${C.hair}`,
-    borderRadius: 10,
-    boxShadow: "0 8px 24px -12px rgba(15,23,42,.25)",
+    borderRadius: 6,
+    padding: "9px 12px",
+    boxShadow: "0 5px 18px rgba(27,48,39,.12)",
     fontSize: 12,
     fontFamily: "Plus Jakarta Sans, sans-serif",
   },
   labelStyle: { color: C.ink, fontWeight: 600, marginBottom: 4 },
-  itemStyle: { padding: 0, fontVariantNumeric: "tabular-nums" as const },
+  itemStyle: { padding: 0, fontFamily: "JetBrains Mono, monospace", fontVariantNumeric: "tabular-nums" as const },
   cursor: { fill: "rgba(15,23,42,0.04)" },
 };
 
 // ---------- Layout ----------
 
 export function Card({ children, className, pad = true }: { children: ReactNode; className?: string; pad?: boolean }) {
-  return <div className={cx("rounded-2xl border border-hair/90 bg-paper shadow-[0_1px_2px_rgba(15,23,42,0.04),0_8px_24px_-18px_rgba(15,23,42,0.18)]", pad && "p-5", className)}>{children}</div>;
+  return <div className={cx("min-w-0 rounded-xl border border-hair bg-paper shadow-[0_2px_5px_-3px_#273d3526]", pad && "p-4 sm:p-5", className)}>{children}</div>;
 }
 
 export function SectionTitle({ title, subtitle, icon, right }: { title: string; subtitle?: ReactNode; icon?: ReactNode; right?: ReactNode }) {
   return (
-    <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
-      <div>
-        <h3 className="flex items-center gap-2 text-[15px] font-bold tracking-tight text-ink">
+    <div className="mb-4 flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+      <div className="min-w-0 flex-[1_1_17rem]">
+        <h3 className="flex items-center gap-2 text-[17px] font-bold leading-snug tracking-[-.035em] text-ink">
           {icon && <span className="text-turf">{icon}</span>}
           {title}
         </h3>
-        {subtitle && <p className="mt-0.5 text-[13px] text-muted">{subtitle}</p>}
+        {subtitle && <p className="mt-1 max-w-[92ch] text-[13px] leading-relaxed text-muted">{subtitle}</p>}
       </div>
       {right}
     </div>
@@ -69,10 +72,10 @@ export function SectionTitle({ title, subtitle, icon, right }: { title: string; 
 
 export function PageHeader({ eyebrow, title, subtitle, right }: { eyebrow: string; title: ReactNode; subtitle?: ReactNode; right?: ReactNode }) {
   return (
-    <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
-      <div className="max-w-2xl">
-        <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-[0.16em] text-turf">{eyebrow}</div>
-        <h1 className="text-[28px] font-extrabold leading-tight tracking-tight text-ink sm:text-[32px]">{title}</h1>
+    <div className="mb-6 flex flex-wrap items-end justify-between gap-4 border-b border-hair pb-5">
+      <div className="max-w-3xl">
+        <div className="eyebrow mb-2">{eyebrow}</div>
+        <h1 className="editorial-heading text-[clamp(2rem,4.2vw,3.3rem)] text-ink">{title}</h1>
         {subtitle && <p className="mt-2 text-[15px] leading-relaxed text-ink-soft">{subtitle}</p>}
       </div>
       {right}
@@ -184,7 +187,7 @@ export function Segmented<T extends string | number>({
   size?: "sm" | "md";
 }) {
   return (
-    <div className="inline-flex rounded-lg border border-hair bg-chalk p-0.5" role="radiogroup">
+    <div className="inline-flex max-w-full flex-wrap gap-0.5 rounded-lg border border-hair bg-chalk p-0.5" role="radiogroup">
       {options.map((o) => (
         <button
           key={String(o.value)}
@@ -194,7 +197,7 @@ export function Segmented<T extends string | number>({
           className={cx(
             "rounded-md font-semibold transition-colors",
             size === "sm" ? "px-2.5 py-1 text-xs" : "px-3 py-1.5 text-[13px]",
-            o.value === value ? "bg-ink text-white shadow-sm" : "text-ink-soft hover:text-ink",
+            o.value === value ? "bg-ink text-white shadow-sm" : "text-ink-soft hover:bg-white hover:text-ink",
           )}
         >
           {o.label}
@@ -214,7 +217,7 @@ export function Field({ label, children, className }: { label: string; children:
 }
 
 export const inputCls =
-  "h-9 w-full min-w-0 rounded-lg border border-hair bg-white px-2.5 text-[13px] text-ink outline-none transition focus:border-turf focus:ring-2 focus:ring-turf/15";
+  "h-9 w-full min-w-0 rounded-md border border-hair bg-white px-2.5 hover:border-[#99aaa2] text-[13px] text-ink outline-none transition focus:border-turf focus:ring-2 focus:ring-turf/15";
 
 export function Select({
   value,
@@ -231,7 +234,7 @@ export function Select({
 }) {
   const opts = options.map((o) => (typeof o === "string" ? { value: o, label: o } : o));
   return (
-    <select value={value} onChange={(e) => onChange(e.target.value)} className={cx(inputCls, "pr-7", className)}>
+    <select value={value} onChange={(e) => onChange(e.target.value)} className={cx(inputCls, "cc-select pr-8", className)}>
       {placeholder !== undefined && <option value="">{placeholder}</option>}
       {opts.map((o) => (
         <option key={o.value} value={o.value}>
@@ -249,7 +252,7 @@ export function Pill({ children, tone = "slate", className }: { children: ReactN
     turf: "bg-turf-soft text-turf border-turf/20",
     crimson: "bg-crimson-soft text-crimson border-crimson/20",
     amber: "bg-amber-soft text-amber border-amber/25",
-    slate: "bg-slate-100 text-slate-600 border-slate-200",
+    slate: "bg-[#f3f5f1] text-ink-soft border-hair",
     ink: "bg-ink text-white border-ink",
   };
   return <span className={cx("inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold", tones[tone], className)}>{children}</span>;
@@ -258,10 +261,10 @@ export function Pill({ children, tone = "slate", className }: { children: ReactN
 export function Stat({ label, value, sub, accent }: { label: string; value: ReactNode; sub?: ReactNode; accent?: "turf" | "crimson" | "amber" }) {
   const color = accent === "turf" ? "text-turf" : accent === "crimson" ? "text-crimson" : accent === "amber" ? "text-amber" : "text-ink";
   return (
-    <div className="min-w-0">
-      <div className="truncate text-[11px] font-semibold uppercase tracking-wider text-muted">{label}</div>
-      <div className={cx("num mt-1 text-[22px] font-semibold leading-none", color)}>{value}</div>
-      {sub && <div className="mt-1 truncate text-xs text-muted">{sub}</div>}
+    <div className="stat min-w-0">
+      <div className="text-[10px] font-semibold uppercase tracking-wider text-muted">{label}</div>
+      <div className={cx("num mt-1.5 text-[clamp(1.12rem,1.75vw,1.55rem)] font-semibold leading-tight tracking-tight", color)}>{value}</div>
+      {sub && <div className="mt-1 text-xs leading-snug text-muted">{sub}</div>}
     </div>
   );
 }
@@ -345,27 +348,28 @@ export function DataTable<T>({
 
   return (
     <div className="overflow-auto rounded-xl border border-hair" style={maxHeight ? { maxHeight } : undefined}>
-      <table className="tnum w-full border-collapse text-[13px]">
-        <thead className="sticky top-0 z-[1] bg-chalk">
+      <table className={cx("score-table tnum w-full border-separate border-spacing-0 text-[13px]", dense && "score-table-dense")}>
+        <thead className="sticky top-0 z-[1] bg-[#f1f3ee] shadow-[0_1px_0_#c7d1c9]">
           <tr>
             {columns.map((c) => {
               const active = c.key === sortKey;
               return (
                 <th
                   key={c.key}
-                  onClick={() => toggle(c)}
+                  scope="col"
                   className={cx(
                     "whitespace-nowrap border-b border-hair px-3 py-2.5 text-[11px] font-semibold uppercase tracking-wider text-muted",
                     c.align === "right" ? "text-right" : "text-left",
                     c.sortValue && "cursor-pointer select-none hover:text-ink",
-                    active && "text-ink",
+                    active && "text-turf",
+                    c.className,
                   )}
                   aria-sort={active ? (dir === "asc" ? "ascending" : "descending") : undefined}
                 >
-                  <span className={cx("inline-flex items-center gap-1", c.align === "right" && "flex-row-reverse")}>
+                  {c.sortValue ? <button type="button" onClick={() => toggle(c)} className={cx("inline-flex cursor-pointer items-center gap-1", c.align === "right" && "flex-row-reverse")}>
                     {c.label}
-                    {c.sortValue && (active ? dir === "asc" ? <ChevronUp size={12} /> : <ChevronDown size={12} /> : <ArrowUpDown size={11} className="opacity-40" />)}
-                  </span>
+                    {active ? dir === "asc" ? <ChevronUp size={12} /> : <ChevronDown size={12} /> : <ArrowUpDown size={11} className="opacity-40" />}
+                  </button> : c.label}
                 </th>
               );
             })}
@@ -375,11 +379,15 @@ export function DataTable<T>({
           {sorted.map((r, i) => (
             <tr
               key={rowKey(r, i)}
+              tabIndex={onRowClick ? 0 : undefined}
+              onKeyDown={onRowClick ? (event) => {
+                if (event.key === "Enter" && event.target === event.currentTarget) onRowClick(r);
+              } : undefined}
               onClick={onRowClick ? () => onRowClick(r) : undefined}
-              className={cx("border-b border-hair/70 last:border-0 bg-white", onRowClick && "cursor-pointer hover:bg-turf-soft/30")}
+              className={cx("bg-white even:bg-chalk/45", onRowClick && "cursor-pointer hover:bg-turf-soft/30")}
             >
               {columns.map((c) => (
-                <td key={c.key} className={cx("whitespace-nowrap px-3", dense ? "py-1.5" : "py-2.5", c.align === "right" ? "num text-right" : "text-left", c.className)}>
+                <td key={c.key} className={cx("whitespace-nowrap border-b border-hair/60 px-3", dense ? "py-1.5" : "py-2.5", c.align === "right" ? "num text-right" : "text-left", c.className)}>
                   {c.render(r)}
                 </td>
               ))}

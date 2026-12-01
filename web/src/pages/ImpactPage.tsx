@@ -217,7 +217,7 @@ function EraBody({ rows }: { rows: EraSeason[] }) {
     <div>
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
         <ChartLegend
-          items={[...ERA_LINES.map((l) => ({ label: l.label, color: l.color })), { label: "Avg 1st-innings score", color: "#CBD5E1" }]}
+          items={[...ERA_LINES.map((l) => ({ label: l.label, color: l.color })), { label: "Avg 1st-innings score", color: C.baseline }]}
         />
         {impactSeasons.length > 0 && before.length > 0 && (
           <div className="flex flex-wrap gap-2 text-[11px]">
@@ -228,10 +228,10 @@ function EraBody({ rows }: { rows: EraSeason[] }) {
         )}
       </div>
       <ResponsiveContainer width="100%" height={320}>
-        <ComposedChart data={data} margin={{ top: 12, right: 4, bottom: 0, left: -14 }}>
+        <ComposedChart data={data} margin={{ top: 18, right: 8, bottom: 0, left: 4 }}>
           <CartesianGrid vertical={false} stroke={C.grid} />
           <XAxis dataKey="season" {...axisProps} tick={{ ...axisProps.tick, fontSize: 10 }} interval="preserveStartEnd" />
-          <YAxis yAxisId="rpo" {...axisProps} domain={["dataMin - 0.5", "dataMax + 0.5"]} tickFormatter={(v: number) => v.toFixed(0)} />
+          <YAxis yAxisId="rpo" width="auto" {...axisProps} domain={["dataMin - 0.5", "dataMax + 0.5"]} tickFormatter={(v: number) => v.toFixed(0)} />
           <YAxis yAxisId="score" orientation="right" {...axisProps} domain={[100, "dataMax + 10"]} tickFormatter={(v: number) => v.toFixed(0)} width={36} />
           {impactSeasons.length > 0 && (
             <ReferenceArea
@@ -243,7 +243,7 @@ function EraBody({ rows }: { rows: EraSeason[] }) {
               stroke={C.amber}
               strokeOpacity={0.35}
               strokeDasharray="4 3"
-              label={{ value: "Impact Player era", position: "insideTop", fill: C.amber, fontSize: 11, fontWeight: 600 }}
+              label={{ value: "Impact era", position: "insideTopRight", fill: C.amber, fontSize: 11, fontWeight: 600 }}
             />
           )}
           <Tooltip
@@ -251,7 +251,7 @@ function EraBody({ rows }: { rows: EraSeason[] }) {
             formatter={(v, name) => [name === "Avg 1st-innings score" ? fmtNum(Number(v), 0) : fmtNum(Number(v), 2), String(name)]}
             labelFormatter={(l) => `IPL ${l}${Number(l) >= IMPACT_ERA_START ? " · Impact Player era" : ""}`}
           />
-          <Bar yAxisId="score" dataKey="avg_first_innings" name="Avg 1st-innings score" fill="#CBD5E1" fillOpacity={0.55} radius={[3, 3, 0, 0]} isAnimationActive={false} />
+          <Bar yAxisId="score" dataKey="avg_first_innings" name="Avg 1st-innings score" fill={C.baseline} fillOpacity={0.6} radius={[3, 3, 0, 0]} isAnimationActive={false} />
           {ERA_LINES.map((l) => (
             <Line
               key={l.key}

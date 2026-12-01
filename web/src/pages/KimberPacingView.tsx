@@ -153,11 +153,15 @@ function QuadrantScatter({ rows, highlight }: { rows: PacingRow[]; highlight: Ki
   // Symmetric domains keep the zero lines through the middle, so each quadrant gets a fair corner.
   const xMax = Math.ceil(Math.max(2, ...points.map((r) => Math.abs(r.true_dot_delta as number))) + 0.5);
   const yMax = Math.ceil(Math.max(2, ...points.map((r) => Math.abs(r.true_boundary_delta as number))) + 0.5);
-  const corner = "pointer-events-none absolute text-[11px] font-bold uppercase tracking-wider";
+  const corner = "pointer-events-none text-[10px] font-bold uppercase tracking-wide sm:text-[11px]";
   return (
-    <div className="relative">
-      <ResponsiveContainer width="100%" height={440}>
-        <ScatterChart margin={{ top: 24, right: 20, bottom: 24, left: 8 }}>
+    <div className="quadrant-plot">
+      <div className="quadrant-labels">
+        <span className={corner} style={{ color: C.amber }}>↖ Power Hitters</span>
+        <span className={corner} style={{ color: C.turf }}>Elite Destroyers ↗</span>
+      </div>
+      <ResponsiveContainer width="100%" height={365}>
+        <ScatterChart margin={{ top: 12, right: 15, bottom: 0, left: 0 }}>
           <CartesianGrid stroke={C.grid} />
           <XAxis
             type="number"
@@ -167,7 +171,7 @@ function QuadrantScatter({ rows, highlight }: { rows: PacingRow[]; highlight: Ki
             domain={[-xMax, xMax]}
             tickFormatter={(v) => fmtSigned(Number(v), 0)}
             {...axisProps}
-            label={{ value: "← more dots than par · True Dot % · fewer dots →", position: "insideBottom", offset: -14, fill: C.slate, fontSize: 11 }}
+
           />
           <YAxis
             type="number"
@@ -195,10 +199,11 @@ function QuadrantScatter({ rows, highlight }: { rows: PacingRow[]; highlight: Ki
           </Scatter>
         </ScatterChart>
       </ResponsiveContainer>
-      <span className={cx(corner, "right-6 top-1")} style={{ color: C.turf }}>Elite Destroyers ↗</span>
-      <span className={cx(corner, "left-16 top-1")} style={{ color: C.amber }}>↖ Power Hitters</span>
-      <span className={cx(corner, "bottom-12 right-6")} style={{ color: "#2563EB" }}>Strike Rotators ↘</span>
-      <span className={cx(corner, "bottom-12 left-16")} style={{ color: C.crimson }}>↙ Anchors / Below Par</span>
+      <div className="quadrant-labels">
+        <span className={corner} style={{ color: C.crimson }}>↙ Anchors / Below Par</span>
+        <span className={corner} style={{ color: "#2563EB" }}>Strike Rotators ↘</span>
+      </div>
+      <div className="mt-2 text-center text-xs text-muted">← More dots than par · True Dot % · Fewer dots →</div>
     </div>
   );
 }

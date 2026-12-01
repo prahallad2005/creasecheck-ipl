@@ -1,6 +1,7 @@
 @import "tailwindcss";
 
 @theme {
+  --font-editorial: "Source Serif 4", Georgia, serif;
   --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 
@@ -8,15 +9,15 @@
   --color-paper: #ffffff;
   --color-ink: #0f172a;
   --color-ink-soft: #334155;
-  --color-muted: #64748b;
-  --color-hair: #e2e8f0;
+  --color-muted: #58676b;
+  --color-hair: #d8ded8;
   --color-turf: #0f766e;
-  --color-turf-soft: #ccfbf1;
-  --color-crimson: #dc2626;
-  --color-crimson-soft: #fee2e2;
-  --color-amber: #d97706;
-  --color-amber-soft: #fef3c7;
-  --color-slate-chip: #e2e8f0;
+  --color-turf-soft: #def0e8;
+  --color-crimson: #b73832;
+  --color-crimson-soft: #fae9e5;
+  --color-amber: #946017;
+  --color-amber-soft: #f8edd6;
+  --color-slate-chip: #d8ded8;
 }
 
 html,
@@ -48,11 +49,7 @@ body {
   border-radius: 6px;
 }
 
-.recharts-wrapper:focus,
-.recharts-surface:focus,
-.recharts-wrapper *:focus {
-  outline: none;
-}
+.recharts-surface:focus-visible { outline: 2px solid var(--color-turf); outline-offset: -2px; }
 
 input[type="range"] {
   accent-color: var(--color-turf);
@@ -141,3 +138,119 @@ button:focus-visible,
 .recharts-cartesian-axis-tick text {
   font-variant-numeric: tabular-nums;
 }
+
+body {
+  font-variant-numeric: tabular-nums;
+}
+
+.editorial-heading {
+  font-family: var(--font-editorial);
+  font-weight: 500;
+  letter-spacing: -.045em;
+  line-height: 1.06;
+  text-wrap: balance;
+}
+
+.eyebrow {
+  display: flex;
+  align-items: center;
+  gap: .55rem;
+  font: 600 .65rem/1.4 var(--font-mono);
+  text-transform: uppercase;
+  letter-spacing: .14em;
+  color: var(--color-turf);
+}
+
+.eyebrow::before {
+  content: "";
+  width: 1.4rem;
+  height: 2px;
+  background: currentColor;
+}
+
+.brand-mark {
+  box-shadow: inset 0 -3px 0 #476354;
+}
+
+@media (max-width: 39.99rem) {
+  .global-search { position: static; }
+  .global-search input::placeholder { color: transparent; }
+  .global-search [role="listbox"] { inset-inline: 1rem; margin-top: 0; }
+}
+
+.claim-desk {
+  border: 1px solid #264a42;
+  background: linear-gradient(112deg, #132b29, #153f35 72%, #204e3e);
+}
+
+.claim-workbench {
+  padding: clamp(1.35rem, 3.3vw, 3.1rem);
+}
+
+.desk-headline {
+  margin-top: .85rem;
+  font-size: clamp(2.75rem, 5.4vw, 5rem);
+  line-height: .99;
+  color: #faf8eb;
+}
+
+.desk-headline em { color: #cfdfb6; }
+.desk-kicker { font-family: var(--font-mono); }
+.claim-input { box-shadow: 0 5px 18px #0b211f33; }
+.claim-input:focus-within { outline: 2px solid #c8dfab; outline-offset: 3px; }
+
+.pitch-illustration {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 39%;
+  height: 100%;
+  pointer-events: none;
+}
+
+@media (min-width: 54rem) {
+  .claim-workbench { width: 65%; }
+}
+
+@media (max-width: 53.99rem) {
+  .pitch-illustration { inset: -1rem -1rem auto auto; width: 40%; height: auto; opacity: .3; }
+}
+
+@media (max-width: 35rem) {
+  .pitch-illustration { width: 47%; opacity: .16; }
+}
+
+.ci-ruler {
+  background: repeating-linear-gradient(to right, #bdc8bf 0 1px, transparent 1px 5%) left center / 100% 5px no-repeat;
+}
+
+.profile-header {
+  border-top: 3px solid var(--color-turf);
+  background-image: linear-gradient(110deg, white 56%, #f1f5ed);
+}
+
+.profile-percentiles { border-top: 3px solid var(--color-turf); }
+.quadrant-labels {
+  display: flex;
+  justify-content: space-between;
+  align-items: end;
+  gap: .75rem;
+  margin-inline: clamp(.25rem, 3vw, 3.5rem) 1rem;
+}
+.quadrant-labels :last-child { text-align: right; }
+.grid > .stat { border-inline-start: 2px solid var(--color-hair); padding-inline-start: .65rem; }
+.score-table-dense :is(th, td) { padding-inline: .55rem; }
+.score-table th button:focus-visible { outline-offset: 1px; }
+.score-table tbody tr:last-child td { border-bottom: 0; }
+.score-table tbody tr:focus-within { background-color: var(--color-turf-soft); }
+.cc-select {
+  appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 16 16'%3E%3Cpath d='m4 6 4 4 4-4' fill='none' stroke='%23445950' stroke-width='1.5'/%3E%3C/svg%3E");
+  background-position: right .6rem center;
+  background-repeat: no-repeat;
+}
+@media (forced-colors: active) { .cc-select { appearance: auto; background-image: none; } }
+
+.recharts-tooltip-item-list { font-variant-numeric: tabular-nums; }
+.recharts-legend-wrapper { color: var(--color-ink-soft); }
+button:enabled, select { cursor: pointer; }
+button:disabled { cursor: default; }
