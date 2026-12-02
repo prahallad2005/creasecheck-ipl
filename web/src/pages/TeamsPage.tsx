@@ -83,7 +83,7 @@ function TeamDirectory() {
   return (
     <div className="space-y-5">
       <PageHeader eyebrow="Teams" title="IPL franchises" subtitle="Compare how franchises score, defend and win." compact />
-      <TeamPowerQuadrant compact={false} showTable={false} onSelectTeam={team => navigate("teams", [team])} />
+      <TeamPowerQuadrant initialMode="season" onSelectTeam={team => navigate("teams", [team])} />
       <AsyncBlock
         state={teams}
         skeleton={

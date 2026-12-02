@@ -4,6 +4,8 @@ import hashlib
 import importlib.util
 import json
 import sys
+from copy import deepcopy
+from time import perf_counter
 from unittest.mock import Mock
 
 import pytest
@@ -338,6 +340,10 @@ def test_auction_pool(client, squads):
 
 def test_team_power_tiers(client, squads):
     result = body(client.get(POWER_TIERS))
+    assert result == body(client.get(POWER_TIERS, params={"era": "impact_sub"}))
+    assert (result["mode"], result["window_label"], result["season_from"], result["season_to"]) == (
+        "era", "Impact Sub 2023–26", 2023, 2026,
+    )
     rows = result["teams"]
     assert result["era"] == "impact_sub" and result["total"] == len(rows) == 10
     assert {row["team"] for row in rows} == set(squads)
@@ -360,7 +366,77 @@ def test_team_power_tiers(client, squads):
         ))
     all_time = body(client.get(POWER_TIERS, params={"era": "all_time"}))
     assert all_time["total"] > result["total"] and all(row["matches"] >= 20 for row in all_time["teams"])
+    assert (all_time["era"], all_time["mode"], all_time["window_label"], all_time["season_from"], all_time["season_to"]) == (
+        "all_time", "era", "All-Time (20+ matches)", 2008, 2026,
+    )
+    for era in (result, all_time):
+        assert era["season"] is era["cycle"] is era["champion"] is None
+        assert all(not row["is_champion"] and row["prev_net_rpo"] is None for row in era["teams"])
     assert body(client.get(POWER_TIERS, params={"era": "unknown"}), 422)["detail"]
+
+
+def test_team_power_tiers_season_and_phase_deltas(client):
+    result = body(client.get(POWER_TIERS, params={"season": 2026, "cycle": "ignored", "era": "all_time"}))
+    assert (result["mode"], result["season"], result["cycle"], result["window_label"]) == ("season", 2026, None, "IPL 2026")
+    assert result["season_from"] == result["season_to"] == 2026
+    assert result["available_seasons"] == list(range(2026, 2007, -1))
+    assert result["champion"] == RCB
+    assert [row["team"] for row in result["teams"] if row["is_champion"]] == [RCB]
+    assert sum(row["matches"] for row in result["teams"]) == 2 * db.query_one(
+        "SELECT count(*) AS total FROM matches WHERE season = 2026"
+    )["total"]
+
+    previous = body(client.get(POWER_TIERS, params={"season": 2025}))
+    by_team = {row["team"]: row for row in previous["teams"]}
+    for row in result["teams"]:
+        prior = by_team[row["team"]]
+        assert row["prev_net_rpo"] == prior["net_rpo"]
+        overall = round(row["net_rpo"] - prior["net_rpo"], 4)
+        assert row["yoy_net_rpo_delta"] == row["yoy_delta_by_phase"]["overall"] == overall
+        assert set(row["yoy_delta_by_phase"]) == {"overall", "powerplay", "middle", "death"}
+        for phase in ("powerplay", "middle", "death"):
+            bat, bowl = f"{phase}_rpo", f"{phase}_econ"
+            assert row["yoy_delta_by_phase"][phase] == round((row[bat] - row[bowl]) - (prior[bat] - prior[bowl]), 4)
+
+
+@pytest.mark.parametrize("season,without_previous", [(2008, None), (2018, {CSK, "Rajasthan Royals"})])
+def test_team_power_tiers_missing_previous_season(client, season, without_previous):
+    result = body(client.get(POWER_TIERS, params={"season": season}))
+    assert result["teams"]
+    missing = {row["team"] for row in result["teams"] if row["prev_net_rpo"] is None}
+    assert missing == (without_previous if without_previous is not None else {row["team"] for row in result["teams"]})
+    for row in result["teams"]:
+        if row["team"] in missing:
+            assert row["yoy_net_rpo_delta"] is None
+            assert set(row["yoy_delta_by_phase"].values()) == {None}
+
+
+@pytest.mark.parametrize("start,end,label", [
+    (2025, 2026, "2025–26 Mega Cycle"),
+    (2022, 2024, "2022–24 Mega Cycle"),
+    (2018, 2021, "2018–21 Mega Cycle"),
+    (2014, 2017, "2014–17 Mega Cycle"),
+    (2011, 2013, "2011–13 Mega Cycle"),
+    (2008, 2010, "2008–10 Inaugural Cycle"),
+])
+def test_team_power_tiers_auction_cycle(client, start, end, label):
+    key = f"{start}-{end}"
+    result = body(client.get(POWER_TIERS, params={"cycle": key, "era": "all_time"}))
+    assert (result["mode"], result["season"], result["cycle"], result["champion"]) == ("cycle", None, key, None)
+    assert (result["season_from"], result["season_to"], result["window_label"]) == (start, end, label)
+    assert len(result["cycles"]) == 6
+    assert {"key": key, "label": label, "season_from": start, "season_to": end} in result["cycles"]
+    assert sum(row["matches"] for row in result["teams"]) == 2 * db.query_one(
+        "SELECT count(*) AS total FROM matches WHERE season BETWEEN ? AND ?", [start, end]
+    )["total"]
+    assert all(not row["is_champion"] and row["yoy_net_rpo_delta"] is None for row in result["teams"])
+    assert len({row["short_name"] for row in result["teams"]}) == result["total"]
+    assert all(row["color"] != "#64748b" for row in result["teams"])
+
+
+@pytest.mark.parametrize("params", [{"season": 2007}, {"season": 2027}, {"season": "invalid"}, {"cycle": "2023-2026"}])
+def test_team_power_tiers_rejects_invalid_windows(client, params):
+    assert body(client.get(POWER_TIERS, params=params), 400)["detail"]
 
 
 def test_moneyball_age_curves(client):
@@ -437,6 +513,7 @@ def test_custom_season_xi(client, squads):
     result = body(client.post(SEASON, json=request))
     assert result["overrides_applied"] == {"team": MI, "custom_xi_ids": xi}
     assert len(result["standings"]) == 10 and len(result["baseline_comparison"]) == 10
+    _check_bracket_probabilities(result)
     changed = next(row for row in result["standings"] if row["team"] == MI)
     assert [player["player_id"] for player in changed["key_xi"]] == xi
     for custom, status in ((xi[:-1], 400), (xi[:-1] + [xi[0]], 400), (xi[:-1] + [UNKNOWN], 404)):
@@ -451,6 +528,7 @@ def test_season_baseline_and_bumrah_injury(client):
     assert baseline["overrides_applied"] is None and len(baseline["standings"]) == 10
     assert sum(row["title_prob"] for row in baseline["standings"]) == pytest.approx(1)
     assert sum(row["playoff_prob"] for row in baseline["standings"]) == pytest.approx(4)
+    _check_bracket_probabilities(baseline)
 
     result = body(client.post(SEASON, json={"overrides": {"team": MI, "remove_player_id": BUMRAH}}))
     applied = result["overrides_applied"]
@@ -462,6 +540,172 @@ def test_season_baseline_and_bumrah_injury(client):
     before = next(row for row in baseline["standings"] if row["team"] == MI)
     assert comparison["avg_wins_delta"] == pytest.approx(mumbai["avg_wins"] - before["avg_wins"], abs=1e-6)
     assert comparison["avg_wins_delta"] < 0
+
+
+def _check_bracket_probabilities(result):
+    positions = result["position_probs"]
+    standings = {row["team"]: row for row in result["standings"]}
+    assert positions.keys() == standings.keys()
+    for team, probs in positions.items():
+        assert len(probs) == 10 and sum(probs) == pytest.approx(1)
+        assert sum(probs[:2]) == pytest.approx(standings[team]["top2_prob"])
+        assert sum(probs[:4]) == pytest.approx(standings[team]["playoff_prob"])
+    assert [sum(column) for column in zip(*positions.values())] == pytest.approx([1.0] * 10)
+    bracket = result["bracket_odds"]
+    assert set(bracket) == {"q1", "eliminator", "q2", "final", "champion"}
+    for rows in bracket.values():
+        assert len(rows) == 4 and len({row["team"] for row in rows}) == 4
+        assert rows == sorted(rows, key=lambda row: (-row["prob"], row["team"]))
+        assert all(0 <= row["prob"] <= 1 for row in rows)
+    for stage, metric in (("q1", "top2_prob"), ("final", "final_prob"), ("champion", "title_prob")):
+        assert all(row["prob"] == standings[row["team"]][metric] for row in bracket[stage])
+    assert all(row["prob"] == pytest.approx(sum(positions[row["team"]][2:4])) for row in bracket["eliminator"])
+
+
+def test_real_cached_season_bracket_never_loads_models(monkeypatch):
+    registry = model_registry.ModelRegistry()
+    monkeypatch.setattr(main, "registry", registry)
+    load = Mock(side_effect=AssertionError("The bundled season baseline loaded a model"))
+    monkeypatch.setattr(registry, "_load", load)
+    with TestClient(main.app) as client:
+        result = body(client.post(SEASON, json={}))
+        _check_bracket_probabilities(result)
+    load.assert_not_called()
+
+
+def test_season_save_lifecycle_and_replay(client, squads):
+    routes = f"{SEASON}/save"
+    initial = body(client.post(f"{routes}/init", json={"user_team": "mi"}))
+    assert initial["schema_version"] == 1 and initial["user_team"] == MI
+    assert initial["next_fixture_index"] == 0 and initial["completed_fixtures"] == []
+    assert [row["fixture_index"] for row in initial["fixtures"]] == list(range(74))
+    assert all(row["home"] is None and row["away"] is None for row in initial["fixtures"][-4:])
+    assert [row["stage"] for row in initial["fixtures"][-4:]] == ["Qualifier 1", "Eliminator", "Qualifier 2", "Final"]
+    assert body(client.post(f"{routes}/fixture", json={"save": initial, "fixture_index": 0}), 400)["detail"]
+
+    after_one = body(client.post(f"{routes}/advance", json={"save": initial}))
+    assert after_one["next_fixture_index"] == len(after_one["completed_fixtures"]) == 1
+    assert sum(row["P"] for row in after_one["standings"]) == 2
+    complete = body(client.post(f"{routes}/advance", json={"save": after_one, "count": 73}))
+    start = perf_counter()
+    one_click = body(client.post(f"{routes}/advance", json={"save": initial, "count": 74}))
+    elapsed = perf_counter() - start
+    assert elapsed < 3, f"Full Season Save advance took {elapsed:.3f} s"
+    assert one_click == complete
+    assert complete["next_fixture_index"] == len(complete["completed_fixtures"]) == 74
+    assert body(client.post(f"{routes}/advance", json={"save": complete, "count": 5})) == complete
+
+    standings = complete["standings"]
+    assert set(row["team"] for row in standings) == set(squads)
+    for row in standings:
+        assert row["P"] == row["W"] + row["L"] + row["NR"] + row["T"] == 14
+        assert row["Pts"] == 2 * row["W"] + row["NR"] + row["T"]
+        assert len(row["form"]) == 5 and set(row["form"]) <= {"W", "L", "T", "NR"}
+        assert row["NRR"] == pytest.approx(6 * (row["runs_for"] / row["balls_for"] - row["runs_against"] / row["balls_against"]))
+    assert sum(row["Pts"] for row in standings) == 140
+    assert [row["qualified"] for row in standings] == [True] * 4 + [False] * 6
+    bracket = complete["playoffs"]
+    a, b, c, d = (row["team"] for row in standings[:4])
+    assert (bracket["q1"]["home"], bracket["q1"]["away"]) == (a, b)
+    assert (bracket["eliminator"]["home"], bracket["eliminator"]["away"]) == (c, d)
+    assert {bracket["q2"]["home"], bracket["q1"]["winner"]} == {a, b}
+    assert bracket["q2"]["away"] == bracket["eliminator"]["winner"]
+    assert (bracket["final"]["home"], bracket["final"]["away"]) == (bracket["q1"]["winner"], bracket["q2"]["winner"])
+    assert complete["champion"] == bracket["final"]["winner"]
+
+    awards = complete["awards"]
+    for kind, metric in (("orange_cap", "runs"), ("purple_cap", "wickets"), ("mvp", "total_wpa")):
+        assert len(awards[kind]) == 10
+        assert [row[metric] for row in awards[kind]] == sorted((row[metric] for row in awards[kind]), reverse=True)
+        assert awards[kind][0]["rank"] == 1
+        assert awards[kind][0]["joint_leader"] == (awards[kind][1]["rank"] == 1)
+    xi = awards["team_of_tournament"]
+    assert len(xi) == len({row["player_id"] for row in xi}) == 11
+    assert [row["batting_position"] for row in xi] == list(range(1, 12))
+    assert any(row["is_keeper"] for row in xi) and sum(row["can_bowl"] for row in xi) >= 5
+    assert sum(row["is_overseas"] for row in xi) <= 4
+
+    rained_out = next(row for row in complete["completed_fixtures"] if row["no_result"])
+    assert sum(row["NR"] for row in standings) == 2 * sum(row["no_result"] for row in complete["completed_fixtures"])
+    for fixture in (0, rained_out["fixture_index"], 73):
+        summary = complete["completed_fixtures"][fixture]
+        assert "overs" not in summary and "scorecards" not in summary
+        replay = body(client.post(f"{routes}/fixture", json={"save": complete, "fixture_index": fixture}))
+        assert replay["team1_name"] == summary["home"] and replay["team2_name"] == summary["away"]
+        assert replay["result"]["team1_score_str"] == summary["home_score"]
+        assert replay["result"]["team2_score_str"] == summary["away_score"]
+        if summary["no_result"]:
+            assert replay["result"]["winner"] == "no_result" and replay["scorecards"] is None
+        else:
+            assert replay["player_of_the_match"]["full_name"] == summary["motm_name"]
+            assert replay["player_of_the_match"]["rating"] == summary["motm_rating"]
+            assert replay["overs"] and replay["momentum"] and replay["scorecards"]
+
+
+@pytest.mark.parametrize("seed", [2026, 2028, 99, 42, 100])
+def test_season_tournament_xi_balances_roles_and_represents_cap_races(client, seed):
+    routes = f"{SEASON}/save"
+    initial = body(client.post(f"{routes}/init", json={"seed": seed}))
+    save = body(client.post(f"{routes}/advance", json={"save": initial, "count": 74}))
+    awards = save["awards"]
+    xi = awards["team_of_tournament"]
+    selected = {row["player_id"] for row in xi}
+
+    assert len(xi) == len(selected) == 11
+    assert sum(row["role"] == "Batter" for row in xi) >= 4
+    assert sum(row["role"] == "Bowler" for row in xi) <= 5
+    assert sum(row["is_overseas"] for row in xi) <= 4
+    assert any(row["is_keeper"] for row in xi)
+    assert sum(row["can_bowl"] for row in xi) >= 5
+    assert [row["batting_position"] for row in xi] == list(range(1, 12))
+    assert all(row["role"] != "Bowler" for row in xi[:6])
+    assert all(row["role"] != "Batter" for row in xi[6:])
+
+    def batting_order(row):
+        total = save["player_totals"][f'{row["team"]}:{row["player_id"]}']
+        innings = total["batting_innings"]
+        return total["batting_slots"] / innings if innings else 12, -total["runs"], row["player_id"]
+
+    assert xi[:6] == sorted(xi[:6], key=batting_order)
+    assert xi[6:] == sorted(xi[6:], key=batting_order)
+
+    orange_top_five = awards["orange_cap"][:5]
+    purple_top_five = awards["purple_cap"][:5]
+    assert any(row["rank"] == 1 and row["player_id"] in selected for row in orange_top_five)
+    assert sum(row["player_id"] in selected for row in orange_top_five) >= 3
+    assert sum(row["player_id"] in selected for row in purple_top_five) >= 2
+
+
+def test_season_save_replays_a_custom_xi(client, squads):
+    league = f"{SEASON}/save"
+    xi = squads[MI]["xi_ids"].copy()
+    xi[0], xi[1] = xi[1], xi[0]
+    override = {"team": MI, "custom_xi_ids": xi}
+    initial = body(client.post(f"{league}/init", json={"overrides": override}))
+    assert initial["overrides_applied"] == override
+    fixture = next(row for row in initial["fixtures"] if row["home"] == MI or row["away"] == MI)
+    i = fixture["fixture_index"]
+    advanced = body(client.post(f"{league}/advance", json={"save": initial, "count": i + 1}))
+    replay = body(client.post(f"{league}/fixture", json={"save": advanced, "fixture_index": i}))
+    team = "team1" if fixture["home"] == MI else "team2"
+    assert [row["player_id"] for row in replay["scorecards"][team]["batting"]] == xi
+    broken = initial | {"schema_version": 99}
+    assert body(client.post(f"{league}/advance", json={"save": broken}), 400)["detail"]
+    assert body(client.post(f"{league}/init", json={"user_team": "unknown"}), 400)["detail"]
+
+
+def test_season_save_replay_discloses_seeded_playoff_tiebreak(client, monkeypatch):
+    season = main.registry.get("season")
+    initial = season.init_season_save(2026)
+    state = season.advance_season_save(initial, 70)
+    mock_match = {"result": {"winner": "tie", "winner_name": None}}
+    monkeypatch.setattr(season.ball_model, "_play_matchday", lambda *args, **kwargs: deepcopy(mock_match))
+    fixture = state["fixtures"][70]
+    first = season._save_match(state, fixture, season.squads, {}, full=True)
+    assert first == season._save_match(state, fixture, season.squads, {}, full=True)
+    assert first["result"]["winner"] == "tie"
+    assert first["playoff_tiebreak"]["winner_name"] in {fixture["home"], fixture["away"]}
+    assert first["playoff_tiebreak"]["method"] == "seeded_coin_flip"
 
 
 @pytest.mark.parametrize("payload,status", [
@@ -488,7 +732,8 @@ def precomputed_artifacts(monkeypatch, tmp_path):
         "rosters_sha256": hashlib.sha256(rosters.read_bytes()).hexdigest(),
     }
     claims = [{"claim": f"Claim {i}", "verdict": "true"} for i in range(12)]
-    simulation = {"n_seasons": 300, "era": "impact_sub", "seed": 42, "standings": []}
+    simulation = {"n_seasons": 300, "era": "impact_sub", "seed": 42, "standings": [],
+                  "position_probs": {}, "bracket_odds": {}}
     (model_dir / "featured_claims.json").write_text(json.dumps(metadata | {"claims": claims}), encoding="utf-8")
     (model_dir / "season_baseline.json").write_text(json.dumps(metadata | {"simulation": simulation}), encoding="utf-8")
     monkeypatch.setattr(model_registry, "MODEL_DIR", model_dir)

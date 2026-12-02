@@ -25,6 +25,11 @@ import type {
   RosterEvalResponse,
   SimulateSeasonRequest,
   SimulateSeasonResponse,
+  SeasonSave,
+  SeasonSaveInitRequest,
+  SeasonSaveAdvanceRequest,
+  SeasonSaveFixtureRequest,
+  SeasonSaveFixtureResponse,
   SquadGapsRequest,
   SquadGapsResponse,
   CompareParams,
@@ -59,6 +64,8 @@ import type {
   SearchResponse,
   SimulateMatchRequest,
   SimulateMatchResponse,
+  SimulateMatchdayRequest,
+  SimulateMatchdayResponse,
   SimulatorPresetsResponse,
   TeamDetail,
   TeamListResponse,
@@ -307,6 +314,9 @@ export const api = {
 
   simulateMatch: (body: SimulateMatchRequest, signal?: AbortSignal) => request<SimulateMatchResponse>("/api/simulator/match", post(body, signal)),
 
+  simulateMatchday: (body: SimulateMatchdayRequest, signal?: AbortSignal) =>
+    request<SimulateMatchdayResponse>("/api/simulator/matchday", post(body, signal)),
+
   optimizeEntryPoint: (body: EntryPointRequest, signal?: AbortSignal) => request<EntryPointResponse>("/api/simulator/entry-point", post(body, signal)),
 
   winProbPlayerAware: (body: PlayerAwareWinProbRequest, signal?: AbortSignal) =>
@@ -336,12 +346,26 @@ export const api = {
   moneyballRosterEval: (body: RosterEvalRequest, signal?: AbortSignal) =>
     request<RosterEvalResponse>("/api/moneyball/roster-eval", post(body, signal)),
 
-  teamPowerTiers: (era: TeamPowerTierEra = "impact_sub", signal?: AbortSignal) =>
-    request<TeamPowerTiersResponse>(`/api/teams/power-tiers${buildQuery({ era })}`, { signal }),
+  teamPowerTiers: (
+    selection: TeamPowerTierEra | { era?: TeamPowerTierEra; season?: number; cycle?: string } = "impact_sub",
+    signal?: AbortSignal,
+  ) => request<TeamPowerTiersResponse>(
+    `/api/teams/power-tiers${buildQuery(typeof selection === "string" ? { era: selection } : selection)}`,
+    { signal },
+  ),
 
   impactSubHistory: (signal?: AbortSignal) => request<ImpactSubHistoryRow[]>("/api/tactics/impact-sub/history", { signal }),
 
   recommendImpactSub: (body: ImpactSubRequest, signal?: AbortSignal) => request<ImpactSubResponse>("/api/tactics/impact-sub", post(body, signal)),
 
   simulateSeason: (body: SimulateSeasonRequest, signal?: AbortSignal) => request<SimulateSeasonResponse>("/api/simulator/season", post(body, signal)),
+
+  seasonSaveInit: (body: SeasonSaveInitRequest, signal?: AbortSignal) =>
+    request<SeasonSave>("/api/simulator/season/save/init", post(body, signal)),
+
+  seasonSaveAdvance: (body: SeasonSaveAdvanceRequest, signal?: AbortSignal) =>
+    request<SeasonSave>("/api/simulator/season/save/advance", post(body, signal)),
+
+  seasonSaveFixture: (body: SeasonSaveFixtureRequest, signal?: AbortSignal) =>
+    request<SeasonSaveFixtureResponse>("/api/simulator/season/save/fixture", post(body, signal)),
 };

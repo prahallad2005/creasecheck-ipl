@@ -174,7 +174,24 @@ class SimulateSeasonRequest(BaseModel):
     overrides: SeasonCustomXiOverride | SeasonReplacementOverride | None = None
 
 
-class SimulateMatchRequest(BaseModel):
+class SeasonSaveInitRequest(BaseModel):
+    seed: int = Field(2026, ge=0)
+    era: SimulationEra = "impact_sub"
+    overrides: SeasonCustomXiOverride | SeasonReplacementOverride | None = None
+    user_team: str | None = Field(None, min_length=1)
+
+
+class SeasonSaveAdvanceRequest(BaseModel):
+    save: dict[str, Any]
+    count: int = Field(1, ge=1, le=74)
+
+
+class SeasonSaveFixtureRequest(BaseModel):
+    save: dict[str, Any]
+    fixture_index: int = Field(ge=0, lt=74)
+
+
+class SimulateMatchdayRequest(BaseModel):
     team1_name: str = Field(min_length=1)
     team1_batters: list[str] = Field(min_length=7, max_length=11)
     team1_bowlers: list[str] = Field(min_length=5, max_length=7)
@@ -183,8 +200,13 @@ class SimulateMatchRequest(BaseModel):
     team2_bowlers: list[str] = Field(min_length=5, max_length=7)
     venue_canonical: str = Field(min_length=1)
     era: SimulationEra = "impact_sub"
-    n_sims: int = Field(2000, ge=100, le=5000)
     seed: int = Field(42, ge=0)
+    batting_first: Literal["team1", "team2", "random"] = "team1"
+    bowling_plan_ids: dict[str, list[str]] | None = None
+
+
+class SimulateMatchRequest(SimulateMatchdayRequest):
+    n_sims: int = Field(2000, ge=100, le=5000)
 
 
 class EntryPointRequest(BaseModel):

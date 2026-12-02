@@ -1,23 +1,32 @@
-import { useId, useLayoutEffect, useRef, useState } from "react";
-import { ReferenceLine, ResponsiveContainer, Scatter, ScatterChart, Tooltip, XAxis, YAxis, usePlotArea, useXAxisScale, useYAxisScale, type ScatterShapeProps } from "recharts";
+import { useId, useLayoutEffect, useRef, useState, type FocusEvent } from "react";
+import { ReferenceLine, ResponsiveContainer, Scatter, ScatterChart, Tooltip, XAxis, YAxis, useActiveTooltipDataPoints, useIsTooltipActive, usePlotArea, useXAxisScale, useYAxisScale, type ScatterShapeProps } from "recharts";
 import { api } from "../lib/api";
 import { fmtInt, fmtNum, fmtPct, fmtSigned, isNum } from "../lib/format";
 import { useAsync } from "../lib/hooks";
 import { usePrefs } from "../lib/prefs";
 import { href } from "../lib/router";
-import type { TeamPowerTierEra, TeamPowerTierRow, TeamPowerTiersResponse } from "../types/api";
-import { AsyncBlock, C, Card, EmptyState, Pill, Segmented, Skeleton, axisProps, cx, tooltipProps } from "./ui";
+import type { TeamPowerTierEra, TeamPowerTierMode, TeamPowerTierPhase, TeamPowerTierRow, TeamPowerTiersResponse } from "../types/api";
+import { AsyncBlock, C, Card, EmptyState, Pill, Segmented, Skeleton, axisProps, cx, inputCls, tooltipProps } from "./ui";
 
 export interface TeamPowerQuadrantProps {
   compact?: boolean;
   initialEra?: TeamPowerTierEra;
+  initialMode?: TeamPowerTierMode;
+  initialSeason?: number;
+  initialCycle?: string;
   showTable?: boolean;
   onSelectTeam?: (team: string) => void;
 }
 
 const ERAS: { value: TeamPowerTierEra; label: string }[] = [
-  { value: "impact_sub", label: "Impact Sub 2023–26" },
+  { value: "impact_sub", label: "Impact Sub" },
   { value: "all_time", label: "All-Time (20+ matches)" },
+];
+
+const MODES: { value: TeamPowerTierMode; label: string }[] = [
+  { value: "season", label: "Year-by-Year" },
+  { value: "cycle", label: "Auction Cycle" },
+  { value: "era", label: "Era" },
 ];
 
 const PHASES = {
@@ -27,13 +36,16 @@ const PHASES = {
   death: { bat: "death_rpo", bowl: "death_econ" },
 } as const;
 
-type Phase = keyof typeof PHASES;
-const PHASE_OPTIONS: { value: Phase; label: string }[] = [
-  { value: "overall", label: "Overall" },
-  { value: "powerplay", label: "Powerplay" },
-  { value: "middle", label: "Middle" },
-  { value: "death", label: "Death" },
+type Phase = TeamPowerTierPhase;
+const PHASE_OPTIONS: { value: Phase; label: string; compactLabel: string }[] = [
+  { value: "overall", label: "Overall", compactLabel: "Overall" },
+  { value: "powerplay", label: "Powerplay", compactLabel: "PP" },
+  { value: "middle", label: "Middle", compactLabel: "Mid" },
+  { value: "death", label: "Death", compactLabel: "Death" },
 ];
+
+const WINDOW_PICKER = cx(inputCls, "cc-select h-8 w-auto max-w-full pr-8 text-xs font-semibold");
+const SEASON_STEP = "h-8 w-8 rounded-md border border-hair text-xs text-ink hover:border-turf focus-visible:outline-turf disabled:opacity-40 disabled:hover:border-hair";
 
 type TeamPoint = { row: TeamPowerTierRow; bat: number; bowl: number };
 type Domain = [number, number];
@@ -61,37 +73,112 @@ const GUIDE_LABEL_POSITIONS = [0.2, 0.8, 0.25, 0.75, 0.3, 0.7, 0.35, 0.65, 0.4, 
 export function TeamPowerQuadrant({
   compact = false,
   initialEra = "impact_sub",
+  initialMode = "season",
+  initialSeason,
+  initialCycle = "2025-2026",
   showTable = false,
   onSelectTeam,
 }: TeamPowerQuadrantProps) {
   const [era, setEra] = useState(initialEra);
+  const [mode, setMode] = useState(initialMode);
+  const [seasonOverride, setSeason] = useState(initialSeason);
+  const [cycle, setCycle] = useState(initialCycle);
   const [phase, setPhase] = useState<Phase>("overall");
   const [tableExpanded, setTableExpanded] = useState(false);
   const [selectedTeam, setSelectedTeam] = useState<string | null>(null);
   const tableId = useId();
   const { favoriteTeam } = usePrefs();
-  const tiers = useAsync((signal) => api.teamPowerTiers(era, signal), era);
+  const requestKey = mode === "season" ? `season:${seasonOverride ?? "latest"}` : mode === "cycle" ? `cycle:${cycle}` : `era:${era}`;
+  const tiers = useAsync(async (signal) => {
+    let result: TeamPowerTiersResponse;
+    if (mode === "era") {
+      result = await api.teamPowerTiers(era, signal);
+    } else if (mode === "cycle") {
+      result = await api.teamPowerTiers({ cycle }, signal);
+    } else {
+      const catalog = seasonOverride === undefined ? await api.teamPowerTiers(undefined, signal) : null;
+      const year = seasonOverride ?? catalog?.available_seasons?.[0];
+      result = year === undefined && catalog ? catalog : await api.teamPowerTiers({ season: year }, signal);
+    }
+    return { key: requestKey, result };
+  }, requestKey);
+  const metadata = tiers.data?.result;
+  const current = tiers.data?.key === requestKey ? tiers.data.result : null;
+  const seasons = metadata?.available_seasons ?? [];
+  const cycles = metadata?.cycles ?? [];
+  const latest = seasons[0];
+  const season = seasonOverride ?? latest;
+  const seasonIndex = season === undefined ? -1 : seasons.indexOf(season);
+  const older = seasonIndex < 0 ? undefined : seasons[seasonIndex + 1];
+  const newer = seasonIndex < 1 ? undefined : seasons[seasonIndex - 1];
+  const impactYears = latest && latest > 2023 ? `2023–${String(latest).slice(-2)}` : latest === 2023 ? "2023" : "";
+  const eraOptions = ERAS.map((option) => option.value === "impact_sub" && impactYears
+    ? { ...option, label: `Impact Sub ${impactYears}` }
+    : option);
+  const compactModes: typeof MODES = [
+    { value: "season", label: season === undefined ? "Season" : `IPL ${season}` },
+    { value: "cycle", label: cycles.find((option) => option.key === cycle)?.label.replace(/ (Mega|Inaugural) Cycle$/, " Cycle") ?? "Auction Cycle" },
+    { value: "era", label: era === "all_time" ? "All-Time Era" : impactYears ? `${impactYears} Era` : "Impact Sub Era" },
+  ];
+  const cycleSeasonCount = seasons.filter((year) => current?.season_from !== undefined && current.season_to !== undefined
+    && year >= current.season_from && year <= current.season_to).length;
+  const windowLabel = current?.window_label ?? eraOptions.find((option) => option.value === current?.era)?.label;
   const tableVisible = showTable || tableExpanded;
   const height = compact ? 260 : 420;
 
   return (
     <Card>
-      <div className={cx("flex flex-wrap items-center gap-x-3 gap-y-1.5", compact ? "mb-2" : "mb-3 justify-between")}>
-        <h3 className={cx("editorial-heading text-ink", compact ? "text-xl" : "text-2xl")}>IPL Team Power Quadrant</h3>
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <div role="group" aria-label="Era">
-            <Segmented value={era} options={ERAS} onChange={setEra} size="sm" />
+      <div className={cx("flex flex-wrap items-center gap-x-4 gap-y-2", compact ? "mb-2" : "mb-3 justify-between")}>
+        <div>
+          <h3 className={cx("editorial-heading text-ink", compact ? "text-xl" : "text-2xl")}>IPL Team Power Quadrant</h3>
+          {!compact && windowLabel && (
+            <p className="mt-0.5 text-xs text-muted" aria-live="polite">
+              {windowLabel}
+              {current?.champion && <> · Champion <strong className="font-semibold text-ink-soft">{current.champion}</strong></>}
+              {current?.mode === "cycle" && <> · {cycleSeasonCount} {cycleSeasonCount === 1 ? "season" : "seasons"}</>}
+            </p>
+          )}
+        </div>
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+          <div role="group" aria-label="Analysis window">
+            <Segmented value={mode} options={compact ? compactModes : MODES} onChange={setMode} size="sm" />
           </div>
+          {!compact && mode === "season" && (
+            <div className="flex items-center gap-1" role="group" aria-label="Season navigation">
+              <button type="button" aria-label="Previous IPL season" className={SEASON_STEP}
+                disabled={older === undefined} onClick={() => setSeason(older)}>◀</button>
+              <select aria-label="Select IPL season" className={WINDOW_PICKER} value={season ?? ""}
+                disabled={!seasons.length} onChange={(event) => setSeason(Number(event.target.value))}>
+                {!seasons.length && <option value={season ?? ""}>{season === undefined ? "IPL season" : `IPL ${season}`}</option>}
+                {seasons.map((year) => <option key={year} value={year}>IPL {year}</option>)}
+              </select>
+              <button type="button" aria-label="Next IPL season" className={SEASON_STEP}
+                disabled={newer === undefined} onClick={() => setSeason(newer)}>▶</button>
+            </div>
+          )}
+          {!compact && mode === "cycle" && (
+            <select aria-label="Select IPL mega auction cycle" className={WINDOW_PICKER} value={cycle}
+              disabled={!cycles.length} onChange={(event) => setCycle(event.target.value)}>
+              {!cycles.length && <option value={cycle}>IPL mega auction cycle</option>}
+              {cycles.map((option) => <option key={option.key} value={option.key}>{option.label}</option>)}
+            </select>
+          )}
+          {!compact && mode === "era" && (
+            <div role="group" aria-label="Era">
+              <Segmented value={era} options={eraOptions} onChange={setEra} size="sm" />
+            </div>
+          )}
           <div role="group" aria-label="Phase">
-            <Segmented value={phase} options={PHASE_OPTIONS} onChange={setPhase} size="sm" />
+            <Segmented value={phase} options={compact ? PHASE_OPTIONS.map(({ value, compactLabel }) => ({ value, label: compactLabel })) : PHASE_OPTIONS}
+              onChange={setPhase} size="sm" />
           </div>
         </div>
       </div>
       <AsyncBlock
-        state={{ ...tiers, data: tiers.data?.era === era ? tiers.data : null }}
+        state={{ ...tiers, data: current }}
         skeleton={<Skeleton className={compact ? "h-[260px]" : "h-[420px]"} />}
         isEmpty={(data) => data.teams.length === 0}
-        empty={<EmptyState title="No team power data for this era" />}
+        empty={<EmptyState title="No team power data for this window" />}
       >
         {(data) => (
           <>
@@ -99,12 +186,15 @@ export function TeamPowerQuadrant({
               <div className={compact ? "min-w-0" : "mx-auto w-full min-w-0 max-w-[460px]"}>
                 <QuadrantChart data={data} phase={phase} height={height} compact={compact} favoriteTeam={favoriteTeam} selectedTeam={selectedTeam} onSelectTeam={onSelectTeam} />
               </div>
-              {!compact && <PowerTiersRail rows={data.teams} phase={phase} favoriteTeam={favoriteTeam} selectedTeam={selectedTeam} onSelect={setSelectedTeam} />}
+              {!compact && (
+                <PowerTiersRail rows={data.teams} phase={phase} windowLabel={windowLabel} showYoY={data.mode === "season"}
+                  favoriteTeam={favoriteTeam} selectedTeam={selectedTeam} onSelect={setSelectedTeam} />
+              )}
             </div>
             <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
               <p className="text-[11px] text-muted">
                 {phase !== "overall" && <span className="block">Dashed crosshairs mark overall league rates where visible.</span>}
-                Bowling rate = team runs allowed per over (extras included). All-time requires ≥20 matches.
+                Bowling rate = team runs allowed per over (extras included).
               </p>
               {!showTable && (
                 <button type="button" className="cc-action" aria-expanded={tableVisible} aria-controls={tableId} onClick={() => setTableExpanded(!tableVisible)}>
@@ -353,6 +443,8 @@ function QuadrantTeams({ points, xDomain, yDomain, compact, favoriteTeam, select
   const plot = usePlotArea();
   const xScale = useXAxisScale();
   const yScale = useYAxisScale();
+  const activePoint = useActiveTooltipDataPoints()?.[0] as TeamPoint | undefined;
+  const activeTeam = useIsTooltipActive() ? activePoint?.row.team : undefined;
   if (!plot || !xScale || !yScale) return null;
 
   const radius = compact ? 11 : 14;
@@ -363,11 +455,11 @@ function QuadrantTeams({ points, xDomain, yDomain, compact, favoriteTeam, select
   });
   const badges = placeBadges(anchors, plot, radius);
   const badgeByTeam = new Map(anchors.map(({ team }, index) => [team, badges[index]]));
-  const renderBadge = ({ payload, isActive }: ScatterShapeProps) => {
+  const renderBadge = ({ payload }: ScatterShapeProps) => {
     const point = payload as TeamPoint | undefined;
     const badge = point && badgeByTeam.get(point.row.team);
     return <>{point && badge && <TeamBadge position={badge} row={point.row} radius={radius}
-      favorite={point.row.team === favoriteTeam} active={isActive || point.row.team === selectedTeam} onSelectTeam={onSelectTeam} />}</>;
+      favorite={point.row.team === favoriteTeam} active={point.row.team === activeTeam || point.row.team === selectedTeam} onSelectTeam={onSelectTeam} />}</>;
   };
 
   return (
@@ -384,7 +476,8 @@ function QuadrantTeams({ points, xDomain, yDomain, compact, favoriteTeam, select
           </g>;
         })}
       </g>
-      <Scatter data={points} isAnimationActive={false} shape={renderBadge} activeShape={renderBadge} />
+      {/* Keep focused badges mounted in place while the tooltip moves between points. */}
+      <Scatter data={points} isAnimationActive={false} shape={renderBadge} />
     </>
   );
 }
@@ -400,9 +493,12 @@ function TeamBadge({
   onSelectTeam?: TeamPowerQuadrantProps["onSelectTeam"];
 }) {
   const label = favorite ? `${row.team}, favorite team` : row.team;
+  // Reserve Recharts' keyboard tooltip handling for focus on the chart surface.
+  const keepBadgeFocus = (event: FocusEvent) => event.stopPropagation();
   const badge = (
     <g aria-hidden="true">
-      <circle cx={x} cy={y} r={radius - 1} fill={row.color} stroke={active ? C.ink : favorite ? C.turf : "white"} strokeWidth={active || favorite ? 2 : 1.25} />
+      <circle cx={x} cy={y} r={radius - 1} fill={row.color} stroke={active ? C.ink : favorite ? C.turf : "white"} strokeWidth={active || favorite ? 2 : 1.25}
+        className="group-focus-visible/team-badge:stroke-ink group-focus-visible/team-badge:stroke-2" />
       <text x={x} y={y} dy="0.34em" textAnchor="middle" fill="white" fontWeight={800}
         fontSize={row.short_name.length > 3 ? 8 : 9} stroke="#0f172a" strokeWidth={0.9} paintOrder="stroke">
         {row.short_name}
@@ -410,13 +506,18 @@ function TeamBadge({
     </g>
   );
   if (!onSelectTeam) {
-    return <a href={href("teams", [row.team])} aria-label={label} className="cursor-pointer">{badge}</a>;
+    return <a href={href("teams", [row.team])} aria-label={label} className="group/team-badge cursor-pointer"
+      onFocus={keepBadgeFocus} onKeyDown={(event) => {
+        if (event.key === "Enter") event.stopPropagation();
+      }}>{badge}</a>;
   }
   return (
-    <g role="button" tabIndex={0} aria-label={label} className="cursor-pointer" onClick={() => onSelectTeam(row.team)}
+    <g role="button" tabIndex={0} aria-label={label} className="group/team-badge cursor-pointer" onFocus={keepBadgeFocus}
+      onClick={() => onSelectTeam(row.team)}
       onKeyDown={(event) => {
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
+          event.stopPropagation();
           onSelectTeam(row.team);
         }
       }}>
@@ -447,45 +548,60 @@ function TeamTooltip({ point: { row, bat, bowl }, phase }: { point: TeamPoint; p
   );
 }
 
-const RANKING_COLUMNS = "grid grid-cols-[minmax(0,1fr)_3rem_3.75rem_3.5rem] items-center gap-x-2";
-
-function PowerTiersRail({ rows, phase, favoriteTeam, selectedTeam, onSelect }: {
+function PowerTiersRail({ rows, phase, windowLabel, showYoY, favoriteTeam, selectedTeam, onSelect }: {
   rows: TeamPowerTierRow[];
   phase: Phase;
+  windowLabel?: string;
+  showYoY: boolean;
   favoriteTeam: string;
   selectedTeam: string | null;
   onSelect: (team: string) => void;
 }) {
   const { bat, bowl } = PHASES[phase];
+  const columns = cx("grid items-center gap-x-1.5 sm:gap-x-2", showYoY
+    ? "grid-cols-[minmax(0,1fr)_2.5rem_3.25rem_3rem_2.75rem] sm:grid-cols-[minmax(0,1fr)_3rem_3.75rem_3.5rem_3.25rem]"
+    : "grid-cols-[minmax(0,1fr)_3rem_3.75rem_3.5rem]");
   const ranked = rows.map((team) => {
     const batRate = team[bat];
     const bowlRate = team[bowl];
     const net = phase === "overall" ? team.net_rpo : isNum(batRate) && isNum(bowlRate) ? batRate - bowlRate : null;
-    return { team, batRate, bowlRate, net };
+    const delta = team.yoy_delta_by_phase?.[phase] ?? (phase === "overall" ? team.yoy_net_rpo_delta : null);
+    return { team, batRate, bowlRate, net, delta };
   }).sort((a, b) => (b.net ?? -Infinity) - (a.net ?? -Infinity) || a.team.team.localeCompare(b.team.team));
 
   return (
     <section className="min-w-0">
-      <h4 className="editorial-heading mb-2 text-lg text-ink">Power Tiers Ranking</h4>
-      <div className={cx(RANKING_COLUMNS, "px-2 pb-1.5 text-right text-[10px] font-semibold text-muted")} aria-hidden="true">
+      <h4 className="editorial-heading mb-2 text-lg text-ink">
+        Power Tiers Ranking{windowLabel && <span className="ml-1 font-sans text-xs font-medium text-muted"> · {windowLabel}</span>}
+      </h4>
+      <div className={cx(columns, "border-x border-l-[4px] border-transparent px-2 pb-1.5 text-right text-[10px] font-semibold text-muted")} aria-hidden="true">
         <span className="text-left">Team</span><span>Bat RPO</span><span>Bowl Econ</span><span>Net RPO</span>
+        {showYoY && <span>YoY Δ</span>}
       </div>
       <ol className="divide-y divide-hair overflow-hidden rounded-lg border border-hair">
-        {ranked.map(({ team, batRate, bowlRate, net }) => (
+        {ranked.map(({ team, batRate, bowlRate, net, delta }) => (
           <li key={team.team}>
             <button type="button" aria-pressed={team.team === selectedTeam} onClick={() => onSelect(team.team)}
-              className={cx(RANKING_COLUMNS, "w-full border-l-[3px] px-2 py-1 text-right text-xs hover:bg-chalk focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-turf aria-pressed:bg-turf-soft",
+              className={cx(columns, "w-full border-l-[3px] px-2 py-1 text-right text-xs hover:bg-chalk focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-turf aria-pressed:bg-turf-soft",
                 team.team === favoriteTeam && "bg-turf-soft/40")}
               style={{ borderLeftColor: team.color }}>
-              <span className="flex min-w-0 items-center gap-2 text-left">
-                <strong className="w-9 shrink-0 text-ink">{team.short_name}</strong>
-                <span className="min-w-0 text-ink-soft">{team.team}</span>
+              <span className="flex min-w-0 items-baseline gap-1 text-left sm:gap-2">
+                <strong className="hidden w-9 shrink-0 text-ink sm:inline">{team.short_name}</strong>
+                <span className="flex min-w-0 flex-wrap items-center gap-x-1.5">
+                  <span className="min-w-0 wrap-anywhere text-ink-soft">{team.team}</span>
+                  {team.is_champion && <Pill tone="amber" className="px-1.5 py-0 text-[9px]">Champion</Pill>}
+                </span>
               </span>
               <span className="num"><span className="sr-only">Batting RPO </span>{fmtNum(batRate, 2)}</span>
               <span className="num"><span className="sr-only">Bowling economy </span>{fmtNum(bowlRate, 2)}</span>
               <Pill tone={net == null || net === 0 ? "slate" : net > 0 ? "turf" : "crimson"} className="num justify-end px-1.5">
                 <span className="sr-only">Net RPO </span>{fmtSigned(net, 2)}
               </Pill>
+              {showYoY && (
+                <span className={cx("num", delta != null && delta >= 0.005 ? "text-turf-strong" : delta != null && delta <= -0.005 ? "text-crimson" : "text-muted")}>
+                  <span className="sr-only">Net RPO change from previous season </span>{fmtSigned(delta, 2)}
+                </span>
+              )}
             </button>
           </li>
         ))}

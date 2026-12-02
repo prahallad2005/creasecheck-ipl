@@ -19,7 +19,7 @@ from functools import lru_cache
 from typing import Any
 
 from . import queries as q
-from .db import query, rnd
+from .db import query, query_one, rnd, scalar_list
 
 STD = q.STD
 DECIDED = "result_type IN ('runs', 'wickets')"
@@ -57,12 +57,22 @@ SHORT_NAMES = {
     "Delhi Capitals": "DC", "Punjab Kings": "PBKS", "Gujarat Titans": "GT",
     "Lucknow Super Giants": "LSG", "Deccan Chargers": "DEC", "Gujarat Lions": "GL",
     "Kochi Tuskers Kerala": "KTK", "Pune Warriors": "PWI", "Rising Pune Supergiant": "RPS",
+    "Rising Pune Supergiants": "RPS",
 }
 TEAM_COLORS = {
     "CSK": "#f9cd05", "MI": "#004ba0", "RCB": "#d71920", "KKR": "#3a225d",
     "SRH": "#f26522", "RR": "#e73895", "DC": "#17479e", "PBKS": "#ed1b24",
     "GT": "#1b2133", "LSG": "#19a3d1", "DEC": "#213065", "GL": "#f26423",
     "KTK": "#713992", "PWI": "#00a9ce", "RPS": "#cc2b91",
+}
+
+AUCTION_CYCLES = {
+    "2025-2026": (2025, 2026, "2025–26 Mega Cycle"),
+    "2022-2024": (2022, 2024, "2022–24 Mega Cycle"),
+    "2018-2021": (2018, 2021, "2018–21 Mega Cycle"),
+    "2014-2017": (2014, 2017, "2014–17 Mega Cycle"),
+    "2011-2013": (2011, 2013, "2011–13 Mega Cycle"),
+    "2008-2010": (2008, 2010, "2008–10 Inaugural Cycle"),
 }
 
 
@@ -346,15 +356,12 @@ def _top_bowlers(team: str, limit: int = 10) -> list[dict[str, Any]]:
     return rows
 
 
-@lru_cache(maxsize=4)
-def team_power_tiers(era: str = "impact_sub") -> dict[str, Any]:
-    if era not in ("impact_sub", "all_time"):
-        raise ValueError("era must be impact_sub or all_time")
-    start = 2023 if era == "impact_sub" else 2008
+@lru_cache(maxsize=32)
+def _power_tier_rows(start: int, end: int, min_matches: int) -> tuple[float | None, list[dict[str, Any]]]:
     rows = query(
         f"""
         WITH league_matches AS (
-            SELECT team1, team2, winner, result_type FROM matches WHERE season >= ?
+            SELECT team1, team2, winner, result_type FROM matches WHERE season BETWEEN ? AND ?
         ), team_matches AS (
             SELECT team1 AS team, winner, result_type FROM league_matches
             UNION ALL
@@ -367,7 +374,7 @@ def team_power_tiers(era: str = "impact_sub") -> dict[str, Any]:
         ), phases AS (
             SELECT batting_team, bowling_team, phase, sum(runs_total) AS runs,
                    sum(is_legal_ball::INT) AS balls
-            FROM deliveries WHERE {STD} AND season >= ? GROUP BY ALL
+            FROM deliveries WHERE {STD} AND season BETWEEN ? AND ? GROUP BY ALL
         ), batting AS (
             SELECT batting_team AS team, 6.0 * sum(runs) / nullif(sum(balls), 0) AS batting_rpo,
                    6.0 * sum(runs) FILTER (WHERE phase = 'Powerplay')
@@ -394,7 +401,7 @@ def team_power_tiers(era: str = "impact_sub") -> dict[str, Any]:
         FROM results JOIN batting USING (team) JOIN bowling USING (team) CROSS JOIN league
         WHERE matches >= ? ORDER BY net_rpo DESC, team
         """,
-        [start, start, 1 if era == "impact_sub" else 20],
+        [start, end, start, end, min_matches],
     )
     league_rpo = rnd(rows[0]["league_avg_rpo"], 4) if rows else None
     teams = []
@@ -417,7 +424,74 @@ def team_power_tiers(era: str = "impact_sub") -> dict[str, Any]:
                 "powerplay_rpo", "powerplay_econ", "middle_rpo", "middle_econ", "death_rpo", "death_econ",
             )},
         })
-    return {"era": era, "total": len(teams), "league_avg_rpo": league_rpo, "league_avg_econ": league_rpo, "teams": teams}
+    return league_rpo, teams
+
+
+def _phase_net_rpo(row: dict[str, Any], phase: str) -> float | None:
+    bat, bowl = row[f"{phase}_rpo"], row[f"{phase}_econ"]
+    return bat - bowl if bat is not None and bowl is not None else None
+
+
+@lru_cache(maxsize=64)
+def team_power_tiers(era: str = "impact_sub", season: int | None = None, cycle: str | None = None) -> dict[str, Any]:
+    if era not in ("impact_sub", "all_time"):
+        raise ValueError("era must be impact_sub or all_time")
+    available_seasons = scalar_list("SELECT DISTINCT season FROM matches WHERE season IS NOT NULL ORDER BY season DESC")
+    min_matches = 1
+    champion = None
+    previous = {}
+
+    if season is not None:
+        if season not in available_seasons:
+            raise ValueError(f"No IPL data for season {season}")
+        cycle = None
+        mode, start, end, label = "season", season, season, f"IPL {season}"
+        final = query_one(
+            """SELECT winner FROM matches WHERE season = ? AND result_type <> 'no result'
+               ORDER BY date DESC, match_id DESC LIMIT 1""",
+            [season],
+        )
+        champion = final["winner"] if final else None
+        if season - 1 in available_seasons:
+            _, previous_teams = _power_tier_rows(season - 1, season - 1, 1)
+            previous = {row["team"]: row for row in previous_teams}
+    elif cycle is not None:
+        if cycle not in AUCTION_CYCLES:
+            raise ValueError(f"Unknown IPL mega auction cycle: {cycle}")
+        mode = "cycle"
+        start, end, label = AUCTION_CYCLES[cycle]
+    else:
+        mode = "era"
+        start, min_matches = (2023, 1) if era == "impact_sub" else (2008, 20)
+        end = available_seasons[0] if available_seasons else start
+        year_range = str(start) if end <= start else f"{start}–{end % 100:02d}"
+        label = f"Impact Sub {year_range}" if era == "impact_sub" else "All-Time (20+ matches)"
+
+    league_rpo, rows = _power_tier_rows(start, end, min_matches)
+    teams = []
+    for row in rows:
+        prev = previous.get(row["team"])
+        prev_net = prev["net_rpo"] if prev else None
+        overall_delta = rnd(row["net_rpo"] - prev_net, 4) if row["net_rpo"] is not None and prev_net is not None else None
+        deltas = {"overall": overall_delta}
+        for phase in ("powerplay", "middle", "death"):
+            current_rate = _phase_net_rpo(row, phase)
+            prev_rate = _phase_net_rpo(prev, phase) if prev else None
+            deltas[phase] = rnd(current_rate - prev_rate, 4) if current_rate is not None and prev_rate is not None else None
+        teams.append({
+            **row, "is_champion": row["team"] == champion, "prev_net_rpo": prev_net,
+            "yoy_net_rpo_delta": overall_delta, "yoy_delta_by_phase": deltas,
+        })
+
+    return {
+        "era": era, "total": len(teams), "league_avg_rpo": league_rpo, "league_avg_econ": league_rpo, "teams": teams,
+        "mode": mode, "window_label": label, "season": season, "cycle": cycle,
+        "season_from": start, "season_to": end, "available_seasons": available_seasons, "champion": champion,
+        "cycles": [
+            {"key": key, "label": cycle_label, "season_from": cycle_start, "season_to": cycle_end}
+            for key, (cycle_start, cycle_end, cycle_label) in AUCTION_CYCLES.items()
+        ],
+    }
 
 
 @lru_cache(maxsize=32)

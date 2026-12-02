@@ -18,7 +18,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError, ValidatorFunctionWrapHandler, WrapValidator
 from starlette.routing import Match
 
 from models import jev_router
@@ -35,7 +35,8 @@ from .model_registry import ModelUnavailable, models_ready, registry
 from .schemas import (
     BatchFactCheckRequest, EntryPointRequest, FactCheckRequest, ImpactSubRequest, JevStatsguruRequest,
     JevTextRequest, JevTranscriptRequest, PlayerAwareWinProbRequest, RecommendBowlerRequest, RosterEvalRequest,
-    SeasonCustomXiOverride, SimulateMatchRequest, SimulateSeasonRequest, SquadGapsRequest, WinProbRequest,
+    SeasonCustomXiOverride, SeasonSaveAdvanceRequest, SeasonSaveFixtureRequest, SeasonSaveInitRequest,
+    SimulateMatchdayRequest, SimulateMatchRequest, SimulateSeasonRequest, SquadGapsRequest, WinProbRequest,
 )
 from .search import search as run_search
 
@@ -355,10 +356,25 @@ def simulator_presets() -> dict[str, Any]:
 
 @app.post("/api/simulator/match")
 def simulator_match(req: SimulateMatchRequest) -> dict[str, Any]:
+    return _model_call("ball_sim", "simulate_match", **_simulator_match_args(req))
+
+
+@app.post("/api/simulator/matchday")
+def simulator_matchday(req: SimulateMatchdayRequest) -> dict[str, Any]:
+    args = _simulator_match_args(req)
+    return _model_call("ball_sim", "simulate_matchday", **args, wp_model=registry.get("win_prob"))
+
+
+def _simulator_match_args(req: SimulateMatchdayRequest) -> dict[str, Any]:
     venue = _require_ground(req.venue_canonical)
     for player_id in dict.fromkeys(req.team1_batters + req.team1_bowlers + req.team2_batters + req.team2_bowlers):
         _require_player(player_id)
-    return _model_call("ball_sim", "simulate_match", **(req.model_dump() | {"venue_canonical": venue}))
+    args = req.model_dump()
+    plans = args.pop("bowling_plan_ids") or {}
+    if plans.keys() - {"team1", "team2"}:
+        raise HTTPException(400, detail="bowling_plan_ids may contain only team1 and team2")
+    return args | {"venue_canonical": venue, "team1_bowling_plan": plans.get("team1"),
+                   "team2_bowling_plan": plans.get("team2")}
 
 
 @app.post("/api/simulator/entry-point")
@@ -379,7 +395,11 @@ def simulator_season_route(req: SimulateSeasonRequest) -> Any:
 
 
 def simulator_season(req: SimulateSeasonRequest) -> dict[str, Any]:
-    override = req.overrides
+    _validate_season_override(req.overrides)
+    return _model_call("season", "simulate_season", **req.model_dump())
+
+
+def _validate_season_override(override) -> None:
     if isinstance(override, SeasonCustomXiOverride):
         if len(override.custom_xi_ids) != 11 or len(set(override.custom_xi_ids)) != 11:
             raise HTTPException(400, detail="custom_xi_ids must contain 11 distinct player IDs")
@@ -389,7 +409,22 @@ def simulator_season(req: SimulateSeasonRequest) -> dict[str, Any]:
         _require_player(override.remove_player_id, "removed player")
         if override.replacement_player_id is not None:
             _require_player(override.replacement_player_id, "replacement player")
-    return _model_call("season", "simulate_season", **req.model_dump())
+
+
+@app.post("/api/simulator/season/save/init")
+def simulator_season_save_init(req: SeasonSaveInitRequest) -> dict[str, Any]:
+    _validate_season_override(req.overrides)
+    return _model_call("season", "init_season_save", **req.model_dump())
+
+
+@app.post("/api/simulator/season/save/advance")
+def simulator_season_save_advance(req: SeasonSaveAdvanceRequest) -> dict[str, Any]:
+    return _model_call("season", "advance_season_save", **req.model_dump())
+
+
+@app.post("/api/simulator/season/save/fixture")
+def simulator_season_save_fixture(req: SeasonSaveFixtureRequest) -> dict[str, Any]:
+    return _model_call("season", "replay_save_fixture", **req.model_dump())
 
 
 # --------------------------------------------------------------------------- teams
@@ -401,9 +436,23 @@ def teams() -> dict[str, Any]:
     return {"total": len(rows), "teams": rows}
 
 
+def _parse_ipl_season(value: Any, handler: ValidatorFunctionWrapHandler) -> int | None:
+    try:
+        return handler(value)
+    except ValidationError as exc:
+        raise HTTPException(400, detail="IPL season must be an integer") from exc
+
+
 @app.get("/api/teams/power-tiers")
-def team_power_tiers(era: Literal["impact_sub", "all_time"] = "impact_sub") -> dict[str, Any]:
-    return tm.team_power_tiers(era)
+def team_power_tiers(
+    era: Literal["impact_sub", "all_time"] = "impact_sub",
+    season: Annotated[int | None, Query(), WrapValidator(_parse_ipl_season)] = None,
+    cycle: str | None = None,
+) -> dict[str, Any]:
+    try:
+        return tm.team_power_tiers(era, season, cycle)
+    except ValueError as exc:
+        raise HTTPException(400, detail=str(exc)) from exc
 
 
 @app.get("/api/teams/{team_name:path}")

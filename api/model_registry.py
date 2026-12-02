@@ -81,8 +81,11 @@ def _validated_artifact_response(
             claims = payload["claims"]
             if isinstance(claims, list) and len(claims) == 12:
                 return dumps(claims)
-        elif isinstance(payload["simulation"], dict):
-            return dumps(payload["simulation"])
+        else:
+            simulation = payload["simulation"]
+            if (isinstance(simulation, dict) and isinstance(simulation.get("position_probs"), dict)
+                    and isinstance(simulation.get("bracket_odds"), dict)):
+                return dumps(simulation)
     except (OSError, ValueError, TypeError, KeyError):
         return None
     return None
@@ -163,6 +166,8 @@ class ModelRegistry:
         cls = getattr(module, class_name, None)
         if cls is None:
             raise ModelUnavailable(f"{module_name} has no class {class_name}")
+        if name == "season":
+            return cls.load(MODEL_DIR, DB_PATH, model_provider=self.get)
         if hasattr(cls, "load"):
             return self._call_load(cls)
         return self._construct(cls)

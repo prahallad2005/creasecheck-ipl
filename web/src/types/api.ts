@@ -1478,6 +1478,9 @@ export interface PlayerPacing extends PacingRow {
 // ---------- /api/simulator/* ----------
 
 export type SimulationEra = "impact_sub" | "pre_impact_sub" | "all_time";
+export type SimulationSide = "team1" | "team2";
+export type SimulationBattingOrder = SimulationSide | "random";
+export type SimulationSides<T> = Record<SimulationSide, T>;
 
 export interface SimulatorPreset {
   id: string;
@@ -1495,7 +1498,7 @@ export interface SimulatorPresetsResponse {
   presets: SimulatorPreset[];
 }
 
-export interface SimulateMatchRequest {
+export interface SimulateMatchdayRequest {
   team1_name: string;
   /** 7–11 player ids in batting order. */
   team1_batters: string[];
@@ -1506,9 +1509,14 @@ export interface SimulateMatchRequest {
   team2_bowlers: string[];
   venue_canonical: string;
   era?: SimulationEra;
+  seed?: number;
+  batting_first?: SimulationBattingOrder;
+  bowling_plan_ids?: Partial<SimulationSides<string[]>> | null;
+}
+
+export interface SimulateMatchRequest extends SimulateMatchdayRequest {
   /** 100–5000. */
   n_sims?: number;
-  seed?: number;
 }
 
 export interface BattingProjection {
@@ -1521,6 +1529,10 @@ export interface BattingProjection {
   prob_30_plus: number;
   /** 0..1 */
   prob_50_plus: number;
+  projected_fours: number;
+  projected_sixes: number;
+  boundary_pct: Num;
+  dismissal_prob: number;
 }
 
 export interface BowlingProjection {
@@ -1530,6 +1542,9 @@ export interface BowlingProjection {
   avg_runs: number;
   avg_wickets: number;
   projected_econ: Num;
+  p_2plus_wickets: number;
+  p_3plus_wickets: number;
+  dot_pct: Num;
 }
 
 export interface TeamProjection {
@@ -1583,6 +1598,47 @@ export interface PlayerWinImpact {
   win_correlation: number;
 }
 
+export interface SimulatorTeamStats {
+  avg_score: number;
+  avg_run_rate: Num;
+  avg_wickets: number;
+  avg_fours: number;
+  avg_sixes: number;
+  avg_boundaries: number;
+  dot_pct: Num;
+  avg_extras: number;
+  target_limited: boolean;
+}
+
+export type SimulatorPhase = "powerplay" | "middle" | "death";
+
+export interface SimulatorPhaseTeamStats {
+  avg_runs: number;
+  avg_wickets: number;
+  rpo: Num;
+  reach_pct: number;
+}
+
+export interface SimulatorPhaseStats extends SimulationSides<SimulatorPhaseTeamStats> {
+  eligible_sims: number;
+  team1_outscored_pct: Num;
+  team2_outscored_pct: Num;
+  tied_pct: Num;
+}
+
+export type CloseFinishMetric = "narrow_defense_pct" | "narrow_chase_pct" | "tie_pct" | "blowout_pct";
+
+export interface SimulatorCloseFinishes extends Record<CloseFinishMetric, number> {
+  definitions: Record<CloseFinishMetric, string>;
+}
+
+export interface MatchOrderSplits {
+  team1_bat_first_win_prob: number;
+  team2_bat_first_win_prob: number;
+  n_team1_bat_first: number;
+  n_team2_bat_first: number;
+}
+
 export interface SimulateMatchResponse {
   venue_canonical: string;
   n_sims: number;
@@ -1595,9 +1651,151 @@ export interface SimulateMatchResponse {
   score_histogram: ScoreHistogramBin[];
   over_progression: OverProgressionPoint[];
   player_win_impact?: PlayerWinImpact[];
-  /** Bowler full name for each of the 20 overs. `team1` is team 1's attack (it bowls in innings 2). */
-  bowling_plans: { team1: string[]; team2: string[] };
+  /** Full name of each side's bowler for every scheduled over. */
+  bowling_plans: SimulationSides<string[]>;
+  resolved_plan_ids: SimulationSides<string[]>;
+  team_stats: SimulationSides<SimulatorTeamStats>;
+  phase_stats: Record<SimulatorPhase, SimulatorPhaseStats>;
+  close_finishes: SimulatorCloseFinishes;
+  order_splits?: MatchOrderSplits;
   runtime_ms: number;
+}
+
+export interface MatchdayToss {
+  winner: SimulationSide;
+  decision: "bat" | "bowl";
+}
+
+export interface MatchdayResult {
+  winner: SimulationSide | "tie";
+  winner_name: string | null;
+  margin_text: string;
+  team1_score_str: string;
+  team2_score_str: string;
+  margin_type: "runs" | "wickets" | "tie";
+}
+
+export interface MatchdayPlayerRating {
+  player_id: string;
+  full_name: string;
+  rating: Num;
+  /** Combined batting and bowling win probability added. */
+  wpa: Num;
+}
+
+export interface MatchdayBattingLine extends MatchdayPlayerRating {
+  runs: number;
+  balls: number;
+  fours: number;
+  sixes: number;
+  sr: Num;
+  out: boolean;
+  did_bat: boolean;
+  dismissal_text: string;
+  batting_wpa: Num;
+}
+
+export interface MatchdayBowlingLine extends MatchdayPlayerRating {
+  overs_str: string;
+  balls: number;
+  deliveries_bowled: number;
+  maidens: number;
+  runs: number;
+  wickets: number;
+  econ: Num;
+  dots: number;
+  bowling_wpa: Num;
+}
+
+export interface MatchdayScorecard {
+  batting: MatchdayBattingLine[];
+  bowling: MatchdayBowlingLine[];
+  extras: number;
+  total_runs: number;
+  wickets: number;
+  legal_balls: number;
+  overs_str: string;
+}
+
+export interface MatchdayMomentumPoint {
+  innings: InningsNum;
+  over: number;
+  batting_team: SimulationSide;
+  bowler_id: string;
+  bowler_name: string;
+  runs: number;
+  wickets: number;
+  score_after: number;
+  wickets_after: number;
+  team1_wp_before: number;
+  team1_wp_after: number;
+  team1_wp_swing: number;
+}
+
+export interface MatchdayTurningPoint extends MatchdayMomentumPoint {
+  headline: string;
+  note: string;
+}
+
+export interface MatchdayBall {
+  ball_label: string;
+  /** Byes and leg byes leave the batter on zero. See runs and extras for the team score. */
+  outcome_chip: "·" | "1" | "2" | "3" | "4" | "6" | "W" | "Wd" | "Nb";
+  commentary: string;
+  batter_id: string;
+  dismissed_player_id: string | null;
+  legal: boolean;
+  free_hit: boolean;
+  runs: number;
+  bat_runs: number;
+  extras: number;
+  bowler_wicket: boolean;
+}
+
+export interface MatchdayOver {
+  innings: InningsNum;
+  over: number;
+  batting_team: SimulationSide;
+  bowler_name: string;
+  runs: number;
+  wickets: number;
+  score_str: string;
+  balls: MatchdayBall[];
+}
+
+export interface MatchdayPlayerOfTheMatch {
+  player_id: string;
+  full_name: string;
+  team: SimulationSide;
+  rating: number;
+  wpa: number;
+  summary_line: string;
+  tied_with: Pick<MatchdayPlayerOfTheMatch, "player_id" | "full_name" | "team">[];
+}
+
+export interface MatchdayIdentity {
+  seed: number;
+  match_number: number;
+  venue_canonical: string;
+  era: SimulationEra;
+  team1_name: string;
+  team2_name: string;
+}
+
+export interface SimulateMatchdayResponse extends MatchdayIdentity {
+  no_result: false;
+  batting_first_team: SimulationSide;
+  toss: MatchdayToss | null;
+  result: MatchdayResult;
+  scorecards: SimulationSides<MatchdayScorecard>;
+  team_stats: SimulationSides<SimulatorTeamStats>;
+  phase_stats: Record<SimulatorPhase, SimulatorPhaseStats>;
+  close_finishes: SimulatorCloseFinishes;
+  resolved_plan_ids: SimulationSides<string[]>;
+  momentum: MatchdayMomentumPoint[];
+  turning_points: MatchdayTurningPoint[];
+  player_of_the_match: MatchdayPlayerOfTheMatch;
+  overs: MatchdayOver[];
 }
 
 export interface EntryPointRequest {
@@ -2195,6 +2393,15 @@ export interface AuctionPoolResponse {
 
 export type TeamPowerTierEra = "impact_sub" | "all_time";
 export type TeamPowerTier = "Contender" | "Explosive Batting" | "Bowling Fortress" | "Rebuilding";
+export type TeamPowerTierMode = "season" | "cycle" | "era";
+export type TeamPowerTierPhase = "overall" | "powerplay" | "middle" | "death";
+
+export interface TeamPowerTierCycle {
+  key: string;
+  label: string;
+  season_from: number;
+  season_to: number;
+}
 
 export interface TeamPowerTierRow {
   team: string;
@@ -2215,14 +2422,27 @@ export interface TeamPowerTierRow {
   death_rpo: number | null;
   death_econ: number | null;
   tier: TeamPowerTier;
+  is_champion?: boolean;
+  prev_net_rpo?: number | null;
+  yoy_net_rpo_delta?: number | null;
+  yoy_delta_by_phase?: Record<TeamPowerTierPhase, number | null>;
 }
 
 export interface TeamPowerTiersResponse {
   era: TeamPowerTierEra;
   total: number;
-  league_avg_rpo: number;
-  league_avg_econ: number;
+  league_avg_rpo: number | null;
+  league_avg_econ: number | null;
   teams: TeamPowerTierRow[];
+  mode?: TeamPowerTierMode;
+  window_label?: string;
+  season?: number | null;
+  cycle?: string | null;
+  season_from?: number;
+  season_to?: number;
+  available_seasons?: number[];
+  cycles?: TeamPowerTierCycle[];
+  champion?: string | null;
 }
 
 // ---------- /api/tactics/impact-sub* ----------
@@ -2301,6 +2521,20 @@ export type SeasonOverride = { team: string } & (
   | { custom_xi_ids: string[]; remove_player_id?: never; replacement_player_id?: never }
 );
 
+export type SeasonOverrideApplied = { team: string } & (
+  | { remove_player_id: string; replacement_player_id: string; replacement_from_reserves: boolean }
+  | { custom_xi_ids: string[] }
+);
+
+export type SeasonPlayoffSlot = "q1" | "eliminator" | "q2" | "final";
+export type SeasonStage = "League" | "Qualifier 1" | "Eliminator" | "Qualifier 2" | "Final";
+
+export interface SeasonBracketProbability {
+  team: string;
+  /** Probability of reaching the round or winning the title, from 0 to 1. */
+  prob: number;
+}
+
 export interface SimulateSeasonRequest {
   /** 100–2000. */
   n_seasons?: number;
@@ -2337,14 +2571,203 @@ export interface SimulateSeasonResponse {
   seed: number;
   league_matches: number;
   playoff_matches: number;
-  overrides_applied: ({ team: string } & (
-    | { remove_player_id: string; replacement_player_id: string; replacement_from_reserves: boolean }
-    | { custom_xi_ids: string[] }
-  )) | null;
+  overrides_applied: SeasonOverrideApplied | null;
   standings: SeasonStanding[];
+  position_probs: Record<string, number[]>;
+  bracket_odds: Record<SeasonPlayoffSlot | "champion", SeasonBracketProbability[]>;
   baseline_comparison?: SeasonDelta[];
   runtime_ms: number;
 }
+
+export interface SeasonSaveInitRequest {
+  seed?: number;
+  era?: SimulationEra;
+  overrides?: SeasonOverride | null;
+  user_team?: string | null;
+}
+
+export interface SeasonSaveAdvanceRequest {
+  save: SeasonSave;
+  count?: number;
+}
+
+export interface SeasonSaveFixtureRequest {
+  save: SeasonSave;
+  fixture_index: number;
+}
+
+export type SeasonSaveForm = "W" | "L" | "T" | "NR";
+
+export interface SeasonSaveStanding {
+  team: string;
+  P: number;
+  W: number;
+  L: number;
+  T: number;
+  NR: number;
+  Pts: number;
+  NRR: number;
+  runs_for: number;
+  runs_against: number;
+  balls_for: number;
+  balls_against: number;
+  qualified: boolean;
+  form: SeasonSaveForm[];
+}
+
+export interface SeasonSaveFixture {
+  fixture_index: number;
+  stage: SeasonStage;
+  home: string | null;
+  away: string | null;
+  venue_canonical: string | null;
+}
+
+export interface SeasonSavePlayoff extends SeasonSaveFixture {
+  winner: string | null;
+  tiebreak: boolean;
+}
+
+export interface SeasonSaveCompletedFixture extends SeasonSaveFixture {
+  home: string;
+  away: string;
+  venue: string | null;
+  winner: string | null;
+  margin_text: string;
+  home_score: string | null;
+  away_score: string | null;
+  motm_name: string | null;
+  motm_rating: Num;
+  no_result: boolean;
+  tiebreak: boolean;
+}
+
+export interface SeasonSaveAwardRank {
+  player_id: string;
+  full_name: string;
+  team: string;
+  rank: number;
+  joint_leader: boolean;
+  avg_rating: Num;
+}
+
+export interface SeasonSaveOrangeCap extends SeasonSaveAwardRank {
+  innings: number;
+  runs: number;
+  balls: number;
+  sr: Num;
+  fours: number;
+  sixes: number;
+  fifties: number;
+}
+
+export interface SeasonSavePurpleCap extends SeasonSaveAwardRank {
+  innings: number;
+  overs: string;
+  wickets: number;
+  runs_conceded: number;
+  econ: Num;
+  best_bowling: string;
+}
+
+export interface SeasonSaveMvp extends SeasonSaveAwardRank {
+  total_wpa: number;
+  runs: number;
+  wickets: number;
+  matches: number;
+}
+
+export interface SeasonSaveTournamentPlayer {
+  player_id: string;
+  full_name: string;
+  team: string;
+  role: string;
+  avg_rating: number;
+  is_keeper: boolean;
+  is_overseas: boolean;
+  can_bowl: boolean;
+  batting_position: number;
+}
+
+export interface SeasonSavePlayerTotal extends Omit<SeasonSaveTournamentPlayer, "avg_rating" | "batting_position"> {
+  matches: number;
+  rating_sum: number;
+  total_wpa: number;
+  batting_innings: number;
+  batting_slots: number;
+  runs: number;
+  balls_faced: number;
+  fours: number;
+  sixes: number;
+  fifties: number;
+  bowling_innings: number;
+  balls_bowled: number;
+  runs_conceded: number;
+  wickets: number;
+  best_wickets: number;
+  best_runs: number;
+}
+
+export interface SeasonSaveAwards {
+  orange_cap: SeasonSaveOrangeCap[];
+  purple_cap: SeasonSavePurpleCap[];
+  mvp: SeasonSaveMvp[];
+  team_of_tournament: SeasonSaveTournamentPlayer[];
+}
+
+export interface SeasonSave {
+  schema_version: 1;
+  seed: number;
+  era: SimulationEra;
+  user_team: string | null;
+  overrides_applied: SeasonOverrideApplied | null;
+  next_fixture_index: number;
+  fixtures: SeasonSaveFixture[];
+  completed_fixtures: SeasonSaveCompletedFixture[];
+  standings: SeasonSaveStanding[];
+  playoffs: Record<SeasonPlayoffSlot, SeasonSavePlayoff>;
+  awards: SeasonSaveAwards;
+  player_totals: Record<string, SeasonSavePlayerTotal>;
+  champion: string | null;
+}
+
+export interface SeasonSavePlayoffTiebreak {
+  winner: SimulationSide;
+  winner_name: string;
+  method: "seeded_coin_flip";
+}
+
+export interface SeasonSaveNoResult extends Omit<MatchdayIdentity, "venue_canonical"> {
+  venue_canonical: string | null;
+  no_result: true;
+  batting_first_team: null;
+  toss: null;
+  result: {
+    winner: "no_result";
+    winner_name: null;
+    margin_text: string;
+    team1_score_str: null;
+    team2_score_str: null;
+    margin_type: "no_result";
+  };
+  scorecards: null;
+  team_stats: null;
+  phase_stats: null;
+  close_finishes: null;
+  resolved_plan_ids: null;
+  player_of_the_match: null;
+  momentum: [];
+  overs: [];
+  turning_points: [];
+}
+
+export type SeasonSaveFixtureResponse = {
+  fixture_index: number;
+  stage: SeasonStage;
+} & (
+  | SeasonSaveNoResult
+  | (SimulateMatchdayResponse & { playoff_tiebreak?: SeasonSavePlayoffTiebreak })
+);
 
 export type Discipline = "batting" | "bowling" | "partnerships" | "team";
 export interface StatsguruParams extends PlayerFilters {
