@@ -11,14 +11,18 @@ FastAPI's worker threads.
 
 from __future__ import annotations
 
+import hashlib
 import importlib
 import importlib.util
 import inspect
+import json
 import threading
 import time
+from functools import lru_cache
+from pathlib import Path
 from typing import Any, Callable
 
-from .db import DB_PATH, METRICS_PATH, MODEL_DIR
+from .db import DB_PATH, MANIFEST_PATH, METRICS_PATH, MODEL_DIR, dumps, read_json
 
 RETRY_SECONDS = 20.0
 
@@ -48,6 +52,40 @@ def models_ready() -> bool:
         and (MODEL_DIR / "matchup_model.joblib").exists()
         and importlib.util.find_spec("models") is not None
     )
+
+
+def _file_version(path: Path) -> tuple[Path, int]:
+    return path, path.stat().st_mtime_ns
+
+
+def roster_file_sha256(path: Path) -> str:
+    # Hash LF-normalized text so Windows checkouts match the same roster artifact.
+    return hashlib.sha256(path.read_text(encoding="utf-8").encode("utf-8")).hexdigest()
+
+
+@lru_cache(maxsize=8)
+def _validated_artifact_response(
+    artifact: tuple[Path, int], manifest: tuple[Path, int], rosters: tuple[Path, int], *, featured: bool,
+) -> bytes | None:
+    try:
+        payload = read_json(artifact[0])
+        data_through = read_json(manifest[0])["last_match_date"]
+        if type(payload["schema_version"]) is not int or payload["schema_version"] != 1:
+            return None
+        if payload["data_through"] != data_through:
+            return None
+        rosters_sha256 = roster_file_sha256(rosters[0])
+        if payload["rosters_sha256"] != rosters_sha256:
+            return None
+        if featured:
+            claims = payload["claims"]
+            if isinstance(claims, list) and len(claims) == 12:
+                return dumps(claims)
+        elif isinstance(payload["simulation"], dict):
+            return dumps(payload["simulation"])
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+    return None
 
 
 class ModelRegistry:
@@ -82,10 +120,30 @@ class ModelRegistry:
             return inst
 
     def call(self, name: str, method: str, *args: Any, **kwargs: Any) -> Any:
+        precomputed = self.precomputed_response(name, method, *args, **kwargs)
+        if precomputed is not None:
+            return json.loads(precomputed)
         inst = self.get(name)
         fn: Callable[..., Any] = getattr(inst, method)
         with self._call_locks[name]:
             return fn(*args, **kwargs)
+
+    @staticmethod
+    def precomputed_response(name: str, method: str, *args: Any, **kwargs: Any) -> bytes | None:
+        featured = (name, method) == ("claims", "get_featured_claims") and not args and not kwargs
+        default_season = (name, method) == ("season", "simulate_season") and not args and all(
+            value == {"n_seasons": 300, "era": "impact_sub", "seed": 42, "overrides": None}.get(key, object())
+            for key, value in kwargs.items()
+        )
+        if not (featured or default_season):
+            return None
+        artifact = MODEL_DIR / ("featured_claims.json" if featured else "season_baseline.json")
+        try:
+            rosters = _file_version(MODEL_DIR / "season_rosters.json")
+            return _validated_artifact_response(_file_version(artifact), _file_version(MANIFEST_PATH), rosters,
+                                                featured=featured)
+        except OSError:
+            return None
 
     def reset(self) -> None:
         with self._load_lock:
@@ -130,6 +188,10 @@ class ModelRegistry:
             "win_model": lambda: self.get("win_prob"),
             "matchup_model": lambda: self.get("matchup"),
             "impact_model": lambda: self.get("impact"),
+            "impact_provider": lambda: lambda: self.get("impact"),
+            "moneyball": lambda: self.get("moneyball"),
+            "ball_sim": lambda: self.get("ball_sim"),
+            "win_prob": lambda: self.get("win_prob"),
         }
 
     def _invoke(self, fn: Callable[..., Any], positional: str | None = None) -> Any:

@@ -5,6 +5,7 @@ import { Footer, TopBar } from "./components/TopBar";
 import { useRoute } from "./lib/router";
 
 // Each tab is its own chunk, so the first paint only pays for the tab being opened.
+const HomePage = lazy(() => import("./pages/HomePage"));
 const FactCheckerPage = lazy(() => import("./pages/FactCheckerPage"));
 const PlayersPage = lazy(() => import("./pages/PlayersPage"));
 const StatsguruPage = lazy(() => import("./pages/StatsguruPage"));
@@ -24,25 +25,26 @@ export default function App() {
   return (
     <PreferencesProvider><div className="min-h-screen">
       <TopBar tab={route.tab} />
-      <main className="mx-auto max-w-[1320px] px-4 pb-6 pt-8 sm:px-6">
+      <main className="mx-auto max-w-[1320px] px-4 pb-10 pt-6 sm:px-6">
         {/* Keyed by tab so each page switch replays the short entrance animation. */}
         <div key={route.tab} className="page-enter">
         <Suspense fallback={<SkeletonCard />}>
+          {route.tab === "home" && <HomePage />}
           {route.tab === "fact-check" && <FactCheckerPage route={route} />}
           {route.tab === "players" && <PlayersPage route={route} />}
           {route.tab === "statsguru" && <StatsguruPage route={route} />}
           {route.tab === "matches" && <MatchesPage route={route} />}
           {route.tab === "compare" && <ComparePage route={route} />}
           {route.tab === "teams" && <TeamsPage route={route} />}
-          {route.tab === "impact" && <ImpactPage />}
-          {route.tab === "war-room" && <WarRoomPage />}
+          {route.tab === "impact" && <ImpactPage route={route} />}
+          {route.tab === "war-room" && <WarRoomPage route={route} />}
           {/* Keyed by query so a deep link from a player profile re-seeds the lab's pickers. */}
           {route.tab === "matchup" && <MatchupPage key={route.query.toString()} route={route} />}
           {route.tab === "grounds" && <GroundsPage route={route} />}
           {route.tab === "win-prob" && <WinProbPage route={route} />}
           {/* Keyed by query so a deep link (e.g. "Optimize Entry Point" on a profile) re-seeds the lab. */}
           {route.tab === "simulator" && <SimulatorPage key={route.query.toString()} route={route} />}
-          {route.tab === "moneyball" && <MoneyballPage />}
+          {route.tab === "moneyball" && <MoneyballPage route={route} />}
         </Suspense>
         </div>
       </main>

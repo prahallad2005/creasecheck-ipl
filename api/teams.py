@@ -51,6 +51,21 @@ ABBREVIATIONS = {
 }
 
 
+SHORT_NAMES = {
+    "Chennai Super Kings": "CSK", "Mumbai Indians": "MI", "Royal Challengers Bengaluru": "RCB",
+    "Kolkata Knight Riders": "KKR", "Sunrisers Hyderabad": "SRH", "Rajasthan Royals": "RR",
+    "Delhi Capitals": "DC", "Punjab Kings": "PBKS", "Gujarat Titans": "GT",
+    "Lucknow Super Giants": "LSG", "Deccan Chargers": "DEC", "Gujarat Lions": "GL",
+    "Kochi Tuskers Kerala": "KTK", "Pune Warriors": "PWI", "Rising Pune Supergiant": "RPS",
+}
+TEAM_COLORS = {
+    "CSK": "#f9cd05", "MI": "#004ba0", "RCB": "#d71920", "KKR": "#3a225d",
+    "SRH": "#f26522", "RR": "#e73895", "DC": "#17479e", "PBKS": "#ed1b24",
+    "GT": "#1b2133", "LSG": "#19a3d1", "DEC": "#213065", "GL": "#f26423",
+    "KTK": "#713992", "PWI": "#00a9ce", "RPS": "#cc2b91",
+}
+
+
 def _rate(runs: Any, balls: Any) -> float | None:
     return rnd(6.0 * runs / balls) if runs is not None and balls else None
 
@@ -329,6 +344,80 @@ def _top_bowlers(team: str, limit: int = 10) -> list[dict[str, Any]]:
     for r in rows:
         r["overs"] = rnd(r["overs"], 1)
     return rows
+
+
+@lru_cache(maxsize=4)
+def team_power_tiers(era: str = "impact_sub") -> dict[str, Any]:
+    if era not in ("impact_sub", "all_time"):
+        raise ValueError("era must be impact_sub or all_time")
+    start = 2023 if era == "impact_sub" else 2008
+    rows = query(
+        f"""
+        WITH league_matches AS (
+            SELECT team1, team2, winner, result_type FROM matches WHERE season >= ?
+        ), team_matches AS (
+            SELECT team1 AS team, winner, result_type FROM league_matches
+            UNION ALL
+            SELECT team2 AS team, winner, result_type FROM league_matches
+        ), results AS (
+            SELECT team, count(*) AS matches,
+                   count(*) FILTER (WHERE {DECIDED} AND winner = team) AS wins,
+                   count(*) FILTER (WHERE {DECIDED}) AS decided
+            FROM team_matches GROUP BY team
+        ), phases AS (
+            SELECT batting_team, bowling_team, phase, sum(runs_total) AS runs,
+                   sum(is_legal_ball::INT) AS balls
+            FROM deliveries WHERE {STD} AND season >= ? GROUP BY ALL
+        ), batting AS (
+            SELECT batting_team AS team, 6.0 * sum(runs) / nullif(sum(balls), 0) AS batting_rpo,
+                   6.0 * sum(runs) FILTER (WHERE phase = 'Powerplay')
+                       / nullif(sum(balls) FILTER (WHERE phase = 'Powerplay'), 0) AS powerplay_rpo,
+                   6.0 * sum(runs) FILTER (WHERE phase = 'Middle')
+                       / nullif(sum(balls) FILTER (WHERE phase = 'Middle'), 0) AS middle_rpo,
+                   6.0 * sum(runs) FILTER (WHERE phase = 'Death')
+                       / nullif(sum(balls) FILTER (WHERE phase = 'Death'), 0) AS death_rpo
+            FROM phases GROUP BY team
+        ), bowling AS (
+            SELECT bowling_team AS team, 6.0 * sum(runs) / nullif(sum(balls), 0) AS bowling_econ,
+                   6.0 * sum(runs) FILTER (WHERE phase = 'Powerplay')
+                       / nullif(sum(balls) FILTER (WHERE phase = 'Powerplay'), 0) AS powerplay_econ,
+                   6.0 * sum(runs) FILTER (WHERE phase = 'Middle')
+                       / nullif(sum(balls) FILTER (WHERE phase = 'Middle'), 0) AS middle_econ,
+                   6.0 * sum(runs) FILTER (WHERE phase = 'Death')
+                       / nullif(sum(balls) FILTER (WHERE phase = 'Death'), 0) AS death_econ
+            FROM phases GROUP BY team
+        ), league AS (
+            SELECT 6.0 * sum(runs) / nullif(sum(balls), 0) AS league_avg_rpo FROM phases
+        )
+        SELECT *, batting_rpo - league_avg_rpo AS batting_rating, league_avg_rpo - bowling_econ AS bowling_rating,
+               batting_rpo - bowling_econ AS net_rpo
+        FROM results JOIN batting USING (team) JOIN bowling USING (team) CROSS JOIN league
+        WHERE matches >= ? ORDER BY net_rpo DESC, team
+        """,
+        [start, start, 1 if era == "impact_sub" else 20],
+    )
+    league_rpo = rnd(rows[0]["league_avg_rpo"], 4) if rows else None
+    teams = []
+    for row in rows:
+        batting = row["batting_rating"] >= 0
+        bowling = row["bowling_rating"] >= 0
+        tier = {
+            (True, True): "Contender",
+            (True, False): "Explosive Batting",
+            (False, True): "Bowling Fortress",
+            (False, False): "Rebuilding",
+        }[batting, bowling]
+        short_name = SHORT_NAMES.get(row["team"], "".join(word[0] for word in row["team"].split()))
+        teams.append({
+            "team": row["team"], "short_name": short_name, "matches": row["matches"],
+            "color": TEAM_COLORS.get(short_name, "#64748b"),
+            "wins": row["wins"], "win_pct": _pct(row["wins"], row["decided"]), "tier": tier,
+            **{key: rnd(row[key], 4) for key in (
+                "batting_rpo", "bowling_econ", "net_rpo", "batting_rating", "bowling_rating",
+                "powerplay_rpo", "powerplay_econ", "middle_rpo", "middle_econ", "death_rpo", "death_econ",
+            )},
+        })
+    return {"era": era, "total": len(teams), "league_avg_rpo": league_rpo, "league_avg_econ": league_rpo, "teams": teams}
 
 
 @lru_cache(maxsize=32)

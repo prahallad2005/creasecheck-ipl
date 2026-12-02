@@ -1,20 +1,23 @@
 import { usePrefs } from "../lib/prefs";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Area, Bar, BarChart, CartesianGrid, Cell, ComposedChart, ErrorBar, Line, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { ChevronDown, Crosshair, Dices, Trophy, Loader2, Play, Sparkles, Users } from "lucide-react";
+import { ShareCardButton } from "../components/ShareCardButton";
 import { useMeta } from "../components/Filters";
 import { SearchCombobox, type SearchHit } from "../components/SearchCombobox";
-import { C, Card, ChartLegend, DataTable, EmptyState, ErrorBanner, Field, PageHeader, Pill, SectionTitle, Segmented, Select, Skeleton, Stat, axisProps, cx, inputCls, tooltipProps, type Column } from "../components/ui";
+import { C, Card, ChartLegend, DataTable, EmptyState, ErrorBanner, Field, PageHeader, Pill, SectionTitle, Segmented, Select, Skeleton, Stat, axisProps, cx, inputCls, tooltipProps, franchiseColor, type Column } from "../components/ui";
 import { api } from "../lib/api";
-import { fmtInt, fmtNum, fmtPct, fmtProb, shortVenue } from "../lib/format";
+import { fmtInt, fmtNum, fmtPct, fmtProb, fmtSigned, isNum, shortVenue } from "../lib/format";
 import { useAsync, useRunner } from "../lib/hooks";
-import { href, navigate, type Route } from "../lib/router";
+import { href, navigate, parseHash, type Route } from "../lib/router";
 import type {
   BattingProjection,
   BowlingProjection,
+  DefaultSquad,
   EntryPointCurvePoint,
   EntryPointResponse,
   InningsNum,
+  OverProgressionPoint,
   SimulateMatchRequest,
   SimulateMatchResponse,
   SimulationEra,
@@ -26,7 +29,33 @@ type Mode = "match" | "entry" | "season";
 
 const SeasonSimulatorView = lazy(() => import("./SeasonSimulatorView"));
 const MODE_QUERY: Record<Mode, string | undefined> = { match: undefined, entry: "entry-point", season: "season" };
-const modeFromQuery = (q: string | null): Mode => (q === "entry-point" ? "entry" : q === "season" ? "season" : "match");
+const modeFromQuery = (q: string | null): Mode => (q === "entry" || q === "entry-point" ? "entry" : q === "season" ? "season" : "match");
+
+export interface CustomXiHandoff {
+  team: string;
+  xi_ids: string[];
+  source: "roster" | "auction";
+  label?: string;
+  created_at: number;
+}
+
+export const CUSTOM_XI_KEY = "creasecheck:custom_xi_handoff";
+
+export function readCustomXiHandoff(route: Route): CustomXiHandoff | null {
+  if (route.query.get("handoff") !== "custom-xi") return null;
+  try {
+    const handoff = JSON.parse(sessionStorage.getItem(CUSTOM_XI_KEY) ?? "null") as Partial<CustomXiHandoff> | null;
+    if (!handoff || typeof handoff.team !== "string" || !handoff.team.trim()) return null;
+    if (handoff.source !== "roster" && handoff.source !== "auction") return null;
+    if (handoff.label !== undefined && typeof handoff.label !== "string") return null;
+    if (typeof handoff.created_at !== "number" || !Number.isFinite(handoff.created_at)) return null;
+    const ids = handoff.xi_ids;
+    if (!Array.isArray(ids) || ids.length !== 11 || !ids.every((id) => typeof id === "string" && id.trim()) || new Set(ids).size !== 11) return null;
+    return { team: handoff.team, xi_ids: ids, source: handoff.source, label: handoff.label, created_at: handoff.created_at };
+  } catch {
+    return null;
+  }
+}
 
 const ERA_OPTIONS: { value: SimulationEra; label: string }[] = [
   { value: "impact_sub", label: "Impact Sub Era 2023–26" },
@@ -36,6 +65,12 @@ const ERA_OPTIONS: { value: SimulationEra; label: string }[] = [
 const ERA_SHORT: Record<SimulationEra, string> = { impact_sub: "Impact Sub Era", pre_impact_sub: "Pre-Impact Sub", all_time: "All-Time" };
 const SIM_OPTIONS = [500, 1000, 2000, 3000].map((n) => ({ value: String(n), label: `${fmtInt(n)} sims` }));
 const SEED = 42;
+const PRESET_MATCHUPS: Record<string, string> = {
+  "mi-2020-csk-2023": "MI 2020 vs CSK 2023",
+  "icons-modern": "IPL Icons vs Modern XI",
+  "spin-pace": "Spin vs Pace",
+  "rcb-kkr-legends": "RCB vs KKR Legends",
+};
 
 const T1 = C.turf;
 const T2 = C.amber;
@@ -48,7 +83,8 @@ const QUICK_PICKS = [
   { id: "4a8a2e3b", name: "MS Dhoni" },
 ];
 
-export default function SimulatorPage({ route }: { route: Route }) {
+export default function SimulatorPage({ route: initialRoute }: { route: Route }) {
+  const [route, setRoute] = useState(initialRoute);
   const [mode, setModeState] = useState<Mode>(modeFromQuery(route.query.get("mode")));
   // Mount each studio the first time it is opened and keep it mounted, so switching back keeps its results.
   const [seen, setSeen] = useState<Set<Mode>>(() => new Set([mode]));
@@ -56,7 +92,9 @@ export default function SimulatorPage({ route }: { route: Route }) {
     setModeState(m);
     setSeen((s) => (s.has(m) ? s : new Set(s).add(m)));
     // replaceState, not a hash change: App keys this page by the query, so a hash change would remount it.
-    window.history.replaceState(null, "", href("simulator", [], { mode: MODE_QUERY[m] }));
+    const next = href("simulator", [], { ...Object.fromEntries(parseHash(window.location.hash).query), mode: MODE_QUERY[m] });
+    window.history.replaceState(null, "", next);
+    setRoute(parseHash(next));
   };
 
   return (
@@ -64,10 +102,10 @@ export default function SimulatorPage({ route }: { route: Route }) {
       <PageHeader
         eyebrow="Simulator"
         title="Play the match before it's played"
-        subtitle="A ball-by-ball Monte Carlo engine: every delivery is drawn from how that batter scores against that bowling type, at that ground, in that phase and era. Thousands of runs of the same match give a spread of outcomes, not a single guess."
-      />
-      <div className="no-scrollbar mb-5 overflow-x-auto">
-        <Segmented
+        subtitle="Simulate every ball using IPL batting, bowling and venue data."
+        compact
+        right={<Segmented
+          size="sm"
           value={mode}
           onChange={setMode}
           options={[
@@ -75,22 +113,22 @@ export default function SimulatorPage({ route }: { route: Route }) {
             { value: "entry", label: <span className="inline-flex items-center gap-1.5 whitespace-nowrap"><Crosshair size={14} /> Entry-Point Optimizer</span> },
             { value: "season", label: <span className="inline-flex items-center gap-1.5 whitespace-nowrap"><Trophy size={14} /> 74-Match Season Bracket</span> },
           ]}
-        />
-      </div>
+        />}
+      />
       {seen.has("match") && (
         <div className={mode === "match" ? undefined : "hidden"}>
-          <MatchSimulator />
+          <MatchSimulator route={route} visible={mode === "match"} />
         </div>
       )}
       {seen.has("entry") && (
         <div className={mode === "entry" ? undefined : "hidden"}>
-          <EntryPointOptimizer initialBatter={route.query.get("batter")} />
+          <EntryPointOptimizer initialBatter={route.query.get("player") ?? route.query.get("batter")} visible={mode === "entry"} />
         </div>
       )}
       {seen.has("season") && (
         <div className={mode === "season" ? undefined : "hidden"}>
           <Suspense fallback={<Skeleton className="h-[480px] rounded-2xl" />}>
-            <SeasonSimulatorView />
+            <SeasonSimulatorView route={route} visible={mode === "season"} />
           </Suspense>
         </div>
       )}
@@ -122,8 +160,39 @@ const xiFromPreset = (p: SimulatorPreset): XI => ({
 const xiComplete = (x: XI) =>
   !!x.team1_name.trim() && !!x.team2_name.trim() && (["team1_batters", "team1_bowlers", "team2_batters", "team2_bowlers"] as ListKey[]).every((k) => x[k].every(Boolean));
 
-function MatchSimulator() {
+function matchRequest(xi: XI | null, venue: string, era: SimulationEra, nSims: number): SimulateMatchRequest | null {
+  if (!xi || !xiComplete(xi) || !venue) return null;
+  return {
+    team1_name: xi.team1_name.trim(),
+    team1_batters: xi.team1_batters as string[],
+    team1_bowlers: xi.team1_bowlers as string[],
+    team2_name: xi.team2_name.trim(),
+    team2_batters: xi.team2_batters as string[],
+    team2_bowlers: xi.team2_bowlers as string[],
+    venue_canonical: venue,
+    era,
+    n_sims: nSims,
+    seed: SEED,
+  };
+}
+
+function franchiseXI(squad: DefaultSquad) {
+  return { name: squad.team, batters: squad.batting_order, bowlers: squad.bowling_options.slice(0, 7) };
+}
+
+function MatchSimulator({ route, visible }: { route: Route; visible: boolean }) {
   const presets = useAsync((s) => api.simulatorPresets(s), "sim-presets");
+  const squads = useAsync((signal) => api.moneyballSquads(signal), "moneyball-squads");
+  const [handoff] = useState(() => readCustomXiHandoff(route));
+  const [customApplied, setCustomApplied] = useState(false);
+  const drafted = useAsync(async (signal) => {
+    const profiles = await Promise.all(handoff!.xi_ids.map((id) => api.player(id, { season_from: 2023 }, signal)));
+    const ranked = profiles.map(({ player, bowling_summary: bowl }) => ({
+      id: player.player_id, name: player.full_name || player.name, recent: bowl.filtered?.balls ?? 0, career: bowl.overall?.balls ?? 0,
+    })).sort((a, b) => b.recent - a.recent || b.career - a.career);
+    const options = Math.min(6, Math.max(5, ranked.filter((player) => player.recent >= 24).length));
+    return { bowlers: ranked.slice(0, options).map((player) => player.id), names: Object.fromEntries(ranked.map(({ id, name }) => [id, name])) };
+  }, handoff?.xi_ids.join(",") ?? "", Boolean(handoff));
   const meta = useMeta();
   const [presetId, setPresetId] = useState<string | null>(null);
   const [xi, setXi] = useState<XI | null>(null);
@@ -133,25 +202,20 @@ function MatchSimulator() {
   const era = selectedEra ?? defaultEra;
   const [nSims, setNSims] = useState("2000");
   const [editOpen, setEditOpen] = useState(false);
+  const editorId = useId();
   const [names, setNames] = useState<Record<string, string>>({});
-  const sim = useRunner<SimulateMatchResponse>();
+  const sim = useRunner<{ key: string; result: SimulateMatchResponse }>();
+  const pendingKey = useRef<string | null>(null);
+  const booted = useRef(false);
+  const currentRequest = matchRequest(xi, venue, era, Number(nSims));
 
   const runWith = useCallback(
     (x: XI, v: string, e: SimulationEra, n: number) => {
-      if (!xiComplete(x) || !v) return;
-      const body: SimulateMatchRequest = {
-        team1_name: x.team1_name.trim(),
-        team1_batters: x.team1_batters as string[],
-        team1_bowlers: x.team1_bowlers as string[],
-        team2_name: x.team2_name.trim(),
-        team2_batters: x.team2_batters as string[],
-        team2_bowlers: x.team2_bowlers as string[],
-        venue_canonical: v,
-        era: e,
-        n_sims: n,
-        seed: SEED,
-      };
-      sim.run((s) => api.simulateMatch(body, s));
+      const body = matchRequest(x, v, e, n);
+      if (!body) return;
+      const key = JSON.stringify(body);
+      pendingKey.current = key;
+      sim.run(async (signal) => ({ key, result: await api.simulateMatch(body, signal) }));
     },
     [sim.run],
   );
@@ -159,6 +223,8 @@ function MatchSimulator() {
   const applyPreset = useCallback(
     (p: SimulatorPreset, run: boolean) => {
       const x = xiFromPreset(p);
+      booted.current = true;
+      setCustomApplied(false);
       setPresetId(p.id);
       setXi(x);
       setVenue(p.venue_canonical);
@@ -167,19 +233,34 @@ function MatchSimulator() {
     [runWith, era, nSims],
   );
 
-  // Auto-run the first preset once the list arrives, so the page opens on a finished simulation.
-  const booted = useRef(false);
   useEffect(() => {
+    if (booted.current) return;
     const first = presets.data?.presets[0];
-    if (first && !booted.current) {
-      booted.current = true;
-      applyPreset(first, true);
+    if (!handoff) {
+      if (first) applyPreset(first, true);
+      return;
     }
-  }, [presets.data, applyPreset]);
+    const home = squads.data?.squads[handoff.team];
+    const opponents = Object.values(squads.data?.squads ?? {}).filter((squad) => squad.team !== handoff.team);
+    const overlap = (squad: DefaultSquad) => squad.xi_ids.filter((id) => handoff.xi_ids.includes(id)).length;
+    const away = opponents.sort((a, b) => overlap(a) - overlap(b) || a.team.localeCompare(b.team))[0];
+    if (!home || !away || !drafted.data) return;
+    const opponent = franchiseXI(away);
+    const custom: XI = {
+      team1_name: handoff.team, team1_batters: handoff.xi_ids, team1_bowlers: drafted.data.bowlers,
+      team2_name: opponent.name, team2_batters: opponent.batters, team2_bowlers: opponent.bowlers,
+    };
+    booted.current = true;
+    setXi(custom);
+    setVenue(home.venue_canonical);
+    setNames({ ...drafted.data.names, ...Object.fromEntries(away.key_xi.map((player) => [player.player_id, player.full_name])) });
+    setCustomApplied(true);
+    runWith(custom, home.venue_canonical, era, Number(nSims));
+  }, [applyPreset, drafted.data, era, handoff, nSims, presets.data, runWith, squads.data]);
 
   // Learn player names from each result: presets list only ids.
   useEffect(() => {
-    const d = sim.data;
+    const d = sim.data?.result;
     if (!d) return;
     setNames((prev) => {
       const next = { ...prev };
@@ -191,111 +272,142 @@ function MatchSimulator() {
   const venues = useMemo(() => {
     const set = new Set<string>(meta?.grounds ?? []);
     for (const p of presets.data?.presets ?? []) set.add(p.venue_canonical);
+    for (const squad of Object.values(squads.data?.squads ?? {})) set.add(squad.venue_canonical);
     return [...set].sort().map((v) => ({ value: v, label: shortVenue(v) }));
-  }, [meta, presets.data]);
+  }, [meta, presets.data, squads.data]);
 
   const editSlot = (key: ListKey, i: number, id: string | null, name?: string) => {
     if (!xi) return;
     if (id && xi[key].some((x, j) => x === id && j !== i)) return; // already in this list
     if (id && name) setNames((n) => ({ ...n, [id]: name }));
     setPresetId(null);
+    if (key.startsWith("team1")) setCustomApplied(false);
     setXi({ ...xi, [key]: xi[key].map((x, j) => (j === i ? id : x)) });
   };
 
-  const canRun = !!xi && xiComplete(xi) && !!venue;
+  const runCurrent = () => { if (xi) runWith(xi, venue, era, Number(nSims)); };
+  const currentKey = JSON.stringify(currentRequest);
+  const changed = sim.data !== null && sim.data.key !== currentKey && (!sim.loading || pendingKey.current !== currentKey);
+  const handoffError = handoff && (drafted.error ?? squads.error ?? (squads.data && !squads.data.squads[handoff.team] ? new Error("The custom XI’s franchise has no current squad.") : null));
+  const franchiseOptions = Object.keys(squads.data?.squads ?? {}).sort();
+  const setFranchise = (slot: "team1" | "team2", team: string) => {
+    const squad = squads.data?.squads[team];
+    if (!xi || !squad) return;
+    const replacement = franchiseXI(squad);
+    setPresetId(null);
+    if (slot === "team1") setCustomApplied(false);
+    setNames((known) => ({ ...known, ...Object.fromEntries(squad.key_xi.map((player) => [player.player_id, player.full_name])) }));
+    setXi({ ...xi, [`${slot}_name`]: replacement.name, [`${slot}_batters`]: replacement.batters, [`${slot}_bowlers`]: replacement.bowlers });
+  };
 
   return (
-    <div className="space-y-5">
-      <Card>
+    <div className="space-y-3">
+      {customApplied && handoff && <div role="status" className="flex flex-wrap items-center gap-2 rounded-lg border border-hair border-l-4 bg-white px-3 py-2 text-xs" style={{ borderLeftColor: franchiseColor(handoff.team) }}>
+        <Pill tone="turf">Custom XI</Pill>
+        <strong>{handoff.label || handoff.team}</strong>
+        <span className="text-muted">{handoff.team} · {handoff.source === "auction" ? "Auction Room" : "Roster Builder"}</span>
+      </div>}
+      {handoff && !xi && !handoffError && <p role="status" className="text-sm text-muted">Loading the custom XI for {handoff.team}…</p>}
+      {handoffError && <ErrorBanner error={handoffError} onRetry={() => { drafted.reload(); squads.reload(); }} compact />}
+      {!handoff && route.query.get("handoff") === "custom-xi" && <p role="status" className="text-sm text-amber">No complete custom XI was available in this session.</p>}
+      <Card pad={false} className="p-2.5 sm:p-3">
         {presets.error != null && !presets.data ? (
-          <ErrorBanner error={presets.error} onRetry={presets.reload} />
+          <ErrorBanner error={presets.error} onRetry={presets.reload} compact />
         ) : (
-          <>
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">Presets</div>
-            <div className="mt-2 grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">Presets</span>
+            <div className="flex flex-wrap gap-1.5" role="group" aria-label="Match presets">
               {!presets.data
-                ? Array.from({ length: 4 }, (_, i) => <Skeleton key={i} className="h-[62px]" />)
-                : presets.data.presets.map((p) => (
-                    <button
-                      key={p.id}
-                      onClick={() => applyPreset(p, true)}
-                      className={cx(
-                        "min-w-0 rounded-lg border px-3.5 py-2.5 text-left transition-colors",
-                        presetId === p.id ? "border-ink bg-ink text-white" : "border-hair bg-paper hover:border-slate-300",
-                      )}
-                    >
-                      <div className="text-[13px] font-bold leading-snug">{p.name}</div>
-                      <div className={cx("mt-0.5 truncate text-[11.5px]", presetId === p.id ? "text-white/70" : "text-muted")}>
-                        {p.team1_name} v {p.team2_name} · {shortVenue(p.venue_canonical)}
-                      </div>
-                    </button>
-                  ))}
+                ? Array.from({ length: 4 }, (_, i) => <Skeleton key={i} className="h-7 w-40 rounded-full" />)
+                : presets.data.presets.map((p) => {
+                    const active = presetId === p.id && venue === p.venue_canonical;
+                    return (
+                      <button
+                        key={p.id}
+                        title={p.name}
+                        aria-pressed={active}
+                        onClick={() => applyPreset(p, true)}
+                        className={cx(
+                          "inline-flex flex-wrap items-baseline gap-x-1.5 rounded-full border px-2.5 py-1 text-left text-[11px] transition-colors",
+                          active ? "border-ink bg-ink text-white" : "border-hair bg-paper text-ink hover:border-turf",
+                        )}
+                      >
+                        <span className="font-bold">{PRESET_MATCHUPS[p.id] ?? p.name}</span>
+                        <span className={active ? "text-white/80" : "text-muted"}>{shortVenue(p.venue_canonical).replace(/ Stadium$/, "")}</span>
+                      </button>
+                    );
+                  })}
             </div>
-            <div className="mt-4 grid grid-cols-2 gap-3 border-t border-hair pt-4 lg:flex lg:flex-wrap lg:items-end">
-              <Field label="Venue" className="col-span-2 lg:w-72">
-                <Select value={venue} onChange={setVenue} options={venues} placeholder="Choose a ground" />
-              </Field>
-              <Field label="Era" className="col-span-2 lg:w-60">
-                <Select value={era} onChange={(v) => setEra(v as SimulationEra)} options={ERA_OPTIONS} />
-              </Field>
-              <Field label="Simulations" className="lg:w-36">
-                <Select value={nSims} onChange={setNSims} options={SIM_OPTIONS} />
-              </Field>
-              <div className="flex items-end lg:ml-auto">
-                <button
-                  disabled={!canRun || sim.loading}
-                  onClick={() => xi && runWith(xi, venue, era, Number(nSims))}
-                  className="inline-flex h-[38px] w-full items-center justify-center gap-2 rounded-lg bg-turf px-5 text-[13px] font-bold text-white shadow-sm transition-colors hover:bg-turf/90 disabled:cursor-not-allowed disabled:opacity-50 lg:w-auto"
-                >
-                  {sim.loading ? <Loader2 size={15} className="animate-spin" /> : <Play size={15} />}
-                  {sim.loading ? "Simulating…" : "Run simulation"}
-                </button>
-              </div>
-            </div>
-          </>
+          </div>
         )}
+
+          <div className="mt-2 flex flex-wrap items-end gap-x-2.5 gap-y-2 border-t border-hair pt-2">
+            {xi && franchiseOptions.length > 0 && (["team1", "team2"] as const).map((slot) => (
+              <Field key={slot} label={slot === "team1" ? "Team A" : "Team B"} className="w-48 max-w-full">
+                <Select value={xi[`${slot}_name`]} onChange={(team) => setFranchise(slot, team)}
+                  options={[...new Set([xi[`${slot}_name`], ...franchiseOptions])].filter((team) => team !== xi[slot === "team1" ? "team2_name" : "team1_name"])} />
+              </Field>
+            ))}
+            <Field label="Venue" className="w-56 max-w-full">
+              <Select value={venue} onChange={setVenue} options={venues} placeholder="Choose a ground" />
+            </Field>
+            <Field label="Era" className="w-52">
+              <Select value={era} onChange={(v) => setEra(v as SimulationEra)} options={ERA_OPTIONS} />
+            </Field>
+            <Field label="Sims" className="w-28">
+              <Select value={nSims} onChange={setNSims} options={SIM_OPTIONS} />
+            </Field>
+            <div className="flex flex-wrap gap-2">
+              <button
+                disabled={!currentRequest || sim.loading}
+                onClick={runCurrent}
+                className="cc-action primary h-9"
+              >
+                {sim.loading ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} />}
+                {sim.loading ? "Simulating…" : "Run simulation"}
+              </button>
+              <button disabled={!xi} aria-controls={editorId} aria-expanded={editOpen} onClick={() => setEditOpen(!editOpen)} className="cc-action h-9">
+                <Users size={14} /> Customize XIs
+                <ChevronDown size={14} className={cx("transition-transform", editOpen && "rotate-180")} />
+              </button>
+            </div>
+          </div>
       </Card>
 
-      {xi && (
-        <Card pad={false}>
-          <button onClick={() => setEditOpen((o) => !o)} className="flex w-full items-center justify-between px-5 py-3.5 text-left">
-            <span className="inline-flex items-center gap-2 text-[14px] font-bold text-ink">
-              <Users size={16} className="text-turf" /> Customize XIs
-              <span className="text-[12px] font-medium text-muted">
-                {xi.team1_name} v {xi.team2_name}
-              </span>
-            </span>
-            <ChevronDown size={17} className={cx("text-muted transition-transform", editOpen && "rotate-180")} />
-          </button>
-          {editOpen && (
-            <div className="grid gap-6 border-t border-hair px-5 py-5 lg:grid-cols-2">
-              {(["team1", "team2"] as const).map((t) => (
-                <TeamEditor
-                  key={t}
-                  color={t === "team1" ? T1 : T2}
-                  name={xi[`${t}_name`]}
-                  onName={(v) => setXi({ ...xi, [`${t}_name`]: v })}
-                  batters={xi[`${t}_batters`]}
-                  bowlers={xi[`${t}_bowlers`]}
-                  names={names}
-                  onSlot={(list, i, id, name) => editSlot(`${t}_${list}`, i, id, name)}
-                  bats={t === "team1" ? "first" : "second"}
-                />
-              ))}
-              {!xiComplete(xi) && <p className="text-[12.5px] font-semibold text-crimson lg:col-span-2">Fill every empty slot before running.</p>}
-            </div>
-          )}
-        </Card>
-      )}
+      {xi && <div id={editorId} hidden={!editOpen}>
+        {editOpen && <Card>
+          <div className="grid gap-6 lg:grid-cols-2">
+            {(["team1", "team2"] as const).map((t) => (
+              <TeamEditor
+                key={t}
+                color={t === "team1" ? T1 : T2}
+                name={xi[`${t}_name`]}
+                onName={(v) => { setPresetId(null); if (t === "team1") setCustomApplied(false); setXi({ ...xi, [`${t}_name`]: v }); }}
+                batters={xi[`${t}_batters`]}
+                bowlers={xi[`${t}_bowlers`]}
+                names={names}
+                onSlot={(list, i, id, name) => editSlot(`${t}_${list}`, i, id, name)}
+                bats={t === "team1" ? "first" : "second"}
+              />
+            ))}
+            {!xiComplete(xi) && <p className="text-[12.5px] font-semibold text-crimson lg:col-span-2">Fill every empty slot before running.</p>}
+          </div>
+        </Card>}
+      </div>}
 
-      {sim.error != null && <ErrorBanner error={sim.error} onRetry={() => xi && runWith(xi, venue, era, Number(nSims))} />}
+      {sim.error != null && <ErrorBanner error={sim.error} onRetry={currentRequest ? runCurrent : undefined} />}
+
+      {changed && <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber/30 bg-amber-soft px-3 py-2 text-sm text-ink">
+        <span>Inputs changed — run simulation again to refresh results</span>
+        <button type="button" className="cc-action" onClick={runCurrent} disabled={!currentRequest || sim.loading}>Run Now</button>
+      </div>}
 
       {sim.data ? (
-        <div className={cx("space-y-5 transition-opacity", sim.loading && "opacity-60")}>
-          <MatchResults d={sim.data} />
+        <div className={cx("space-y-3 transition-opacity", sim.loading && "opacity-60")}>
+          {visible && <MatchResults d={sim.data.result} />}
         </div>
       ) : (
-        sim.loading || !presets.data ? <ResultsSkeleton /> : null
+        sim.loading || presets.loading || (handoff && !xi && !handoffError) ? <ResultsSkeleton /> : null
       )}
     </div>
   );
@@ -369,17 +481,15 @@ function MatchResults({ d }: { d: SimulateMatchResponse }) {
   const t2 = d.team2.win_prob * 100;
   const tie = d.tie_prob * 100;
   const fav = t1 === t2 ? null : t1 > t2 ? d.team1 : d.team2;
-  const progression = d.over_progression.map((o) => ({ ...o, t1band: [o.team1_p25, o.team1_p75], t2band: [o.team2_p25, o.team2_p75] }));
   const [planOpen, setPlanOpen] = useState(false);
 
   return (
     <>
-      <Card className="profile-header relative overflow-hidden">
-
+      <Card pad={false} className="profile-header relative p-3 sm:px-4">
         <div className="relative flex flex-wrap items-start justify-between gap-3">
           <div>
             <div className="eyebrow">Win probability</div>
-            <h2 className="editorial-heading mt-2 text-[clamp(1.8rem,3vw,2.7rem)]">
+            <h2 className="editorial-heading mt-1 text-[clamp(1.45rem,2.5vw,2.05rem)]">
               {fav ? (
                 <>
                   {fav.name} win <span className="num">{fmtProb(fav.win_prob, 0)}</span> of {fmtInt(d.n_sims)} simulations
@@ -392,12 +502,20 @@ function MatchResults({ d }: { d: SimulateMatchResponse }) {
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             <Pill tone="turf">{ERA_SHORT[d.era]}</Pill>
-            <Pill>
-              <span className="num">{fmtInt(d.runtime_ms)} ms</span>
-            </Pill>
+            <ShareCardButton
+              title={`${d.team1.name} vs ${d.team2.name}`}
+              eyebrow="Match simulation"
+              verdict={`${fmtInt(d.n_sims)} simulations at ${shortVenue(d.venue_canonical)} · ${ERA_SHORT[d.era]}`}
+              subStats={[
+                { label: d.team1.name, value: fmtProb(d.team1.win_prob) },
+                { label: d.team2.name, value: fmtProb(d.team2.win_prob) },
+                { label: "Tie", value: fmtProb(d.tie_prob) },
+              ]}
+              filename="creasecheck-match-odds"
+            />
           </div>
         </div>
-        <div className="relative mt-5">
+        <div className="relative mt-3">
           <div className="mb-2 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-[13px] font-bold">
             <span style={{ color: T1 }}>
               {d.team1.name} <span className="num">{fmtPct(t1, 1)}</span>
@@ -407,7 +525,7 @@ function MatchResults({ d }: { d: SimulateMatchResponse }) {
               <span className="num">{fmtPct(t2, 1)}</span> {d.team2.name}
             </span>
           </div>
-          <div className="flex h-4 overflow-hidden rounded-full bg-chalk">
+          <div className="flex h-3.5 overflow-hidden rounded-full bg-chalk">
             <div className="h-full transition-[width] duration-500" style={{ width: `${t1}%`, background: T1 }} />
             <div className="h-full bg-slate-300 transition-[width] duration-500" style={{ width: `${tie}%` }} />
             <div className="h-full transition-[width] duration-500" style={{ width: `${t2}%`, background: T2 }} />
@@ -415,15 +533,10 @@ function MatchResults({ d }: { d: SimulateMatchResponse }) {
         </div>
       </Card>
 
-      <div className="grid gap-5 lg:grid-cols-2">
-        <TeamKpis t={d.team1} color={T1} bats="Bats first" />
-        <TeamKpis t={d.team2} color={T2} bats="Chases" />
-      </div>
-
-      <div className="grid gap-5 lg:grid-cols-2">
-        <Card>
-          <SectionTitle title="Score distribution" subtitle="Share of simulations ending in each 20-run band." right={<ChartLegend items={[{ label: d.team1.name, color: T1 }, { label: d.team2.name, color: T2 }]} />} />
-          <ResponsiveContainer width="100%" height={260}>
+      <div className="grid gap-3 lg:grid-cols-2">
+        <Card pad={false} className="min-w-0 p-3 sm:px-4">
+          <SectionTitle title="Projected score distribution" subtitle="Share of simulations ending in each 20-run band." right={<ChartLegend items={[{ label: d.team1.name, color: T1 }, { label: d.team2.name, color: T2 }]} />} />
+          <ResponsiveContainer width="100%" height={218}>
             <BarChart data={d.score_histogram} margin={{ top: 8, right: 8, bottom: 0, left: 4 }} barGap={1}>
               <CartesianGrid vertical={false} stroke={C.grid} />
               <XAxis dataKey="bin_label" {...axisProps} interval="preserveStartEnd" />
@@ -434,29 +547,14 @@ function MatchResults({ d }: { d: SimulateMatchResponse }) {
             </BarChart>
           </ResponsiveContainer>
         </Card>
-        <Card>
-          <SectionTitle title="Over-by-over progression" subtitle="Average score after each over; the shaded band is the middle half of simulations (25th–75th percentile)." right={<ChartLegend items={[{ label: d.team1.name, color: T1 }, { label: d.team2.name, color: T2 }]} />} />
-          <ResponsiveContainer width="100%" height={260}>
-            <ComposedChart data={progression} margin={{ top: 8, right: 8, bottom: 0, left: 4 }}>
-              <CartesianGrid vertical={false} stroke={C.grid} />
-              <XAxis dataKey="over" {...axisProps} />
-              <YAxis {...axisProps} width="auto" />
-              <Tooltip
-                {...tooltipProps}
-                labelFormatter={(l) => `After over ${l}`}
-                formatter={(v, n) => {
-                  const label = String(n).startsWith("t1") || String(n).startsWith("team1") ? d.team1.name : d.team2.name;
-                  if (Array.isArray(v)) return [`${fmtNum(Number(v[0]), 0)}–${fmtNum(Number(v[1]), 0)}`, `${label} middle half`];
-                  return [fmtNum(Number(v), 1), `${label} average`];
-                }}
-              />
-              <Area dataKey="t1band" stroke="none" fill={T1} fillOpacity={0.14} isAnimationActive={false} />
-              <Area dataKey="t2band" stroke="none" fill={T2} fillOpacity={0.14} isAnimationActive={false} />
-              <Line dataKey="team1_avg_runs" stroke={T1} strokeWidth={2.5} dot={false} isAnimationActive={false} />
-              <Line dataKey="team2_avg_runs" stroke={T2} strokeWidth={2.5} dot={false} isAnimationActive={false} />
-            </ComposedChart>
-          </ResponsiveContainer>
-        </Card>
+        <ProgressionCard match={d} />
+      </div>
+
+      <MatchWinImpact match={d} />
+
+      <div className="grid gap-3 lg:grid-cols-2">
+        <TeamKpis t={d.team1} color={T1} bats="Bats first" />
+        <TeamKpis t={d.team2} color={T2} bats="Chases" />
       </div>
 
       <div className="grid gap-5 lg:grid-cols-2">
@@ -484,6 +582,97 @@ function MatchResults({ d }: { d: SimulateMatchResponse }) {
         )}
       </Card>
     </>
+  );
+}
+
+const SCORE_TEAMS = [{ key: "team1", color: T1 }, { key: "team2", color: T2 }] as const;
+type ScoreTeam = typeof SCORE_TEAMS[number]["key"];
+
+function scoreFan(point: OverProgressionPoint, team: ScoreTeam) {
+  const low = point[`${team}_p25`];
+  const high = point[`${team}_p75`];
+  return {
+    outer: [point[`${team}_p10`] ?? low, point[`${team}_p90`] ?? high],
+    inner: [low, high],
+    center: point[`${team}_p50`] ?? point[`${team}_mean`] ?? point[`${team}_avg_runs`],
+    hasMedian: isNum(point[`${team}_p50`]),
+    hasOuter: isNum(point[`${team}_p10`]) && isNum(point[`${team}_p90`]),
+    active: point[`${team}_active_frac`],
+  };
+}
+
+function ProgressionCard({ match }: { match: SimulateMatchResponse }) {
+  const progression = match.over_progression.map((point) => ({
+    over: point.over, team1: scoreFan(point, "team1"), team2: scoreFan(point, "team2"),
+  }));
+  const usesFallback = progression.some((point) => SCORE_TEAMS.some(({ key }) => !point[key].hasMedian || !point[key].hasOuter));
+  const range = (values: number[]) => values.map((value) => fmtNum(value, 0)).join("–");
+
+  return (
+    <Card pad={false} className="min-w-0 p-3 sm:px-4">
+      <SectionTitle title="Over-by-over score fan"
+        subtitle={usesFallback ? "Older runs use the middle 50% band and average score where wider percentiles are unavailable." : "Shading shows the middle 80% and middle 50% of scores. The line is the median."}
+        right={<ChartLegend items={SCORE_TEAMS.map(({ key, color }) => ({ label: match[key].name, color }))} />} />
+      <ResponsiveContainer width="100%" height={235}>
+        <ComposedChart data={progression} margin={{ top: 8, right: 10, bottom: 0, left: 4 }}>
+          <CartesianGrid vertical={false} stroke={C.grid} />
+          <XAxis dataKey="over" {...axisProps} ticks={[1, 5, 10, 15, 20]} />
+          <YAxis {...axisProps} width="auto" />
+          <Tooltip {...tooltipProps} content={({ active, payload }) => {
+            const point = payload?.[0]?.payload as (typeof progression)[number] | undefined;
+            if (!active || !point) return null;
+            return <div className="rounded-lg border border-hair bg-white p-2.5 text-xs shadow-sm">
+              <strong>Over <span className="num">{point.over}</span></strong>
+              {SCORE_TEAMS.map(({ key, color }) => {
+                const fan = point[key];
+                return <div key={key} className="mt-1.5 border-t border-hair pt-1.5">
+                  <div className="font-semibold" style={{ color }}>{match[key].name}</div>
+                  <div className="num">{fan.hasMedian ? "Median" : "Mean"} {fmtNum(fan.center, 0)} · P25–P75 {range(fan.inner)}</div>
+                  {fan.hasOuter && <div className="num">P10–P90 {range(fan.outer)}</div>}
+                  {isNum(fan.active) && <div className="num text-muted">{fmtProb(1 - fan.active, 0)} finished before this over</div>}
+                </div>;
+              })}
+            </div>;
+          }} />
+          {SCORE_TEAMS.map(({ key, color }) => <Area key={key + "-outer"} dataKey={key + ".outer"} stroke="none" fill={color} fillOpacity={0.09} isAnimationActive={false} />)}
+          {SCORE_TEAMS.map(({ key, color }) => <Area key={key + "-inner"} dataKey={key + ".inner"} stroke="none" fill={color} fillOpacity={0.19} isAnimationActive={false} />)}
+          {SCORE_TEAMS.map(({ key, color }) => <Line key={key} type="linear" dataKey={key + ".center"} stroke={color} strokeWidth={2.5} dot={false} isAnimationActive={false} />)}
+        </ComposedChart>
+      </ResponsiveContainer>
+    </Card>
+  );
+}
+
+function MatchWinImpact({ match }: { match: SimulateMatchResponse }) {
+  // With tied games scored as half a win, the linear slope per standard deviation
+  // of a player's output is the API correlation times the result's standard deviation.
+  const meanResult = match.team1.win_prob + 0.5 * match.tie_prob;
+  const resultSpread = Math.sqrt(Math.max(0, match.team1.win_prob + 0.25 * match.tie_prob - meanResult ** 2));
+  const players = (match.player_win_impact ?? []).filter((player) => isNum(player.win_correlation))
+    .map((player) => ({ ...player, points: player.win_correlation * resultSpread * 100 }))
+    .sort((a, b) => Math.abs(b.points) - Math.abs(a.points)).slice(0, 6);
+  const scale = Math.max(1, ...players.map((player) => Math.abs(player.points)));
+  if (!players.length) return null;
+  return (
+    <Card>
+      <SectionTitle title="Player win contribution" subtitle="Estimated win-probability change per standard deviation of a player’s runs or wickets. The centre line marks zero, and ties count as half a win." />
+      <ol className="space-y-2.5">
+        {players.map((player) => (
+          <li key={`${player.team}-${player.player_id}-${player.role}`} className="grid grid-cols-[minmax(0,1fr)_minmax(3rem,1fr)_9ch] items-center gap-2 text-xs sm:gap-4">
+            <div className="min-w-0">
+              <a className="font-semibold hover:underline" href={href("players", [player.player_id])}>{player.full_name}</a>
+              <div className="text-muted">{match[player.team].name} · {player.role}</div>
+            </div>
+            <div className="relative h-2 rounded-full bg-grid" aria-hidden="true">
+              <span className="absolute inset-y-0 left-1/2 w-px bg-muted/50" />
+              <span className={cx("absolute inset-y-0 rounded-full", player.points < 0 ? "right-1/2 bg-crimson" : "left-1/2 bg-turf")}
+                style={{ width: `${Math.abs(player.points) / scale * 50}%` }} />
+            </div>
+            <span className="num text-right font-semibold" title={`Win correlation ${fmtSigned(player.win_correlation, 2)}`}>{fmtSigned(player.points, 1, " pts")}</span>
+          </li>
+        ))}
+      </ol>
+    </Card>
   );
 }
 
@@ -574,7 +763,7 @@ function RotationRow({ title, plan, color }: { title: string; plan: string[]; co
 
 // ============================================================ Mode B: entry-point optimizer
 
-function EntryPointOptimizer({ initialBatter }: { initialBatter: string | null }) {
+function EntryPointOptimizer({ initialBatter, visible }: { initialBatter: string | null; visible: boolean }) {
   const meta = useMeta();
   const [batter, setBatterState] = useState<{ id: string; name: string | null } | null>(() => {
     if (!initialBatter) return null;
@@ -600,17 +789,21 @@ function EntryPointOptimizer({ initialBatter }: { initialBatter: string | null }
 
   const setBatter = (b: { id: string; name: string | null } | null) => {
     setBatterState(b);
-    window.history.replaceState(null, "", href("simulator", [], { mode: "entry-point", batter: b?.id }));
+    const query = Object.fromEntries(parseHash(window.location.hash).query);
+    delete query.player;
+    window.history.replaceState(null, "", href("simulator", [], { ...query, mode: "entry-point", batter: b?.id }));
     if (b) runFor(b.id, venue, era, innings);
   };
 
   // A deep link from a player profile runs straight away.
   const booted = useRef(false);
   useEffect(() => {
-    if (batter && !booted.current) {
+    if (!batter || booted.current) return;
+    const start = window.setTimeout(() => {
       booted.current = true;
       runFor(batter.id, venue, era, innings);
-    }
+    }, 0);
+    return () => window.clearTimeout(start);
   }, [batter, venue, era, innings, runFor]);
 
   // Results carry the full name, which fills in the chip for deep-linked ids.
@@ -678,7 +871,7 @@ function EntryPointOptimizer({ initialBatter }: { initialBatter: string | null }
 
       {d ? (
         <div className={cx("space-y-5 transition-opacity", opt.loading && "opacity-60")}>
-          <EntryResults d={d} />
+          {visible && <EntryResults d={d} />}
         </div>
       ) : opt.loading ? (
         <ResultsSkeleton />

@@ -1,13 +1,13 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { Bar, CartesianGrid, ComposedChart, Line, ReferenceArea, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { ArrowUpRight, Flame, History, Trophy, X } from "lucide-react";
-import { DeltaPill, ImpactCard, RatingBar, fmtWpa } from "../components/ImpactCard";
+import { ImpactCard, RatingBar, fmtWpa } from "../components/ImpactCard";
 import { useMeta } from "../components/Filters";
 import { C, Card, ChartLegend, DataTable, EmptyState, ErrorBanner, Field, PageHeader, SectionTitle, Segmented, Select, Skeleton, SkeletonRows, axisProps, cx, tooltipProps, type Column } from "../components/ui";
 import { api } from "../lib/api";
 import { fmtInt, fmtNum, fmtSigned, isNum } from "../lib/format";
 import { useAsync } from "../lib/hooks";
-import { href, parseHash } from "../lib/router";
+import { href, replaceRoute, useRoute, type Route } from "../lib/router";
 import type { EraSeason, ImpactBattingRow, ImpactBowlingRow, ImpactRow, ImpactSort, Role } from "../types/api";
 
 /** The Impact Player substitute rule arrived in IPL 2023; everything from then on is shaded. */
@@ -47,18 +47,16 @@ const KimberPacingView = lazy(() => import("./KimberPacingView"));
 const BowlerQuadrantsView = lazy(() => import("./BowlerQuadrantsView"));
 const LeftRightView = lazy(() => import("./LeftRightView"));
 
-export default function ImpactPage() {
-  // A deep link such as #/impact?view=bowling (from the player bowling card) opens that view first.
-  const [view, setView] = useState<ImpactView>(() => {
-    const v = parseHash(window.location.hash).query.get("view");
-    return v === "pacing" || v === "bowling" || v === "left-right" ? v : "wpa";
-  });
+export default function ImpactPage({ route }: { route?: Route } = {}) {
+  const currentRoute = useRoute();
+  const requested = (route ?? currentRoute).query.get("view");
+  const view: ImpactView = requested === "pacing" || requested === "bowling" || requested === "left-right" ? requested : "wpa";
   return (
     <div>
       <div className="no-scrollbar mb-4 flex overflow-x-auto">
         <Segmented
           value={view}
-          onChange={setView}
+          onChange={(view) => replaceRoute("impact", [], { view })}
           options={[
             { value: "wpa", label: <span className="whitespace-nowrap">Impact &amp; WPA</span> },
             { value: "pacing", label: <span className="whitespace-nowrap">Batter Kimber Pacing</span> },
@@ -85,7 +83,12 @@ function ImpactWpaView() {
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [selected, setSelected] = useState<ImpactRow | null>(null);
+  const opener = useRef<HTMLButtonElement | null>(null);
   const meta = useMeta();
+  const closeDrawer = () => {
+    setSelected(null);
+    requestAnimationFrame(() => opener.current?.focus());
+  };
   const seasons = useMemo(() => [...(meta?.seasons ?? [])].sort((a, b) => a - b).map(String), [meta]);
 
   // Switching role keeps the equivalent sort: SR delta for batters is econ delta for bowlers.
@@ -117,16 +120,17 @@ function ImpactWpaView() {
       <PageHeader
         eyebrow="Impact & Clutch"
         title="Who actually moves the needle"
-        subtitle="Raw strike rates flatter death-over hitters and punish powerplay bowlers. These numbers compare every player to what an average player would have done in the same overs, grounds and seasons, then count how much they moved their team's chance of winning."
+        subtitle="Context-adjusted batting and bowling, measured against league averages and in wins added."
+        compact
       />
 
       <EraChart />
 
-      <Card className="mt-6">
+      <Card className="mt-4">
         <SectionTitle
           icon={<Trophy size={16} />}
           title="Impact leaderboard"
-          subtitle="WPA (win probability added) is in wins: +1.00 means the player's balls added up to one whole extra win. Clutch WPA counts only the tight, high-leverage moments. Rain-shortened and abandoned matches get no WPA; a tie counts as half a win each."
+          subtitle="One extra win equals +1.00 WPA. Clutch WPA counts high-leverage balls."
         />
         <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:flex lg:flex-wrap lg:items-end">
           <Field label="Role" className="col-span-2 sm:col-span-1">
@@ -161,16 +165,19 @@ function ImpactWpaView() {
           <EmptyState title="Nobody qualifies" hint="Lower the minimum balls or widen the season range." />
         ) : (
           <div className={cx("transition-opacity", board.loading && "opacity-60")}>
-            <ImpactTable key={`${board.data.role}-${board.data.sort}`} rows={board.data.players} role={board.data.role} onPick={setSelected} />
+            <ImpactTable key={`${board.data.role}-${board.data.sort}`} rows={board.data.players} role={board.data.role} minBalls={board.data.min_balls} onPick={(row, trigger) => {
+              opener.current = trigger;
+              setSelected(row);
+            }} />
             <p className="mt-2 text-[11px] text-muted">
               Showing the top {fmtInt(board.data.players.length)} {board.data.role === "batting" ? "batters" : "bowlers"} with {fmtInt(board.data.min_balls)}+ balls
-              {from || to ? ` between ${from || "the first season"} and ${to || "the latest"}` : " across every season"}. Click a row for the player's impact profile.
+              {from || to ? ` between ${from || "the first season"} and ${to || "the latest"}` : " across every season"}. Select a player for their impact profile.
             </p>
           </div>
         )}
       </Card>
 
-      {selected && <ImpactDrawer row={selected} role={role} onClose={() => setSelected(null)} />}
+      {selected && <ImpactDrawer row={selected} role={role} onClose={closeDrawer} />}
     </div>
   );
 }
@@ -184,12 +191,12 @@ function EraChart() {
       <SectionTitle
         icon={<History size={16} />}
         title="How T20 scoring changed, 2008 onwards"
-        subtitle="Runs per over (RPO) by phase on the left axis; average first-innings score as bars on the right. The shaded seasons are the Impact Player era, when each side could bring on a 12th player mid-match."
+        subtitle="Lines show runs per over by phase. Bars show average first-innings totals. Shading marks the Impact Player era."
       />
       {eras.error != null ? (
         <ErrorBanner error={eras.error} onRetry={eras.reload} compact />
       ) : !eras.data ? (
-        <Skeleton className="h-[320px] w-full" />
+        <Skeleton className="h-[280px] w-full" />
       ) : eras.data.length === 0 ? (
         <EmptyState title="No era data yet" />
       ) : (
@@ -227,7 +234,7 @@ function EraBody({ rows }: { rows: EraSeason[] }) {
           </div>
         )}
       </div>
-      <ResponsiveContainer width="100%" height={320}>
+      <ResponsiveContainer width="100%" height={280}>
         <ComposedChart data={data} margin={{ top: 18, right: 8, bottom: 0, left: 4 }}>
           <CartesianGrid vertical={false} stroke={C.grid} />
           <XAxis dataKey="season" {...axisProps} tick={{ ...axisProps.tick, fontSize: 10 }} interval="preserveStartEnd" />
@@ -284,17 +291,17 @@ function ShiftChip({ label, v, digits = 2 }: { label: string; v: number | null; 
 
 // ---------- Leaderboard ----------
 
-function ImpactTable({ rows, role, onPick }: { rows: ImpactRow[]; role: Role; onPick: (r: ImpactRow) => void }) {
+function ImpactTable({ rows, role, minBalls, onPick }: { rows: ImpactRow[]; role: Role; minBalls: number; onPick: (r: ImpactRow, trigger: HTMLButtonElement) => void }) {
   const rank: Column<ImpactRow> = { key: "rank", label: "#", render: (r) => rows.indexOf(r) + 1, className: "w-8 text-muted" };
   const name: Column<ImpactRow> = {
     key: "name",
     label: role === "batting" ? "Batter" : "Bowler",
     sortValue: (r) => r.full_name,
     render: (r) => (
-      <span className="flex min-w-0 flex-col">
+      <button type="button" className="flex min-w-0 flex-col text-left hover:underline" aria-haspopup="dialog" onClick={(event) => onPick(r, event.currentTarget)}>
         <span className="truncate font-sans font-semibold text-ink">{r.full_name || r.name}</span>
         <span className="truncate font-sans text-[11px] text-muted">{isBat(r) ? (r.batting_hand ?? "") : ((r as ImpactBowlingRow).bowling_type ?? "")}</span>
-      </span>
+      </button>
     ),
     className: "min-w-[160px]",
   };
@@ -304,10 +311,11 @@ function ImpactTable({ rows, role, onPick }: { rows: ImpactRow[]; role: Role; on
       label: "RAA",
       align: "right",
       sortValue: (r) => (isBat(r) ? r.batting_raa : (r as ImpactBowlingRow).bowling_raa),
-      render: (r) => <Signed v={isBat(r) ? r.batting_raa : (r as ImpactBowlingRow).bowling_raa} digits={1} />,
+      render: (r) => fmtSigned(isBat(r) ? r.batting_raa : r.bowling_raa),
     },
-    { key: "wpa", label: "Total WPA", align: "right", sortValue: (r) => r.total_wpa, render: (r) => <Signed v={r.total_wpa} digits={2} strong /> },
-    { key: "clutch", label: "Clutch WPA", align: "right", sortValue: (r) => r.clutch_wpa, render: (r) => <Signed v={r.clutch_wpa} digits={2} /> },
+    { key: "wpa", label: "Total WPA", align: "right", sortValue: (r) => r.total_wpa, render: (r) => fmtWpa(r.total_wpa) },
+    { key: "clutch", label: "Clutch WPA", align: "right", sortValue: (r) => r.clutch_wpa, render: (r) => fmtWpa(r.clutch_wpa) },
+    { key: "wpa-match", label: "WPA / Match", align: "right", heat: "high", sortValue: (r) => r.wpa_per_match, render: (r) => fmtWpa(r.wpa_per_match) },
     { key: "rating", label: "Impact", sortValue: (r) => r.impact_rating, render: (r) => <RatingBar value={r.impact_rating} />, className: "min-w-[140px]" },
   ];
 
@@ -320,8 +328,9 @@ function ImpactTable({ rows, role, onPick }: { rows: ImpactRow[]; role: Role; on
       key: "delta",
       label: "True Δ",
       align: "right",
+      heat: "high",
       sortValue: (r) => (r as ImpactBattingRow).true_sr_delta,
-      render: (r) => <DeltaPill role="batting" value={(r as ImpactBattingRow).true_sr_delta} />,
+      render: (r) => fmtSigned((r as ImpactBattingRow).true_sr_delta),
     },
   ];
   const bowl: Column<ImpactRow>[] = [
@@ -339,12 +348,13 @@ function ImpactTable({ rows, role, onPick }: { rows: ImpactRow[]; role: Role; on
       key: "delta",
       label: "True Δ",
       align: "right",
+      heat: "high",
       // Lower economy than expected is better, so flip the sign for a "best first" descending sort.
       sortValue: (r) => {
         const v = (r as ImpactBowlingRow).true_econ_delta;
         return isNum(v) ? -v : null;
       },
-      render: (r) => <DeltaPill role="bowling" value={(r as ImpactBowlingRow).true_econ_delta} />,
+      render: (r) => fmtSigned((r as ImpactBowlingRow).true_econ_delta, 2),
     },
   ];
 
@@ -353,36 +363,39 @@ function ImpactTable({ rows, role, onPick }: { rows: ImpactRow[]; role: Role; on
       rows={rows}
       columns={[rank, name, ...(role === "batting" ? bat : bowl), ...tail]}
       rowKey={(r) => r.player_id}
-      onRowClick={onPick}
+      cohortLabel={`Displayed ${role === "batting" ? "batters" : "bowlers"} with ${fmtInt(minBalls)}+ balls in the selected seasons`}
       maxHeight="640px"
       dense
     />
   );
 }
 
-function Signed({ v, digits, strong }: { v: number | null | undefined; digits: number; strong?: boolean }) {
-  const t = !isNum(v) || Math.abs(v) < 0.005 ? "text-ink-soft" : v > 0 ? "text-emerald-700" : "text-crimson";
-  return <span className={cx(t, strong && "font-semibold")}>{digits === 2 ? fmtWpa(v) : fmtSigned(v, digits)}</span>;
-}
-
 // ---------- Drawer ----------
 
 function ImpactDrawer({ row, role, onClose }: { row: ImpactRow; role: Role; onClose: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    const prev = document.body.style.overflow;
+    const element = dialog.current;
+    element?.showModal();
+    closeButton.current?.focus();
+    const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     return () => {
-      window.removeEventListener("keydown", onKey);
-      document.body.style.overflow = prev;
+      element?.close();
+      document.body.style.overflow = previousOverflow;
     };
-  }, [onClose]);
+  }, []);
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label={`${row.full_name} impact profile`}>
-      <button className="absolute inset-0 bg-ink/30 backdrop-blur-[2px]" onClick={onClose} aria-label="Close" />
-      <aside className="relative flex h-full w-full max-w-2xl flex-col overflow-y-auto bg-chalk shadow-2xl">
+    <dialog
+      ref={dialog}
+      aria-label={`${row.full_name || row.name} impact profile`}
+      className="fixed inset-y-0 right-0 left-auto m-0 h-dvh max-h-none w-full max-w-2xl bg-chalk p-0 shadow-2xl backdrop:bg-ink/30"
+      onCancel={(event) => { event.preventDefault(); onClose(); }}
+      onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}
+    >
+      <aside className="flex min-h-full flex-col">
         <div className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-hair bg-chalk/95 px-4 py-3 backdrop-blur sm:px-5">
           <div className="min-w-0">
             <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-turf">
@@ -398,7 +411,7 @@ function ImpactDrawer({ row, role, onClose }: { row: ImpactRow; role: Role; onCl
             >
               Full profile <ArrowUpRight size={13} />
             </a>
-            <button onClick={onClose} className="rounded-lg p-1.5 text-muted hover:bg-white hover:text-ink" aria-label="Close drawer">
+            <button ref={closeButton} onClick={onClose} className="rounded-lg p-1.5 text-muted hover:bg-white hover:text-ink" aria-label="Close drawer">
               <X size={18} />
             </button>
           </div>
@@ -407,6 +420,6 @@ function ImpactDrawer({ row, role, onClose }: { row: ImpactRow; role: Role; onCl
           <ImpactCard playerId={row.player_id} role={role} />
         </div>
       </aside>
-    </div>
+    </dialog>
   );
 }

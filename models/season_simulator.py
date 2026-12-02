@@ -27,6 +27,7 @@ from pipeline.canonicalize import canonical_team
 
 PAIR_SAMPLES = 128
 CACHE_VERSION = 1
+BASELINE_SCHEMA_VERSION = 1
 HOME, NEUTRAL = 0, 1
 
 
@@ -269,6 +270,14 @@ def _decode_pairs(payload):
 class SeasonAndImpactSubModel:
     """Evaluate a live substitution and sample full seasons from cached innings."""
 
+    def __init__(self, *, moneyball=None, ball_sim=None, win_prob=None):
+        if moneyball is not None:
+            self.moneyball = moneyball
+        if ball_sim is not None:
+            self.ball_model = ball_sim
+        if win_prob is not None:
+            self.wp_model = win_prob
+
     def train(self, db_path: str | Path = DEFAULT_DB, out_dir: str | Path = DEFAULT_MODEL_DIR) -> dict:
         self._initialize(out_dir, db_path)
         self.squads = self.moneyball.get_default_squads()
@@ -299,12 +308,11 @@ class SeasonAndImpactSubModel:
     def _initialize(self, model_dir, db_path):
         self.model_dir = Path(model_dir)
         self.db_path = Path(db_path)
-        self.moneyball = IPLMoneyballModel.load(model_dir, db_path)
 
     @classmethod
     def load(cls, model_dir: str | Path = DEFAULT_MODEL_DIR,
-             db_path: str | Path = DEFAULT_DB) -> SeasonAndImpactSubModel:
-        model = cls()
+             db_path: str | Path = DEFAULT_DB, *, moneyball=None, ball_sim=None, win_prob=None) -> SeasonAndImpactSubModel:
+        model = cls(moneyball=moneyball, ball_sim=ball_sim, win_prob=win_prob)
         model._initialize(model_dir, db_path)
         path = Path(model_dir)
         artifact = json.loads((path / "season_rosters.json").read_text(encoding="utf-8"))
@@ -320,6 +328,10 @@ class SeasonAndImpactSubModel:
         return model
 
     @cached_property
+    def moneyball(self):
+        return IPLMoneyballModel.load(self.model_dir, self.db_path)
+
+    @cached_property
     def ball_model(self):
         return BallSimulatorModel.load(self.model_dir)
 
@@ -329,7 +341,10 @@ class SeasonAndImpactSubModel:
 
     @cached_property
     def player_rows(self):
-        return self.moneyball.war.set_index("player_id").to_dict("index")
+        cols = ["player_id", "full_name", "primary_role", "is_overseas", "recent_bowling_balls",
+                "bowling_balls", "bowling_raa", "pp_bowl", "pp_bowl_balls", "middle_spin", "middle_spin_balls",
+                "death_bowl", "death_bowl_balls"]
+        return self.moneyball.war[cols].set_index("player_id").to_dict("index")
 
     @lru_cache(maxsize=256)
     def _tables(self, batters, bowlers, plan, venue, innings, era):
@@ -501,10 +516,20 @@ class SeasonAndImpactSubModel:
         }
 
     def _apply_override(self, overrides):
+        from api.teams import ABBREVIATIONS
+
         team = overrides.get("team")
+        if isinstance(team, str):
+            key = team.strip().casefold()
+            team = ABBREVIATIONS.get(key, next((name for name in self.squads if name.casefold() == key), team))
         if team not in self.squads:
             raise ValueError("Override team must be an active IPL franchise")
         squad = self.squads[team]
+        custom = overrides.get("custom_xi_ids")
+        if custom is not None:
+            if overrides.get("remove_player_id") is not None or overrides.get("replacement_player_id") is not None:
+                raise ValueError("Supply custom_xi_ids or a single-player replacement")
+            return self._apply_custom_xi(team, custom)
         removed = overrides.get("remove_player_id")
         if removed not in squad["batting_order"]:
             raise ValueError("remove_player_id must be in the selected team's XI")
@@ -548,6 +573,31 @@ class SeasonAndImpactSubModel:
             "team": team, "remove_player_id": removed, "replacement_player_id": replacement,
             "replacement_from_reserves": overrides.get("replacement_player_id") is None,
         }
+
+    def _apply_custom_xi(self, team, custom):
+        squad = self.squads[team]
+        if not isinstance(custom, list) or len(custom) != 11 or any(not isinstance(pid, str) for pid in custom):
+            raise ValueError("custom_xi_ids must contain 11 distinct valid player IDs")
+        if len(set(custom)) != 11:
+            raise ValueError("custom_xi_ids must contain 11 distinct valid player IDs")
+        applied = {"team": team, "custom_xi_ids": list(custom)}
+        if custom == squad["batting_order"]:
+            return self.squads, applied
+        players = self.player_rows
+        if any(pid not in players or pid not in self.ball_model.players for pid in custom):
+            raise ValueError("custom_xi_ids must contain 11 distinct valid player IDs")
+        if sum(players[pid]["is_overseas"] for pid in custom) > 4:
+            raise ValueError("custom_xi_ids exceeds the four-player overseas limit")
+        if set(custom) == set(squad["batting_order"]):
+            bowlers = squad["bowling_options"]
+        else:
+            bowlers = sorted(custom, key=lambda pid: -players[pid]["recent_bowling_balls"])
+            options = sum(players[pid]["recent_bowling_balls"] >= 24 for pid in bowlers)
+            bowlers = bowlers[:min(6, max(5, options))]
+        updated = {**squad, "xi_ids": custom, "batting_order": custom, "bowling_options": bowlers,
+                   "key_xi": [{"player_id": pid, "full_name": players[pid]["full_name"],
+                               "role": players[pid]["primary_role"]} for pid in custom]}
+        return {**self.squads, team: updated}, applied
 
     def _season_results(self, squads, pairs, n_seasons, seed):
         rng = np.random.default_rng(seed)
@@ -623,9 +673,13 @@ class SeasonAndImpactSubModel:
         squads, applied = self.squads, None
         if overrides is not None:
             squads, applied = self._apply_override(overrides)
-            team_index = self.teams.index(applied["team"])
-            changed = self._override_pairs(era, team_index, applied["remove_player_id"], applied["replacement_player_id"])
-            pairs = {**pairs, **changed}
+            if squads is not self.squads:
+                team_index = self.teams.index(applied["team"])
+                updated = squads[applied["team"]]
+                changed = self._override_pairs(
+                    era, team_index, tuple(updated["batting_order"]), tuple(updated["bowling_options"]),
+                )
+                pairs = {**pairs, **changed}
         standings = self._season_results(squads, pairs, n_seasons, seed)
         result = {
             "n_seasons": n_seasons, "era": era, "seed": seed, "league_matches": len(self.fixtures),
@@ -643,14 +697,19 @@ class SeasonAndImpactSubModel:
         result["runtime_ms"] = round(1000 * (perf_counter() - start), 2)
         return result
 
-    @lru_cache(maxsize=16)
-    def _override_pairs(self, era, team, removed, replacement):
-        squads, _ = self._apply_override({
-            "team": self.teams[team], "remove_player_id": removed, "replacement_player_id": replacement,
-        })
-        active_fixtures = set(self.fixtures)
-        keys = [key for key in self._pair_keys()
-                if team in key[:2] and (key[2] == NEUTRAL or key[:2] in active_fixtures)]
+    @lru_cache(maxsize=8)
+    def _override_pairs(self, era, team, batters, bowlers):
+        name = self.teams[team]
+        squads = {**self.squads, name: {**self.squads[name], "batting_order": batters, "bowling_options": bowlers}}
+        fixtures = set(self.fixtures)
+        keys = []
+        for rival in range(len(self.teams)):
+            if rival == team:
+                continue
+            left, right = sorted((team, rival))
+            keys.append((left, right, NEUTRAL))
+            keys.extend((home, away, HOME) for home, away in ((team, rival), (rival, team))
+                        if (home, away) in fixtures)
         return self._pair_samples(keys, squads, era)
 
 

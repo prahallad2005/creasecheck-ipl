@@ -3,9 +3,9 @@ import { useEffect, useState } from "react";
 /**
  * Minimal hash router: `#/players/abc123?ground=...`.
  * Hash routing keeps deep links working under `vite preview` and any static host
- * without server rewrites, and avoids a router dependency for eleven tabs.
+ * without server rewrites, and avoids a router dependency.
  */
-export type TabKey = "fact-check" | "players" | "statsguru" | "matches" | "compare" | "teams" | "impact" | "war-room" | "matchup" | "grounds" | "win-prob" | "simulator" | "moneyball";
+export type TabKey = "home" | "fact-check" | "players" | "statsguru" | "matches" | "compare" | "teams" | "impact" | "war-room" | "matchup" | "grounds" | "win-prob" | "simulator" | "moneyball";
 
 export interface Route {
   tab: TabKey;
@@ -14,54 +14,45 @@ export interface Route {
   query: URLSearchParams;
 }
 
-const TABS: TabKey[] = ["fact-check", "players", "statsguru", "matches", "compare", "teams", "impact", "war-room", "matchup", "grounds", "win-prob", "simulator", "moneyball"];
+const TABS: readonly string[] = ["home", "fact-check", "players", "statsguru", "matches", "compare", "teams", "impact", "war-room", "matchup", "grounds", "win-prob", "simulator", "moneyball"];
 
-/**
- * The header groups the eleven routes into seven hubs. Hubs are presentation only:
- * every `#/tab` URL stays as it was, so old deep links and bookmarks keep working.
- * A hub with more than one route shows a pill sub-bar for switching between them.
- */
-export type HubKey = "fact-check" | "players" | "teams" | "analytics" | "moneyball" | "simulator" | "match-lab";
+/** Workspaces group existing hash routes for the masthead. */
+export type HubKey = "home" | "archive" | "lab" | "market" | "simulator" | "desk";
 
 export interface Hub {
   key: HubKey;
   label: string;
-  /** The hub tab links to the first route. */
+  /** The workspace link opens the first route. */
   routes: { tab: TabKey; label: string }[];
 }
 
 export const HUBS: Hub[] = [
-  { key: "fact-check", label: "Fact-Checker", routes: [{ tab: "fact-check", label: "Fact-Checker" }] },
+  { key: "home", label: "Home", routes: [{ tab: "home", label: "Front Page" }] },
   {
-    key: "players",
-    label: "Players",
+    key: "archive",
+    label: "Archive",
     routes: [
-      { tab: "players", label: "Player Directory" },
-      { tab: "statsguru", label: "Statsguru Query" },
-      { tab: "compare", label: "Compare & DNA Studio" },
+      { tab: "players", label: "Players" },
+      { tab: "teams", label: "Teams" },
+      { tab: "grounds", label: "Grounds" },
+      { tab: "matches", label: "Matches" },
+      { tab: "statsguru", label: "Query" },
     ],
   },
   {
-    key: "teams",
-    label: "Teams & Grounds",
+    key: "lab",
+    label: "Lab",
     routes: [
-      { tab: "teams", label: "Franchises" },
-      { tab: "grounds", label: "Grounds & Pitch Evolution" },
+      { tab: "impact", label: "Boards" },
+      { tab: "matchup", label: "Matchups" },
+      { tab: "compare", label: "Compare" },
+      { tab: "war-room", label: "War Room" },
+      { tab: "win-prob", label: "Win Prob" },
     ],
   },
-  { key: "analytics", label: "Analytics", routes: [{ tab: "impact", label: "Analytics" }] },
-  { key: "moneyball", label: "Moneyball", routes: [{ tab: "moneyball", label: "Moneyball" }] },
-  { key: "simulator", label: "Simulator", routes: [{ tab: "simulator", label: "Simulator" }] },
-  {
-    key: "match-lab",
-    label: "Match Lab",
-    routes: [
-      { tab: "matches", label: "Match Scorecards" },
-      { tab: "war-room", label: "War Room & Impact Sub" },
-      { tab: "matchup", label: "Matchup Lab" },
-      { tab: "win-prob", label: "Win Probability" },
-    ],
-  },
+  { key: "market", label: "Market", routes: [{ tab: "moneyball", label: "Board" }] },
+  { key: "simulator", label: "Simulator", routes: [{ tab: "simulator", label: "Match" }] },
+  { key: "desk", label: "Desk", routes: [{ tab: "fact-check", label: "Fact-Checker" }] },
 ];
 
 export function hubOf(tab: TabKey): Hub {
@@ -70,10 +61,18 @@ export function hubOf(tab: TabKey): Hub {
 
 export function parseHash(hash: string): Route {
   const raw = hash.replace(/^#\/?/, "");
-  const [path, qs = ""] = raw.split("?");
-  const segs = path.split("/").filter(Boolean).map((s) => decodeURIComponent(s));
+  const queryStart = raw.indexOf("?");
+  const path = queryStart < 0 ? raw : raw.slice(0, queryStart);
+  const qs = queryStart < 0 ? "" : raw.slice(queryStart + 1);
+  const segs = path.split("/").filter(Boolean).map((segment) => {
+    try {
+      return decodeURIComponent(segment);
+    } catch {
+      return segment;
+    }
+  });
   if (segs[0] === "matchups") segs[0] = "matchup";
-  const tab = (TABS as string[]).includes(segs[0] ?? "") ? (segs[0] as TabKey) : "fact-check";
+  const tab = !segs.length ? "home" : TABS.includes(segs[0]) ? segs[0] as TabKey : "fact-check";
   return { tab, rest: tab === segs[0] ? segs.slice(1) : [], query: new URLSearchParams(qs) };
 }
 

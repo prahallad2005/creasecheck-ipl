@@ -636,8 +636,136 @@ export interface ClaimChartPoint {
   highlight: boolean;
 }
 
+export type JevAnswer = { name: string; label: string } & (
+  | { type: "noul"; noul: number }
+  | { type: "choice"; choice: string; confidence: number; probabilities: Record<string, number> }
+  | { type: "score"; score: number; confidence: number }
+);
+
+export interface JevDecision {
+  source: "jev" | "rules";
+  reason: string;
+  cache_hit: boolean;
+  schema_version: "jev-v2";
+  model_requested: string;
+  model_returned: string | null;
+  elapsed_ms: number;
+  question_count: number;
+  token_usage: Record<string, unknown> | null;
+  applied_fields: string[];
+  answers: JevAnswer[];
+  router?: "jev" | "deterministic";
+  rule_claim_type?: ClaimType | null;
+  resolved_claim_type?: ClaimType | null;
+}
+
+interface JevAlternative {
+  value: string;
+  label: string;
+  prob: number;
+}
+
+export interface JevChip {
+  key: string;
+  label: string;
+  value: string | number | boolean | string[] | null;
+  confidence: number | null;
+  uncertain: boolean;
+  alternatives: JevAlternative[];
+}
+
+export type JevDestination =
+  | "entity_player" | "entity_team" | "entity_ground" | "compare" | "statsguru" | "fact_check"
+  | "moneyball_board" | "moneyball_twins" | "moneyball_roster" | "moneyball_auction"
+  | "simulator_match" | "simulator_season" | "matchup" | "war_room" | "unsupported";
+
+export interface JevEntities {
+  players: { player_id: string; display_name: string; full_name: string; match_text: string }[];
+  teams: string[];
+  grounds: string[];
+  team: string | null;
+  opposition: string | null;
+  exact_entity: "players" | "teams" | "grounds" | null;
+  phase: string | null;
+  bowling_type: string | null;
+  bowling_category: string | null;
+  batter_hand: string | null;
+  innings: InningsNum | null;
+  stage: string | null;
+  result: string | null;
+  season_from: number | null;
+  season_to: number | null;
+  over_from: number | null;
+  over_to: number | null;
+  min_balls: number | null;
+  min_innings: number | null;
+  max_cr: number | null;
+  nationality: "india" | "overseas" | null;
+  role: MoneyballRole | null;
+  max_age: number | null;
+}
+
+export interface JevRouteResponse {
+  status: "resolved" | "clarify" | "unsupported";
+  destination: JevDestination;
+  route_tab: string;
+  route_rest: string[];
+  route_query: Record<string, string>;
+  target_hash: string;
+  summary: string;
+  chips: JevChip[];
+  alternatives: (JevAlternative & { destination: JevDestination; target_hash: string })[];
+  entities: JevEntities;
+  decision: JevDecision;
+}
+
+export interface JevStatsguruResponse {
+  status: "resolved" | "clarify";
+  params: StatsguruParams;
+  chips: JevChip[];
+  unresolved: string[];
+  target_hash: string;
+  decision: JevDecision;
+}
+
+export type JevScenarioAction =
+  | "roster_swap" | "find_twins" | "shortlist" | "season_whatif" | "match_sim" | "impact_sub" | "unsupported";
+
+export interface JevScenarioResponse {
+  status: "resolved" | "clarify" | "unsupported";
+  action: JevScenarioAction;
+  draft: {
+    strategy?: "win_now" | "future_3yr" | "budget_value" | "balanced";
+    team?: string;
+    teams?: string[];
+    ground?: string;
+    player_id?: string;
+    remove_player_id?: string;
+    add_player_id?: string;
+    role?: MoneyballRole;
+    phase?: string;
+    bowling_type?: string;
+    bowling_category?: string;
+    nationality?: "india" | "overseas";
+    max_cr?: number;
+    max_age?: number;
+    season_from?: number;
+    season_to?: number;
+  };
+  chips: JevChip[];
+  unresolved: string[];
+  target_hash: string;
+  decision: JevDecision;
+}
+
+export interface JevTranscriptTriageResponse {
+  lines: { index: number; text: string; is_testable: boolean; is_sarcastic: boolean }[];
+  decision: JevDecision;
+}
+
 export interface FactCheckResult {
   claim: string;
+  decision?: JevDecision;
   parsed_intent: {
     /** "unsupported" when the claim matched no testable pattern (then metrics/statistics are null). */
     claim_type: ClaimType | "unsupported";
@@ -1255,6 +1383,8 @@ export interface BatchFactCheckResponse {
   /** Testable lines dropped because the transcript went over `max_claims`. */
   segments_over_cap: string[];
   max_claims: number;
+  triage?: JevTranscriptTriageResponse["lines"];
+  decision?: JevDecision;
 }
 
 // ---------- GET /api/pacing/leaderboard, /api/pacing/player/{id} ----------
@@ -1433,6 +1563,24 @@ export interface OverProgressionPoint {
   team2_avg_runs: number;
   team2_p25: number;
   team2_p75: number;
+  team1_p10?: number;
+  team1_p50?: number;
+  team1_p90?: number;
+  team1_mean?: number;
+  team1_active_frac?: number;
+  team2_p10?: number;
+  team2_p50?: number;
+  team2_p90?: number;
+  team2_mean?: number;
+  team2_active_frac?: number;
+}
+
+export interface PlayerWinImpact {
+  player_id: string;
+  full_name: string;
+  team: "team1" | "team2";
+  role: "batting" | "bowling";
+  win_correlation: number;
 }
 
 export interface SimulateMatchResponse {
@@ -1446,6 +1594,7 @@ export interface SimulateMatchResponse {
   tie_prob: number;
   score_histogram: ScoreHistogramBin[];
   over_progression: OverProgressionPoint[];
+  player_win_impact?: PlayerWinImpact[];
   /** Bowler full name for each of the 20 overs. `team1` is team 1's attack (it bowls in innings 2). */
   bowling_plans: { team1: string[]; team2: string[] };
   runtime_ms: number;
@@ -1669,9 +1818,34 @@ export type MoneyballSort =
   | "batting_war"
   | "bowling_war"
   | "win_now_fair_cr"
-  | "projected_3yr_war";
+  | "projected_3yr_war"
+  | "value_score"
+  | "trajectory_delta";
 export type CareerStage = "Ascending" | "Prime" | "Veteran" | "Unknown";
 export type MoneyballRole = "Batter" | "Bowler" | "All-Rounder";
+export type MoneyballFormTrend = "Hot" | "Steady" | "Cold";
+export type MoneyballTrajectory = MoneyballFormTrend | "Rising" | "Peak" | "Declining";
+export type MoneyballAgePhase = "Rising" | "Prime" | "Veteran" | "Late Career" | "Unknown";
+
+export interface MoneyballPlayerDetails {
+  display_name?: string;
+  short_name?: string;
+  age_phase?: MoneyballAgePhase | null;
+  form_trend?: MoneyballFormTrend | null;
+  war_lo?: number | null;
+  war_hi?: number | null;
+  fair_cr_lo?: number | null;
+  fair_cr_hi?: number | null;
+  is_keeper?: boolean;
+  value_tier?: MoneyballValueTier;
+  annual_forecast?: {
+    season: number;
+    expected_war: number;
+    return_probability: number;
+    expected_balls_if_returning: number;
+  }[];
+}
+export type MoneyballValueTier = "Cornerstone" | "Core Starter" | "High-Value Bargain" | "Role Specialist" | "Depth";
 
 export interface MoneyballWarParams {
   role?: MoneyballRole;
@@ -1682,9 +1856,12 @@ export interface MoneyballWarParams {
   limit?: number;
   /** Career-stage filter; absent means every stage. */
   stage?: Exclude<CareerStage, "Unknown">;
+  max_cr?: number;
+  archetype?: string;
+  tier?: MoneyballValueTier;
 }
 
-export interface WarRow {
+export interface WarRow extends MoneyballPlayerDetails {
   player_id: string;
   name: string | null;
   full_name: string;
@@ -1717,7 +1894,7 @@ export interface WarRow {
   scarcity_multiplier: number;
   /** Career-rate fair price, in crore rupees. */
   fair_auction_cr: number;
-  /** 2023-onward fair price, in crore rupees. With age curves on, this is the 3-year, age-adjusted price. */
+  /** Three-year, age-adjusted fair price in crore rupees. */
   recent_fair_cr: number;
   // Age-curve fields. Optional: older API builds omit them and the UI hides what is missing.
   age?: number | null;
@@ -1728,6 +1905,13 @@ export interface WarRow {
   projected_3yr_war?: number;
   /** One-season price for a team buying for this year only, in crore rupees. */
   win_now_fair_cr?: number;
+  archetype?: string;
+  trajectory?: MoneyballTrajectory;
+  trajectory_delta?: number;
+  availability_factor?: number;
+  season_war_series?: SeasonWarPoint[];
+  war_percentile?: number;
+  value_score?: number;
 }
 
 /** GET /api/moneyball/age-curves: relative output by age for each discipline. */
@@ -1807,6 +1991,240 @@ export interface SquadGapsResponse {
   recommendations: AuctionTarget[];
 }
 
+export interface SeasonWarPoint {
+  season: number;
+  war: number;
+  balls: number;
+}
+
+export interface PlayerDna6 {
+  pp_bat: number;
+  middle_bat: number;
+  death_bat: number;
+  pp_bowl: number;
+  middle_spin: number;
+  death_bowl: number;
+}
+
+export interface RosterXiPlayer extends MoneyballPlayerDetails {
+  player_id: string;
+  full_name: string;
+  country: string;
+  is_overseas: boolean;
+  primary_role: MoneyballRole;
+  specialty: string;
+  archetype: string;
+  age: number | null;
+  career_stage: CareerStage;
+  trajectory: MoneyballTrajectory;
+  recent_fair_cr: number;
+  win_now_fair_cr: number;
+  recent_war_per_season: number;
+  projected_3yr_war: number;
+  last_season: number | null;
+  availability_factor: number;
+  season_war_series: SeasonWarPoint[];
+}
+
+export interface TwinPlayer extends RosterXiPlayer {
+  dna: PlayerDna6;
+  similarity_pct: number;
+  savings_cr: number;
+  age_delta: number | null;
+  shared_traits: string[];
+  retained_war_pct?: number;
+  phase_overlap_pct?: number;
+  below_style_threshold?: boolean;
+}
+
+export interface AggregateBundle {
+  players: RosterXiPlayer[];
+  total_cost_cr: number;
+  savings_cr: number;
+  slots_used: number;
+  overseas_added: number;
+  phase_coverage: { pp: number; middle: number; death: number };
+  combined_war: number;
+  war_retained_pct: number;
+  label: string;
+}
+
+export interface MoneyballTwinsParams {
+  limit?: number;
+  cheaper_only?: boolean;
+  domestic_only?: boolean;
+}
+
+export interface MoneyballTwinsResponse {
+  target: RosterXiPlayer & { dna: PlayerDna6 };
+  target_qualified: boolean;
+  twins: TwinPlayer[];
+  style_twins: TwinPlayer[];
+  cheaper_replacements: TwinPlayer[];
+  aggregate_bundles: AggregateBundle[];
+  domestic_aggregate_bundle?: AggregateBundle;
+}
+
+export interface RosterEvalRequest {
+  team_name: string;
+  xi_ids: string[];
+  venue_canonical: string;
+  cap_cr?: number;
+  /** Defaults to the lowest-WAR player in a full XI. Omit to add to an incomplete XI. */
+  swap_slot_player_id?: string | null;
+  impact_sub_id?: string | null;
+  limit?: number;
+}
+
+export interface RosterBalanceDim {
+  dimension: keyof PlayerDna6;
+  label: string;
+  short_label: string;
+  team_score: number;
+  league_median: number;
+  percentile: number;
+  gap_severity: number;
+  venue_weight: number;
+  status: "strength" | "average" | "gap";
+}
+
+export interface RosterProjection {
+  projected_wins: number;
+  baseline_wins: number;
+  wins_delta: number;
+  playoff_prob: number | null;
+  baseline_playoff_prob: number;
+  playoff_prob_delta: number | null;
+  title_prob: number | null;
+  baseline_title_prob: number;
+  title_prob_delta: number | null;
+  xi_total_war: number;
+  baseline_xi_war: number;
+  is_provisional?: boolean;
+}
+
+export interface RosterSwapCandidate extends Omit<RosterXiPlayer, "season_war_series"> {
+  marginal_wins_added: number;
+  projected_wins_if_swapped: number;
+  playoff_prob_delta_if_swapped: number | null;
+  net_cap_delta_cr: number;
+  fit_reason: string;
+}
+
+export interface RosterValidity {
+  has_keeper: boolean;
+  has_20_overs: boolean;
+  bowling_options_count: number;
+  overseas_compliant: boolean;
+  cap_compliant: boolean;
+}
+
+export interface RosterEvalResponse {
+  team: string;
+  venue_canonical: string;
+  xi_spend_cr: number;
+  cap_cr: number;
+  xi_cap_target_cr: number;
+  remaining_cap_cr: number;
+  overseas_count: number;
+  overseas_limit: number;
+  cap_compliant: boolean;
+  overseas_compliant: boolean;
+  swap_slot_player_id: string | null;
+  validity: RosterValidity;
+  impact_sub_id: string | null;
+  impact_sub_player?: RosterXiPlayer | null;
+  post_sub_xi_players: RosterXiPlayer[] | null;
+  xi_players: RosterXiPlayer[];
+  balance_matrix: RosterBalanceDim[];
+  projection: RosterProjection;
+  detected_gaps: SquadGap[];
+  suggested_swaps: RosterSwapCandidate[];
+}
+
+export type AuctionSet =
+  | "Marquee" | "Powerplay Batters" | "Middle & Finishers" | "Fast Bowlers" | "Spinners" | "All-Rounders";
+
+export interface AuctionPlayer {
+  player_id: string;
+  display_name: string;
+  short_name: string;
+  country: string;
+  is_overseas: boolean;
+  primary_role: MoneyballRole;
+  archetype: string;
+  age: number | null;
+  age_phase: MoneyballAgePhase | null;
+  form_trend: MoneyballFormTrend | null;
+  fair_cr: number;
+  win_now_cr: number;
+  recent_war: number;
+  projected_3yr_war: number;
+  is_keeper: boolean;
+  bowling_overs_cap: number;
+  dna: PlayerDna6;
+}
+
+export interface AuctionLot extends AuctionPlayer {
+  set_name: AuctionSet;
+  base_price_cr: number;
+}
+
+export interface AuctionFranchisePreset {
+  team: string;
+  short_name: string;
+  home_venue: string;
+  color: string;
+  retained_core: (AuctionPlayer & { retention_charge_cr: number })[];
+  remaining_purse_cr: number;
+  overseas_count: number;
+  gap_weights: PlayerDna6;
+}
+
+export interface AuctionPoolResponse {
+  purse_cr: number;
+  xi_target_cr: number;
+  overseas_limit: number;
+  squad_target: number;
+  increment_ladder: { up_to_cr: number | null; increment_cr: number }[];
+  franchises: AuctionFranchisePreset[];
+  lots: AuctionLot[];
+}
+
+// ---------- /api/teams/power-tiers ----------
+
+export type TeamPowerTierEra = "impact_sub" | "all_time";
+export type TeamPowerTier = "Contender" | "Explosive Batting" | "Bowling Fortress" | "Rebuilding";
+
+export interface TeamPowerTierRow {
+  team: string;
+  short_name: string;
+  matches: number;
+  wins: number;
+  win_pct: number | null;
+  color: string;
+  batting_rpo: number;
+  bowling_econ: number;
+  net_rpo: number;
+  batting_rating: number;
+  bowling_rating: number;
+  powerplay_rpo: number | null;
+  powerplay_econ: number | null;
+  middle_rpo: number | null;
+  middle_econ: number | null;
+  death_rpo: number | null;
+  death_econ: number | null;
+  tier: TeamPowerTier;
+}
+
+export interface TeamPowerTiersResponse {
+  era: TeamPowerTierEra;
+  total: number;
+  league_avg_rpo: number;
+  league_avg_econ: number;
+  teams: TeamPowerTierRow[];
+}
+
 // ---------- /api/tactics/impact-sub* ----------
 
 export interface ImpactSubHistoryRow {
@@ -1878,11 +2296,10 @@ export interface ImpactSubResponse {
 
 // ---------- POST /api/simulator/season ----------
 
-export interface SeasonOverride {
-  team: string;
-  remove_player_id: string;
-  replacement_player_id?: string | null;
-}
+export type SeasonOverride = { team: string } & (
+  | { remove_player_id: string; replacement_player_id?: string | null; custom_xi_ids?: never }
+  | { custom_xi_ids: string[]; remove_player_id?: never; replacement_player_id?: never }
+);
 
 export interface SimulateSeasonRequest {
   /** 100–2000. */
@@ -1920,7 +2337,10 @@ export interface SimulateSeasonResponse {
   seed: number;
   league_matches: number;
   playoff_matches: number;
-  overrides_applied: { team: string; remove_player_id: string; replacement_player_id: string; replacement_from_reserves: boolean } | null;
+  overrides_applied: ({ team: string } & (
+    | { remove_player_id: string; replacement_player_id: string; replacement_from_reserves: boolean }
+    | { custom_xi_ids: string[] }
+  )) | null;
   standings: SeasonStanding[];
   baseline_comparison?: SeasonDelta[];
   runtime_ms: number;

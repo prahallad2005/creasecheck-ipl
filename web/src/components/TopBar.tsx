@@ -1,213 +1,183 @@
 import { useEffect, useRef, useState } from "react";
-import { BookOpen, ListFilter, SlidersHorizontal, Activity, BadgeIndianRupee, Dices, Flame, Gauge, GitCompareArrows, MapPin, Scale, Shield, Swords, Trophy, Users } from "lucide-react";
+import { Activity, Search, SlidersHorizontal } from "lucide-react";
 import { api } from "../lib/api";
 import { fmtInt } from "../lib/format";
 import { useAsync } from "../lib/hooks";
-import { HUBS, href, hubOf, navigate, type HubKey, type TabKey } from "../lib/router";
+import { HUBS, href, hubOf, type TabKey } from "../lib/router";
+import { CommandPalette } from "./CommandPalette";
 import PreferencesDrawer from "./PreferencesDrawer";
-import { SearchCombobox } from "./SearchCombobox";
 import { cx } from "./ui";
 
-type Icon = typeof Scale;
-
-const HUB_ICONS: Record<HubKey, Icon> = {
-  "fact-check": Scale,
-  players: Users,
-  teams: Trophy,
-  analytics: Flame,
-  moneyball: BadgeIndianRupee,
-  simulator: Dices,
-  "match-lab": Swords,
-};
-
-const ROUTE_ICONS: Partial<Record<TabKey, Icon>> = {
-  players: Users,
-  compare: GitCompareArrows,
-  statsguru: ListFilter,
-  matches: BookOpen,
-  teams: Trophy,
-  grounds: MapPin,
-  "war-room": Shield,
-  matchup: Swords,
-  "win-prob": Gauge,
-};
-
 function CoveragePill() {
-  // Re-poll health every 8s until the backend answers, so the pill turns live on its own.
-  const health = useAsync((s) => api.health(s), "health");
+  const health = useAsync(async (signal) => {
+    await Promise.resolve();
+    signal.throwIfAborted();
+    return api.health(signal);
+  }, "health");
   useEffect(() => {
     if (!health.error) return;
-    const t = setInterval(health.reload, 8000);
-    return () => clearInterval(t);
+    const timer = window.setInterval(health.reload, 8000);
+    return () => window.clearInterval(timer);
   }, [health.error, health.reload]);
 
-  if (health.error) {
-    return (
-      <span className="inline-flex items-center gap-1.5 rounded-full border border-amber/30 bg-amber-soft/70 px-2.5 py-1 text-[11px] font-semibold text-amber">
-        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber" /> API starting…
-      </span>
-    );
-  }
-  if (health.data && !health.data.database_ready) {
-    return (
-      <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-amber/30 bg-amber-soft/70 px-2.5 py-1 text-[11px] font-semibold text-amber" title="The API is up but the DuckDB file isn't built yet. Run the pipeline first.">
-        <span className="h-1.5 w-1.5 rounded-full bg-amber" /> Database not built
-      </span>
-    );
-  }
-  const m = health.data?.manifest;
-  if (!m) return <span className="skeleton inline-block h-6 w-44 rounded-full" />;
-  const seasons = m.seasons ?? [];
-  const range = seasons.length ? `${Math.min(...seasons)}–${Math.max(...seasons)}` : "";
+  const manifest = health.data?.manifest;
+  const seasons = manifest?.seasons ?? [];
+  const years = seasons.length ? `${Math.min(...seasons)}–${Math.max(...seasons)}` : "";
+  const live = !health.error && health.data?.database_ready === true && Boolean(manifest);
+  const modelsPending = live && !health.data?.models_ready;
+  let label = "Checking coverage…";
+  let detail: string | undefined;
+  if (health.error) label = "API starting…";
+  else if (health.data && !health.data.database_ready) label = "Database not built";
+  else if (manifest) {
+    label = `${fmtInt(manifest.total_matches)} matches${years ? ` · ${years}` : ""}`;
+    detail = `${fmtInt(manifest.total_deliveries)} deliveries · ${fmtInt(manifest.total_players)} players · ${fmtInt(manifest.total_grounds)} grounds · Bowling style known for ${manifest.bowling_style_delivery_coverage_pct}% of balls`;
+  } else if (health.data) label = "Coverage unavailable";
+
+  const coverage = modelsPending ? `${label} · Models training` : label;
   return (
-    <span className="inline-flex items-center gap-1.5">
-      <span
-      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-turf/20 bg-turf-soft/50 px-2.5 py-1 text-[11px] font-semibold text-turf"
-      title={`${fmtInt(m.total_deliveries)} deliveries · ${fmtInt(m.total_players)} players · ${fmtInt(m.total_grounds)} grounds · bowling style known for ${m.bowling_style_delivery_coverage_pct}% of balls`}
+    <span
+      role="status"
+      title={detail ? `${coverage} · ${detail}` : coverage}
+      className={cx("inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-[11px] font-semibold xl:border xl:px-2", live && !modelsPending ? "border-up/20 text-up" : "border-amber/25 text-amber")}
     >
-      <span className="h-1.5 w-1.5 rounded-full bg-turf" />
-      <span className="num">{fmtInt(m.total_matches)}</span> Matches
-      {range && (
-        <>
-          {" "}· <span className="num">{range}</span>
-        </>
-      )}
-      </span>
-      {health.data && !health.data.models_ready && (
-        <span
-          className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-amber/30 bg-amber-soft/70 px-2.5 py-1 text-[11px] font-semibold text-amber"
-          title="Some model files are missing. Raw stats work; model-backed panels (matchup, win probability, impact, War Room) show a notice until training finishes."
-        >
-          <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber" /> Models training
-        </span>
-      )}
+      <span aria-hidden="true" className={cx("size-2 shrink-0 rounded-full", live && !modelsPending ? "bg-up" : "bg-amber", (!health.data || modelsPending) && "motion-safe:animate-pulse")} />
+      <span className="sr-only xl:not-sr-only xl:whitespace-nowrap">{coverage}</span>
     </span>
   );
 }
 
+function revealCurrent(nav: HTMLElement | null, fade = 0) {
+  const current = nav?.querySelector<HTMLElement>("[aria-current]");
+  if (!nav || !current) return;
+  const viewport = nav.getBoundingClientRect();
+  const link = current.getBoundingClientRect();
+  const right = viewport.right - Math.max(12, viewport.width * fade);
+  if (link.left < viewport.left) nav.scrollLeft += link.left - viewport.left;
+  else if (link.right > right) nav.scrollLeft += link.right - right;
+}
+
 export function TopBar({ tab }: { tab: TabKey }) {
   const [customizing, setCustomizing] = useState(false);
-  const searchRef = useRef<HTMLInputElement>(null);
+  const [searching, setSearching] = useState(false);
   const headerRef = useRef<HTMLElement>(null);
+  const workspaceRef = useRef<HTMLElement>(null);
+  const viewsRef = useRef<HTMLElement>(null);
   const hub = hubOf(tab);
-  const subRoutes = hub.routes.length > 1 ? hub.routes : null;
+  const subRoutes = hub.key === "archive" || hub.key === "lab" ? hub.routes : null;
 
-  // The header grows a row on multi-route hubs and wraps on phones, so its live height is published
-  // as --header-h so report links scroll clear of the masthead.
   useEffect(() => {
-    const el = headerRef.current;
-    if (!el) return;
-    const set = () => document.documentElement.style.setProperty("--header-h", `${el.offsetHeight}px`);
-    set();
-    const ro = new ResizeObserver(set);
-    ro.observe(el);
-    return () => ro.disconnect();
+    const header = headerRef.current;
+    if (!header) return;
+    const update = () => document.documentElement.style.setProperty("--header-h", `${header.offsetHeight}px`);
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(header);
+    return () => observer.disconnect();
   }, []);
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement;
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        searchRef.current?.focus();
-      } else if (e.key === "/" && !typing) {
-        e.preventDefault();
-        searchRef.current?.focus();
-      }
+    revealCurrent(workspaceRef.current, window.innerWidth < 640 ? 0.12 : 0);
+    revealCurrent(viewsRef.current);
+  }, [tab]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || customizing) return;
+      const shortcut = (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k";
+      const editable = event.target instanceof HTMLElement && (
+        event.target.isContentEditable || Boolean(event.target.closest("input, textarea, select, [role='textbox']"))
+      );
+      const slash = event.key === "/" && !editable && !event.ctrlKey && !event.metaKey && !event.altKey;
+      if (!shortcut && (!slash || searching)) return;
+      event.preventDefault();
+      setSearching(true);
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [customizing, searching]);
 
   return (
-    <header ref={headerRef} className="sticky top-0 z-40 border-b border-hair bg-chalk/95 shadow-[0_2px_6px_-4px_#1d352b40] backdrop-blur-xl">
-      <div className="relative mx-auto flex max-w-[1320px] flex-wrap items-center gap-x-5 gap-y-2 px-4 py-2.5 sm:px-6 md:py-3.5">
-        <a href={href("fact-check")} className="flex shrink-0 items-center gap-2.5">
-          <span className="brand-mark flex h-9 w-9 items-center justify-center rounded-md bg-ink">
-            <span className="flex -skew-x-6 gap-[3px]">
-              <span className="h-4 w-[3px] rounded-sm bg-chalk" />
-              <span className="h-4 w-[3px] rounded-sm bg-chalk" />
-              <span className="h-4 w-[3px] rounded-sm bg-[#abcf98]" />
+    <header ref={headerRef} className="sticky top-0 z-40 bg-chalk shadow-[0_2px_6px_-4px_#10242140]">
+      <div className="h-[52px] border-b border-hair">
+        <div className="mx-auto flex h-full max-w-[1320px] items-center gap-2 px-3 sm:gap-4 sm:px-6">
+          <a href={href("home")} aria-label="CreaseCheck home" className="flex shrink-0 items-center gap-2">
+            <span aria-hidden="true" className="brand-mark flex size-8 items-center justify-center rounded-md bg-night">
+              <span className="flex -skew-x-6 gap-[3px]">
+                <span className="h-4 w-[3px] rounded-sm bg-chalk" />
+                <span className="h-4 w-[3px] rounded-sm bg-chalk" />
+                <span className="h-4 w-[3px] rounded-sm bg-mint" />
+              </span>
             </span>
-          </span>
-          <span className="text-[23px] font-extrabold tracking-[-.065em] text-ink">
-            Crease<span className="text-turf">Check</span>
-          </span>
-        </a>
-        <div className="hidden border-l border-hair pl-5 md:block">
-          <CoveragePill />
-        </div>
-        <div className="min-w-0 flex-1 md:ml-auto md:max-w-[375px]">
-          <SearchCombobox
-            variant="global"
-            inputRef={searchRef}
-            placeholder="Search players, teams or grounds…"
-            include={["players", "teams", "grounds"]}
-            onSelect={(hit) => {
-              if (hit.kind === "player") navigate("players", [hit.player.player_id]);
-              else if (hit.kind === "team") navigate("teams", [hit.team]);
-              else navigate("grounds", [hit.ground.venue_canonical]);
-            }}
-          />
-        </div>
-        <button className="cc-action" title="Customize" aria-label="Customize" onClick={() => setCustomizing(true)}><SlidersHorizontal size={15} /><span className="hidden sm:inline">Customize</span></button>
-        {customizing && <PreferencesDrawer onClose={() => setCustomizing(false)} />}
-      </div>
-      {/* Seven hubs fit one row from ~760px up; below that the strip scrolls sideways rather than wrapping. */}
-      <nav aria-label="Sections" className="no-scrollbar mx-auto max-w-[1320px] overflow-x-auto border-t border-hair/80 px-1 sm:px-4">
-        <ul className="flex min-w-max gap-0.5 sm:gap-2 lg:gap-4">
-          {HUBS.map((h) => {
-            const Icon = HUB_ICONS[h.key];
-            const active = h.key === hub.key;
-            return (
-              <li key={h.key}>
-                <a
-                  href={href(h.routes[0].tab)}
-                  className={cx(
-                    "group relative flex items-center gap-2 whitespace-nowrap px-2.5 py-3 text-[13.5px] font-semibold transition-colors",
-                    active ? "text-turf" : "text-ink-soft hover:text-turf",
-                  )}
-                  aria-current={active ? "page" : undefined}
-                >
-                  <Icon size={15} className={cx("shrink-0 transition-colors", active ? "text-turf" : "text-muted/80 group-hover:text-ink-soft")} />
-                  {h.label}
-                  <span className={cx("absolute inset-x-2.5 bottom-0 h-[3px] transition-all", active ? "bg-turf opacity-100" : "bg-hair opacity-0 group-hover:opacity-100")} />
-                </a>
-              </li>
-            );
-          })}
-          <li className="ml-auto flex items-center pr-2 md:hidden">
+            <span aria-hidden="true" className="hidden text-xl font-extrabold tracking-[-.065em] text-ink sm:inline">
+              Crease<span className="text-turf">Check</span>
+            </span>
+          </a>
+          <div className="h-full min-w-0 flex-1">
+            <nav ref={workspaceRef} aria-label="Workspaces" className="no-scrollbar h-full overflow-x-auto [mask-image:linear-gradient(to_right,black_88%,transparent)] sm:[mask-image:none]">
+              <ul className="flex h-full min-w-max items-stretch gap-0.5 pr-8 sm:pr-0 lg:gap-2">
+                {HUBS.map(workspace => {
+                  const active = workspace.key === hub.key;
+                  const landing = workspace.routes[0].tab;
+                  return (
+                    <li key={workspace.key} className="flex">
+                      <a
+                        href={href(landing)}
+                        aria-current={active ? (tab === landing ? "page" : "location") : undefined}
+                        className={cx("relative flex items-center whitespace-nowrap px-2 text-xs font-semibold hover:text-turf focus-visible:outline-offset-[-3px] sm:px-3 lg:text-sm", active ? "text-turf-strong after:absolute after:inset-x-2 after:bottom-0 after:h-0.5 after:bg-turf sm:after:inset-x-3" : "text-ink-soft")}
+                      >
+                        {workspace.label}
+                      </a>
+                    </li>
+                  );
+                })}
+              </ul>
+            </nav>
+          </div>
+          <div className="flex shrink-0 items-center gap-1 sm:gap-2">
+            <button
+              type="button"
+              className="flex h-8 items-center gap-2 rounded-md border border-hair bg-paper px-2 text-xs font-semibold text-ink-soft hover:border-turf hover:text-turf"
+              aria-label="Ask or Search"
+              aria-haspopup="dialog"
+              aria-keyshortcuts="Control+k Meta+k /"
+              title="Ask or Search (Ctrl+K or /)"
+              onClick={() => setSearching(true)}
+            >
+              <Search size={15} aria-hidden="true" />
+              <span className="hidden whitespace-nowrap lg:inline">Ask or Search…</span>
+              <kbd aria-hidden="true" className="num hidden rounded border border-hair bg-chalk px-1 text-[10px] text-muted lg:inline">Ctrl+K</kbd>
+            </button>
             <CoveragePill />
-          </li>
-        </ul>
-      </nav>
+            <button type="button" className="flex size-8 items-center justify-center rounded-md border border-hair bg-paper text-ink-soft hover:border-turf hover:text-turf" title="Customize" aria-label="Customize" aria-haspopup="dialog" onClick={() => setCustomizing(true)}>
+              <SlidersHorizontal size={15} aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      </div>
       {subRoutes && (
-        <div className="border-t border-hair/80 bg-[#f0f3ed]/80">
-          <nav aria-label={`${hub.label} views`} className="no-scrollbar mx-auto max-w-[1320px] overflow-x-auto px-4 sm:px-6">
-            <ul className="flex min-w-max items-center gap-1.5 py-2">
-              {subRoutes.map((r) => {
-                const Icon = ROUTE_ICONS[r.tab];
-                const active = r.tab === tab;
-                return (
-                  <li key={r.tab}>
+        <div className="h-9 border-b border-hair bg-grid">
+          <div className="relative mx-auto h-full max-w-[1320px] after:pointer-events-none after:absolute after:inset-y-0 after:right-0 after:w-6 after:bg-linear-to-l after:from-grid sm:after:hidden">
+            <nav ref={viewsRef} aria-label={`${hub.label} views`} className="no-scrollbar h-full overflow-x-auto px-3 sm:px-6">
+              <ul className="flex h-full min-w-max items-center gap-1 pr-6 sm:pr-0">
+                {subRoutes.map(route => (
+                  <li key={route.tab}>
                     <a
-                      href={href(r.tab)}
-                      aria-current={active ? "page" : undefined}
-                      className={cx(
-                        "inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-[12.5px] font-semibold transition-colors",
-                        active ? "border-ink bg-ink text-white shadow-sm" : "border-transparent text-ink-soft hover:border-hair hover:bg-paper hover:text-ink",
-                      )}
+                      href={href(route.tab)}
+                      aria-current={tab === route.tab ? "page" : undefined}
+                      className={cx("inline-flex h-6 items-center whitespace-nowrap rounded-md px-2.5 text-xs font-semibold", tab === route.tab ? "bg-night text-chalk" : "text-ink-soft hover:bg-paper hover:text-turf")}
                     >
-                      {Icon && <Icon size={13} className={cx("shrink-0", active ? "text-[#5EEAD4]" : "text-muted")} />}
-                      {r.label}
+                      {route.label}
                     </a>
                   </li>
-                );
-              })}
-            </ul>
-          </nav>
+                ))}
+              </ul>
+            </nav>
+          </div>
         </div>
       )}
+      {searching && <CommandPalette onClose={() => setSearching(false)} />}
+      {customizing && <PreferencesDrawer onClose={() => setCustomizing(false)} />}
     </header>
   );
 }

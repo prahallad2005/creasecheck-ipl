@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class FactCheckRequest(BaseModel):
@@ -29,6 +29,20 @@ class BatchFactCheckRequest(BaseModel):
         if len(v) < 5:
             raise ValueError("text must contain at least 5 non-space characters")
         return v
+
+
+class JevTextRequest(BaseModel):
+    text: str
+    context: dict[str, Any] | None = None
+
+
+class JevStatsguruRequest(BaseModel):
+    text: str
+    filters: dict[str, Any] | None = None
+
+
+class JevTranscriptRequest(BaseModel):
+    lines: list[str] = Field(max_length=20)
 
 
 class WinProbRequest(BaseModel):
@@ -111,6 +125,23 @@ class SquadGapsRequest(BaseModel):
     limit: int = Field(15, ge=1)
 
 
+class RosterEvalRequest(BaseModel):
+    team_name: str = Field(min_length=1)
+    xi_ids: list[str] = Field(min_length=7, max_length=11)
+    venue_canonical: str = Field(min_length=1)
+    cap_cr: float = Field(120.0, ge=0, allow_inf_nan=False)
+    swap_slot_player_id: str | None = None
+    impact_sub_id: str | None = None
+    limit: int = Field(8, ge=1, le=100)
+
+    @field_validator("xi_ids")
+    @classmethod
+    def distinct_players(cls, ids: list[str]) -> list[str]:
+        if len(ids) != len(set(ids)):
+            raise ValueError("xi_ids must be distinct")
+        return ids
+
+
 class ImpactSubRequest(LiveStateRequest):
     batting_team_batters: list[str] = Field(min_length=7, max_length=11)
     bowling_team_bowlers: list[str] = Field(min_length=5, max_length=11)
@@ -121,11 +152,26 @@ class ImpactSubRequest(LiveStateRequest):
     seed: int = Field(42, ge=0)
 
 
+class SeasonReplacementOverride(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    team: str = Field(min_length=1)
+    remove_player_id: str = Field(min_length=1)
+    replacement_player_id: str | None = None
+
+
+class SeasonCustomXiOverride(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    team: str = Field(min_length=1)
+    custom_xi_ids: list[str]
+
+
 class SimulateSeasonRequest(BaseModel):
     n_seasons: int = Field(300, ge=100, le=2000)
     era: SimulationEra = "impact_sub"
     seed: int = Field(42, ge=0)
-    overrides: dict[str, str | None] | None = None
+    overrides: SeasonCustomXiOverride | SeasonReplacementOverride | None = None
 
 
 class SimulateMatchRequest(BaseModel):

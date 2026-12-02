@@ -479,6 +479,7 @@ class _Innings:
     runs: np.ndarray
     wickets: np.ndarray
     over_scores: np.ndarray
+    over_active_frac: np.ndarray
     batter_runs: np.ndarray
     batter_balls: np.ndarray
     batter_boundaries: np.ndarray
@@ -497,6 +498,7 @@ def _sample_innings(
     runs = np.zeros(n_sims, dtype=np.int16)
     wickets = np.full(n_sims, start_wickets, dtype=np.int8)
     over_scores = np.zeros((20, n_sims), dtype=np.int16)
+    over_active_frac = np.zeros(20)
     batter_runs = np.zeros((n_sims, batting_size), dtype=np.int16)
     batter_balls = np.zeros_like(batter_runs)
     batter_boundaries = np.zeros_like(batter_runs)
@@ -516,6 +518,7 @@ def _sample_innings(
     rng = np.random.default_rng(seed)
     random = rng.random(((20 - start_over) * 6, 4, 3, n_sims), dtype=np.float32)
     for over in range(start_over, 20):
+        over_active_frac[over] = active.size / n_sims
         bowler = plan[over]
         over_cdf = outcome_cdf[over]
         over_delivery = delivery_cdf[over]
@@ -588,7 +591,7 @@ def _sample_innings(
         striker[active], partner[active] = partner[active], striker[active]
         over_scores[over] = runs
     return _Innings(
-        runs, wickets, over_scores, batter_runs, batter_balls, batter_boundaries, batter_dismissed,
+        runs, wickets, over_scores, over_active_frac, batter_runs, batter_balls, batter_boundaries, batter_dismissed,
         bowler_balls, bowler_runs, bowler_wickets,
     )
 
@@ -874,6 +877,32 @@ class BallSimulatorModel:
             "batting_projections": bat_projections, "bowling_projections": bowl_projections,
         }
 
+    def _player_win_impact(self, innings, rosters):
+        """Point-biserial correlation between player output and their team's result."""
+        first, second = innings
+        outcome = np.sign(first.runs - second.runs)
+        impacts = []
+        for team, batting, bowling, (batters, bowlers) in zip(
+            (1, 2), (first, second), (second, first), rosters,
+        ):
+            own_win = ((outcome if team == 1 else -outcome) + 1) / 2
+            win = own_win - own_win.mean()
+            win_norm = np.linalg.norm(win)
+            for role, ids, values in (("batting", batters, batting.batter_runs),
+                                      ("bowling", bowlers, bowling.bowler_wickets)):
+                centered = values - values.mean(axis=0)
+                norm = np.sqrt(np.square(centered).sum(axis=0)) * win_norm
+                covariance = (win[:, None] * centered).sum(axis=0)
+                corr = np.divide(covariance, norm, out=np.zeros(len(ids)), where=norm > 0).clip(-1, 1)
+                for pid, correlation in zip(ids, corr):
+                    impacts.append({"player_id": pid, "full_name": self.players[pid]["full_name"],
+                                    "team": f"team{team}", "role": role, "win_correlation": float(correlation)})
+        ranked = sorted(impacts, key=lambda player: -abs(player["win_correlation"]))
+        strongest = {}
+        for player in ranked:
+            strongest.setdefault(player["player_id"], player)
+        return list(strongest.values())[:6]
+
     def simulate_match(
         self, team1_name: str, team1_batters: list[str], team1_bowlers: list[str],
         team2_name: str, team2_batters: list[str], team2_bowlers: list[str],
@@ -908,19 +937,22 @@ class BallSimulatorModel:
             "team1_pct": 100 * float(((first.runs >= lo) & (first.runs < lo + 20)).mean()),
             "team2_pct": 100 * float(((second.runs >= lo) & (second.runs < lo + 20)).mean()),
         } for lo in bands]
-        progress = []
-        for over in range(20):
-            row = {"over": over + 1}
-            for label, result in (("team1", first), ("team2", second)):
-                scores = result.over_scores[over]
-                p25, p75 = np.percentile(scores, [25, 75]).tolist()
-                row.update({f"{label}_avg_runs": float(scores.mean()), f"{label}_p25": p25, f"{label}_p75": p75})
-            progress.append(row)
+        progress = [{"over": over + 1} for over in range(20)]
+        for label, inning in (("team1", first), ("team2", second)):
+            means = inning.over_scores.mean(axis=1)
+            percentiles = np.percentile(inning.over_scores, [10, 25, 50, 75, 90], axis=1).T
+            for row, mean, bands, active_frac in zip(progress, means, percentiles, inning.over_active_frac):
+                row.update({f"{label}_avg_runs": float(mean), f"{label}_mean": float(mean),
+                            f"{label}_active_frac": float(active_frac)})
+                row.update({f"{label}_p{p}": float(value) for p, value in zip((10, 25, 50, 75, 90), bands)})
         result = {
             "venue_canonical": venue_canonical, "n_sims": n_sims, "seed": seed, "era": era,
             "team1": self._team_projection(team1_name, team1_batters, team1_bowlers, first, second, first_wins),
             "team2": self._team_projection(team2_name, team2_batters, team2_bowlers, second, first, second_wins),
             "tie_prob": tie, "score_histogram": histogram, "over_progression": progress,
+            "player_win_impact": self._player_win_impact(
+                (first, second), ((team1_batters, team1_bowlers), (team2_batters, team2_bowlers)),
+            ),
             "bowling_plans": {
                 "team1": [self.players[team1_bowlers[i]]["full_name"] for i in plan1],
                 "team2": [self.players[team2_bowlers[i]]["full_name"] for i in plan2],

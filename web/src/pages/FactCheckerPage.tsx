@@ -1,14 +1,16 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Bar, CartesianGrid, Cell, ComposedChart, LabelList, Line, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { ArrowRight, ChevronDown, FileText, ListChecks, LoaderCircle, MessageSquareQuote, Scale, Sparkles } from "lucide-react";
+import { getLatestJevRoute } from "../components/CommandPalette";
+import { ReadStrip } from "../components/ReadStrip";
+import { ShareCardButton } from "../components/ShareCardButton";
 import { AsyncBlock, C, Card, ChartLegend, Delta, EmptyState, ErrorBanner, Pill, Skeleton, axisProps, cx, tooltipProps } from "../components/ui";
-import { PitchIllustration } from "../components/PitchIllustration";
 import { ConfidencePill, CopySummaryButton, VERDICT_STYLE, VerdictBadge, verdictStyle } from "../components/Verdict";
 import { api } from "../lib/api";
-import { fmtInt, fmtNum, fmtP, isNum } from "../lib/format";
-import { useAsync } from "../lib/hooks";
-import { navigate, type Route } from "../lib/router";
-import type { BatchFactCheckResponse, BatchFactCheckResult, ClaimMetric, FactCheckResult, Verdict } from "../types/api";
+import { fmtInt, fmtNum, fmtP, fmtProb, isNum } from "../lib/format";
+import { useAsync, useRunner } from "../lib/hooks";
+import { href, navigate, type Route } from "../lib/router";
+import type { BatchFactCheckResponse, BatchFactCheckResult, ClaimMetric, FactCheckResult, JevChip, JevDecision, JevRouteResponse, JevTranscriptTriageResponse, Verdict } from "../types/api";
 
 const EXAMPLES = [
   "Virat Kohli struggles against left-arm spin in the middle overs",
@@ -56,6 +58,8 @@ const SAMPLE_TRANSCRIPTS: { label: string; text: string }[] = [
 
 const BATCH_MIN = 5;
 const BATCH_MAX = 4000;
+const TRIAGE_MAX = 20;
+const VERIFY_MAX = 12;
 const VERDICT_ORDER: Verdict[] = ["CONFIRMED", "PARTIALLY TRUE", "BUSTED", "UNPROVEN", "SMALL SAMPLE"];
 
 type Mode = "single" | "batch";
@@ -96,7 +100,8 @@ const HYPOTHESIS_LABEL: Record<FactCheckResult["parsed_intent"]["hypothesis"], s
 };
 
 export default function FactCheckerPage({ route }: { route: Route }) {
-  const urlClaim = route.query.get("claim") ?? "";
+  const arrival = getLatestJevRoute();
+  const urlClaim = route.query.get("claim") ?? arrival?.route_query.claim ?? "";
   const [text, setText] = useState(urlClaim);
   const [result, setResult] = useState<FactCheckResult | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -112,6 +117,10 @@ export default function FactCheckerPage({ route }: { route: Route }) {
   const [batch, setBatch] = useState<BatchFactCheckResponse | null>(null);
   const [batchError, setBatchError] = useState<unknown>(null);
   const [batchPending, setBatchPending] = useState(false);
+  const [batchSubmitted, setBatchSubmitted] = useState("");
+  const triage = useRunner<{ input: string; result: JevTranscriptTriageResponse }>();
+  const [selectedLines, setSelectedLines] = useState<number[]>([]);
+  const reviewed = triage.data?.input === batchText ? triage.data.result : null;
   const batchCtrlRef = useRef<AbortController | null>(null);
 
   const runBatch = (raw: string) => {
@@ -121,10 +130,12 @@ export default function FactCheckerPage({ route }: { route: Route }) {
     const ctrl = new AbortController();
     batchCtrlRef.current = ctrl;
     setBatchPending(true);
+    setBatchSubmitted(t);
     setBatchError(null);
     api
       .factCheckBatch(t, ctrl.signal)
       .then((r) => {
+        if (ctrl.signal.aborted) return;
         setBatch(r);
         setBatchPending(false);
         requestAnimationFrame(() => reportRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
@@ -137,9 +148,24 @@ export default function FactCheckerPage({ route }: { route: Route }) {
   };
   useEffect(() => () => batchCtrlRef.current?.abort(), []);
 
+  function reviewTranscript(input: string) {
+    const lines = transcriptLines(input);
+    if (!lines.length || lines.length > TRIAGE_MAX || input.trim().length > BATCH_MAX) return;
+    triage.run(async signal => {
+      const response = await api.jevTriageTranscript(lines, signal);
+      if (!signal.aborted) setSelectedLines(response.lines.filter(line => line.is_testable).slice(0, VERIFY_MAX).map(line => line.index));
+      return { input, result: response };
+    });
+  }
+
+  function toggleLine(index: number) {
+    setSelectedLines(current => current.includes(index) ? current.filter(line => line !== index) : [...current, index]);
+  }
+
+
   const run = (claim: string) => {
     const c = claim.trim();
-    if (!c) return;
+    if (c.length < 3 || c.length > 500) return;
     ctrlRef.current?.abort();
     const ctrl = new AbortController();
     ctrlRef.current = ctrl;
@@ -148,6 +174,7 @@ export default function FactCheckerPage({ route }: { route: Route }) {
     api
       .factCheck(c, ctrl.signal)
       .then((r) => {
+        if (ctrl.signal.aborted) return;
         setResult(r);
         setPending(false);
         requestAnimationFrame(() => reportRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
@@ -172,11 +199,14 @@ export default function FactCheckerPage({ route }: { route: Route }) {
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    navigate("fact-check", [], { claim: text.trim() });
+    if (text.trim().length < 3) return;
     if (text.trim() === urlClaim) run(text);
+    else navigate("fact-check", [], { claim: text.trim() });
   };
 
   const showFeatured = (c: FactCheckResult) => {
+    ctrlRef.current?.abort();
+    setPending(false);
     setMode("single");
     setText(c.claim);
     setResult(c);
@@ -185,11 +215,10 @@ export default function FactCheckerPage({ route }: { route: Route }) {
   };
 
   return (
-    <div className="space-y-10">
+    <div className="space-y-6">
       {/* Hero */}
-      <section className="claim-desk relative isolate overflow-hidden rounded-xl text-white">
-        <PitchIllustration />
-        <div className="claim-workbench relative">
+      <section className="surface-night rounded-2xl px-4 py-5 sm:px-7 sm:py-6">
+        <div className="max-w-4xl">
           <div className="desk-kicker inline-flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[.15em] text-[#c8d6be]">
             <Scale size={15} /> The fact-check desk
           </div>
@@ -201,13 +230,11 @@ export default function FactCheckerPage({ route }: { route: Route }) {
               <Sparkles size={12} /> Jev semantic router on
             </div>
           )}
-          <h1 className="desk-headline editorial-heading">
-            Test what the<br /><em>commentators say.</em>
-          </h1>
+          <h1 className="mt-2 font-editorial text-[clamp(2rem,5vw,3.25rem)] font-semibold leading-[1.07] tracking-tight">Test what the commentators say.</h1>
           <p className="mt-4 max-w-[56ch] text-[14px] leading-relaxed text-[#dee6db] sm:text-[15px]">
             {mode === "single"
               ? "Check a cricket claim against the IPL ball-by-ball archive. See the league baseline, the sample size and whether the difference holds up."
-              : "Paste a stretch of commentary. CreaseCheck splits it into lines, skips the filler, tests every checkable claim and scores how much of it held up."}
+              : "Paste a transcript, review the classification of each line and choose which claims to verify."}
           </p>
           <div className="mt-6 inline-flex flex-wrap border-b border-white/25" role="radiogroup" aria-label="Fact-check mode">
             {MODES.map((o) => {
@@ -229,12 +256,13 @@ export default function FactCheckerPage({ route }: { route: Route }) {
             })}
           </div>
           {mode === "batch" ? (
-            <BatchForm text={batchText} setText={setBatchText} pending={batchPending} onRun={runBatch} />
+            <BatchForm text={batchText} setText={setBatchText} pending={triage.loading || batchPending} onReview={reviewTranscript} />
           ) : (
           <>
           <form onSubmit={submit} className="claim-input mt-3 flex flex-col gap-1 rounded-lg bg-white p-1.5 sm:flex-row">
             <input
               value={text}
+              maxLength={500}
               onChange={(e) => setText(e.target.value)}
               placeholder="e.g. Kohli struggles against left-arm spin in the middle overs"
               className="h-11 min-w-0 flex-1 rounded-md bg-white px-2.5 text-sm text-ink outline-none placeholder:text-muted"
@@ -242,7 +270,7 @@ export default function FactCheckerPage({ route }: { route: Route }) {
             />
             <button
               type="submit"
-              disabled={pending || !text.trim()}
+              disabled={pending || text.trim().length < 3}
               className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-md bg-turf px-5 text-sm font-bold text-white transition hover:bg-[#0a5e58] disabled:bg-[#477264]"
             >
               {pending ? <LoaderCircle size={18} className="animate-spin" /> : <ArrowRight size={17} />}
@@ -272,16 +300,22 @@ export default function FactCheckerPage({ route }: { route: Route }) {
       </section>
 
       {/* Report */}
+      {mode === "batch" && <>
+        {triage.error != null && <ErrorBanner error={triage.error} onRetry={() => reviewTranscript(batchText)} compact />}
+        {reviewed && <TranscriptTriage data={reviewed} selected={selectedLines} onToggle={toggleLine} pending={batchPending || triage.loading}
+          onVerify={() => runBatch(reviewed.lines.filter(line => selectedLines.includes(line.index)).map(line => line.text).join("\n"))} />}
+      </>}
+
       <div ref={reportRef} className="scroll-mt-[calc(var(--header-h,100px)+1rem)] empty:hidden">
         {mode === "single" ? (
           <>
             {error != null && <ErrorBanner error={error} onRetry={() => run(text)} />}
             {pending && !result && <ReportSkeleton />}
-            {result && <VerdictReport r={result} dim={pending} />}
+            {result && <VerdictReport r={result} dim={pending} arrival={result.claim === urlClaim ? arrival : null} />}
           </>
         ) : (
           <>
-            {batchError != null && <ErrorBanner error={batchError} onRetry={() => runBatch(batchText)} />}
+            {batchError != null && <ErrorBanner error={batchError} onRetry={() => runBatch(batchSubmitted)} />}
             {batchPending && !batch && <ReportSkeleton />}
             {batch && <BatchReport b={batch} dim={batchPending} />}
           </>
@@ -294,7 +328,7 @@ export default function FactCheckerPage({ route }: { route: Route }) {
           <div>
             <h2 className="editorial-heading text-[clamp(2rem,3vw,2.7rem)]">The Myth Board</h2>
           </div>
-          <span className="text-xs text-muted">Commentator claims, checked against the live dataset.</span>
+          <span className="text-xs text-muted">Curated commentary claims tested against the IPL archive.</span>
         </div>
         <AsyncBlock
           state={featured}
@@ -367,93 +401,109 @@ function ReportSkeleton() {
   );
 }
 
-function MetricCard({ m, primary }: { m: ClaimMetric; primary?: boolean }) {
-  const unit = m.unit ?? "";
-  // For dot % and economy, a higher number is worse for a batter; we keep arrows neutral-coloured
-  // except on the primary metric, where the claim's own direction is already captured by the verdict.
-  return (
-    <div className={cx("rounded-xl border p-4", primary ? "border-ink bg-ink text-white" : "border-hair bg-white")}>
-      <div className={cx("text-[11px] font-semibold uppercase tracking-wider", primary ? "text-slate-300" : "text-muted")}>{m.label}</div>
-      <div className="mt-1.5 flex items-baseline gap-2">
-        <span className={cx("num font-semibold leading-none", primary ? "text-[32px]" : "text-[24px]")}>
-          {fmtNum(m.actual)}
-          <span className="text-[0.55em]">{unit}</span>
-        </span>
-      </div>
-      <div className={cx("mt-2 flex items-center justify-between gap-2 text-xs", primary ? "text-slate-300" : "text-muted")}>
-        <span>
-          League <span className="num">{fmtNum(m.baseline)}{unit}</span>
-        </span>
-        <span className={primary ? "rounded bg-white/10 px-1.5 py-0.5" : undefined}>
-          <Delta delta={m.delta} unit={unit} goodWhen="neutral" />
-        </span>
-      </div>
+function MetricCard({ m }: { m: ClaimMetric }) {
+  return <div className="rounded-lg border border-hair bg-paper p-3">
+    <div className="text-xs font-semibold text-muted">{m.label}</div>
+    <div className="num mt-1 text-xl font-semibold leading-none">{metricValue(m)}</div>
+    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
+      <span>Baseline <span className="num">{metricValue(m, true)}</span></span>
+      <Delta delta={m.delta} unit={m.unit} goodWhen="neutral" />
     </div>
-  );
+  </div>;
 }
 
-function VerdictReport({ r, dim, actions }: { r: FactCheckResult; dim?: boolean; actions?: React.ReactNode }) {
+function metricValue(metric: ClaimMetric, baseline = false) {
+  const value = baseline ? metric.baseline : metric.actual;
+  return isNum(value) ? `${fmtNum(value)}${metric.unit ?? ""}` : "—";
+}
+
+function VerdictShare({ report }: { report: FactCheckResult }) {
+  const metric = report.primary_metric;
+  return <ShareCardButton title={report.claim} eyebrow="CreaseCheck verdict" verdict={report.verdict}
+    heroStat={metric ? metricValue(metric) : undefined} heroLabel={metric?.label}
+    subStats={metric ? [{ label: "Baseline", value: metricValue(metric, true) }] : []}
+    footer={report.headline} filename="creasecheck-verdict" />;
+}
+
+function claimEntities(report: FactCheckResult, arrival?: JevRouteResponse | null) {
+  const entities = report.parsed_intent.entities;
+  const links = new Map<string, string>();
+  function add(tab: "players" | "teams" | "grounds", id: unknown, label = id) {
+    if (typeof id === "string" && id && typeof label === "string" && label) links.set(href(tab, [id]), label);
+  }
+  add("players", entities.player_id, entities.player);
+  add("players", entities.bowler_id, entities.bowler);
+  for (const key of ["team", "opponent", "opposition"] as const) add("teams", entities[key]);
+  add("grounds", entities.ground);
+  for (const player of arrival?.entities.players ?? []) add("players", player.player_id, player.display_name || player.full_name);
+  for (const team of arrival?.entities.teams ?? []) add("teams", team);
+  for (const ground of arrival?.entities.grounds ?? []) add("grounds", ground);
+  return [...links];
+}
+
+function ClaimInterpretation({ report, arrival }: { report: FactCheckResult; arrival?: JevRouteResponse | null }) {
+  const { parsed_intent: intent } = report;
+  const decision: JevDecision = report.decision ?? {
+    source: "rules", reason: "precomputed_claim", cache_hit: false, schema_version: "jev-v2",
+    model_requested: "", model_returned: null, elapsed_ms: 0, question_count: 0, token_usage: null, applied_fields: [], answers: [],
+  };
+  const sarcasm = decision.source === "jev" ? decision.answers.find(answer => answer.name === "is_sarcastic" && answer.type === "noul") : null;
+  const flip = ("sarcasm_flipped" in report && report.sarcasm_flipped === true) ||
+    ("sarcasm_flipped" in intent && intent.sarcasm_flipped === true) ||
+    ("sarcasm_flipped" in decision && decision.sarcasm_flipped === true);
+  const chip = (key: string, label: string, value: JevChip["value"]): JevChip => ({ key, label, value, confidence: null, uncertain: false, alternatives: [] });
+  const chips = [
+    ...(arrival?.chips ?? []).filter(chip => !Object.hasOwn(intent.entities, chip.key)),
+    chip("claim_type", "Claim type", CLAIM_TYPE_LABEL[intent.claim_type] ?? intent.claim_type),
+    chip("hypothesis", "Direction", HYPOTHESIS_LABEL[intent.hypothesis] ?? intent.hypothesis),
+    ...Object.entries(intent.entities).flatMap(([key, value]) =>
+      ["phase", "innings", "bowling_type", "stage", "seasons"].includes(key) && value != null
+        ? [chip(key, key.replaceAll("_", " "), Array.isArray(value) ? value.map(String) : String(value))] : []),
+  ];
+  return <ReadStrip decision={decision} chips={chips} summary={sarcasm?.type === "noul" || flip || intent.sarcastic ? <div className="flex flex-wrap items-center gap-2">
+    {sarcasm?.type === "noul" && <span className="num">{fmtProb(sarcasm.noul, 0)} likely sarcastic</span>}
+    {flip ? <Pill tone="amber">Sarcasm flip applied</Pill> : intent.sarcastic && <Pill tone="amber">Sarcasm considered in the reading</Pill>}
+  </div> : undefined} />;
+}
+
+function VerdictReport({ r, dim, actions, arrival }: { r: FactCheckResult; dim?: boolean; actions?: React.ReactNode; arrival?: JevRouteResponse | null }) {
   const s = verdictStyle(r.verdict);
-  const st = r.statistics ?? { sample_size: 0, sample_unit: "balls", p_value: null, z_score: null, ci_low: null, ci_high: null };
+  const st = r.statistics;
   const chart = r.comparison_chart ?? [];
   const baselines = chart.map((c) => c.baseline).filter(isNum);
   const singleBaseline = baselines.length > 0 && baselines.every((b) => Math.abs(b - baselines[0]) < 1e-9) ? baselines[0] : null;
-  const entities = Object.entries(r.parsed_intent?.entities ?? {}).filter(([, v]) => v !== null && v !== undefined && v !== "");
+  const entities = claimEntities(r, arrival);
+  const metric = r.primary_metric;
+  const explanation = r.explanation.replace(/\s*\([^()]*\b(?:p\s*[=<>]|z\s*=|95% CI)[^()]*\)/gi, "");
 
   return (
     <Card className={cx("overflow-hidden p-0 transition-opacity", dim && "opacity-60")} pad={false}>
-      <div className={cx("border-b px-6 py-6", s.bg, s.border)}>
-        <div className="flex flex-wrap items-center gap-3">
-          <VerdictBadge verdict={r.verdict} size="lg" />
-          <ConfidencePill confidence={r.confidence} />
-          <span className="text-xs text-ink-soft">{s.blurb}</span>
-          <span className="ml-auto flex items-center gap-1.5">
+      <header className={cx("border-b px-4 py-4 sm:px-6 sm:py-5", s.bg, s.border)}>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2"><VerdictBadge verdict={r.verdict} size="lg" /><ConfidencePill confidence={r.confidence} /></div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {r.supported !== false && <VerdictShare report={r} />}
             <CopySummaryButton result={r} />
             {actions}
-          </span>
+          </div>
         </div>
-        <div className="mt-4 text-[13px] font-medium text-ink-soft">“{r.claim}”</div>
-        <h2 className="editorial-heading mt-2 max-w-[46ch] text-[clamp(1.65rem,3vw,2.5rem)] text-ink">{r.headline}</h2>
-        <p className="mt-2 max-w-4xl text-[14px] leading-relaxed text-ink-soft">{r.explanation}</p>
-        {entities.length > 0 && (
-          <div className="mt-4 flex flex-wrap items-center gap-1.5">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">Parsed as</span>
-            <Pill tone="ink">{CLAIM_TYPE_LABEL[r.parsed_intent.claim_type] ?? String(r.parsed_intent.claim_type).replace(/_/g, " ")}</Pill>
-            <Pill>
-              <span className="text-slate-400">read as:</span> {HYPOTHESIS_LABEL[r.parsed_intent.hypothesis] ?? r.parsed_intent.hypothesis}
-            </Pill>
-            {r.parsed_intent.router === "jev" && (
-              <Pill tone="turf" className="border-turf/30">
-                <Sparkles size={11} /> Jev Semantic Router
-              </Pill>
-            )}
-            {r.parsed_intent.sarcastic && <Pill tone="amber">Sarcasm detected</Pill>}
-            {entities.map(([k, v]) => (
-              <Pill key={k}>
-                <span className="text-slate-400">{k.replace(/_/g, " ")}:</span> {String(v)}
-              </Pill>
-            ))}
-          </div>
-        )}
-      </div>
+        <p className="mt-3 text-sm font-medium text-ink-soft">“{r.claim}”</p>
+        <h2 className="editorial-heading mt-1 text-[clamp(1.65rem,3vw,2.35rem)] text-ink">{r.headline}</h2>
+        {metric && <div className="mt-3 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm text-ink-soft">
+          <strong className={cx("num text-3xl font-semibold", s.text)}>{metricValue(metric)}</strong>
+          <span className="font-semibold text-ink">{metric.label}</span>
+          {isNum(metric.baseline) && <span>Baseline <strong className="num">{metricValue(metric, true)}</strong></span>}
+          {st && <span className="num text-xs">{fmtInt(st.sample_size)} {st.sample_unit}</span>}
+        </div>}
+        {explanation && explanation !== r.headline && <p className="mt-2 max-w-[78ch] text-sm leading-relaxed text-ink-soft">{explanation}</p>}
+        {entities.length > 0 && <nav aria-label="Resolved cricket entities" className="mt-3 flex flex-wrap gap-1.5">
+          {entities.map(([url, label]) => <a key={url} href={url} className="inline-flex rounded-full border border-hair bg-paper px-2.5 py-1 text-xs font-semibold text-turf-strong hover:border-turf hover:underline">{label}</a>)}
+        </nav>}
+      </header>
 
-      <div className="grid gap-5 p-4 sm:p-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)]">
-        <div className="space-y-4">
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            <StatBox label="Sample" value={fmtInt(st.sample_size)} sub={st.sample_unit} />
-            <StatBox label="p-value" value={fmtP(st.p_value)} sub={isNum(st.p_value) ? (st.p_value < 0.05 ? "significant at 5%" : "not significant") : undefined} accent={isNum(st.p_value) && st.p_value < 0.05} />
-            <StatBox label="z-score" value={fmtNum(st.z_score, 2)} sub="vs baseline" />
-            <StatBox label="95% CI" value={isNum(st.ci_low) && isNum(st.ci_high) ? `${fmtNum(st.ci_low)}–${fmtNum(st.ci_high)}` : "—"} sub={r.primary_metric?.label} small />
-          </div>
-          {r.primary_metric && <MetricCard m={r.primary_metric} primary />}
-          <div className="grid gap-3 sm:grid-cols-3">
-            {(r.secondary_metrics ?? []).map((m) => (
-              <MetricCard key={m.label} m={m} />
-            ))}
-          </div>
-          {r.primary_metric && isNum(st.ci_low) && isNum(st.ci_high) && <CIBar metric={r.primary_metric} lo={st.ci_low} hi={st.ci_high} color={s.color} />}
-        </div>
-
+      <div className="space-y-4 p-4 sm:p-6">
+        <ClaimInterpretation report={r} arrival={arrival} />
+        {chart.length > 0 && (
         <div className="min-w-0 rounded-xl border border-hair p-4">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -464,14 +514,11 @@ function VerdictReport({ r, dim, actions }: { r: FactCheckResult; dim?: boolean;
               items={[
                 { label: "Tested split", color: s.color },
                 { label: "Comparison", color: C.baseline },
-                { label: "League baseline", color: C.ink, dashed: true },
+                { label: "Baseline", color: C.ink, dashed: true },
               ]}
             />
           </div>
-          {chart.length === 0 ? (
-            <EmptyState title="No comparison data" hint="This claim type has no split chart." />
-          ) : (
-            <ResponsiveContainer width="100%" height={Math.max(220, chart.length * 44 + 40)}>
+          <ResponsiveContainer width="100%" height={Math.max(220, chart.length * 44 + 40)}>
               <ComposedChart data={chart} layout="vertical" margin={{ top: 20, right: 49, bottom: 4, left: 0 }}>
                 <CartesianGrid horizontal={false} stroke={C.grid} />
                 <XAxis type="number" {...axisProps} domain={[0, "auto"]} />
@@ -491,14 +538,31 @@ function VerdictReport({ r, dim, actions }: { r: FactCheckResult; dim?: boolean;
                   <LabelList dataKey="value" position="right" formatter={(v) => fmtNum(Number(v))} style={{ fontSize: 11, fontFamily: "JetBrains Mono", fill: C.inkSoft }} />
                 </Bar>
                 {singleBaseline !== null ? (
-                  <ReferenceLine x={singleBaseline} stroke={C.ink} strokeDasharray="4 3" label={{ value: `League ${fmtNum(singleBaseline)}`, position: "top", fontSize: 10, fill: C.ink }} />
+                  <ReferenceLine x={singleBaseline} stroke={C.ink} strokeDasharray="4 3" label={{ value: `Baseline ${fmtNum(singleBaseline)}`, position: "top", fontSize: 10, fill: C.ink }} />
                 ) : (
                   <Line dataKey="baseline" stroke={C.ink} strokeDasharray="4 3" dot={{ r: 3, fill: C.ink }} isAnimationActive={false} />
                 )}
               </ComposedChart>
-            </ResponsiveContainer>
-          )}
+          </ResponsiveContainer>
         </div>
+        )}
+        {st && <details className="group rounded-xl border border-hair bg-paper px-3 py-3 sm:px-4">
+          <summary className="flex cursor-pointer list-none items-center gap-2 text-sm font-semibold text-ink [&::-webkit-details-marker]:hidden">
+            <ChevronDown size={15} className="shrink-0 group-open:rotate-180" aria-hidden="true" />
+            The stats (p-value, z-score &amp; methodology)
+          </summary>
+          <div className="mt-3 space-y-4 border-t border-hair pt-3">
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <StatBox label="p-value" value={fmtP(st.p_value)} />
+              <StatBox label="z-score" value={fmtNum(st.z_score, 2)} sub="vs baseline" />
+              <StatBox label="Effect size" value={metric && isNum(metric.delta) ? `${fmtNum(metric.delta)}${metric.unit === "%" ? " pp" : metric.unit}` : "—"} sub="Actual minus baseline" />
+              <StatBox label="95% CI" value={isNum(st.ci_low) && isNum(st.ci_high) ? `${fmtNum(st.ci_low)}–${fmtNum(st.ci_high)}` : "—"} sub={metric?.label} small />
+            </div>
+            {metric && isNum(st.ci_low) && isNum(st.ci_high) && <CIBar metric={metric} lo={st.ci_low} hi={st.ci_high} color={s.color} />}
+            {r.secondary_metrics.length > 0 && <div className="grid gap-2 sm:grid-cols-3">{r.secondary_metrics.map(m => <MetricCard key={m.label} m={m} />)}</div>}
+            <p className="max-w-[82ch] text-sm leading-relaxed text-ink-soft">{r.explanation}</p>
+          </div>
+        </details>}
       </div>
     </Card>
   );
@@ -549,61 +613,73 @@ function CIBar({ metric, lo, hi, color }: { metric: ClaimMetric; lo: number; hi:
 
 // ---------------------------------------------------------------- Batch mode
 
-function BatchForm({ text, setText, pending, onRun }: { text: string; setText: (t: string) => void; pending: boolean; onRun: (t: string) => void }) {
-  const len = text.trim().length;
-  const tooLong = len > BATCH_MAX;
-  const canRun = !pending && len >= BATCH_MIN && !tooLong;
-  return (
-    <form
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (canRun) onRun(text);
-      }}
-      className="mt-4"
-    >
-      <textarea
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-        onKeyDown={(e) => {
-          // Ctrl/Cmd+Enter runs it, since plain Enter has to stay a newline in a transcript.
-          if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && canRun) {
-            e.preventDefault();
-            onRun(text);
-          }
-        }}
-        rows={7}
-        placeholder={"Paste commentary, one remark per line. For example:\nWelcome to Eden Gardens!\nAndre Russell is the most destructive batter at the death.\nChepauk is a spinners' paradise."}
-        className="w-full resize-y rounded-xl border border-white/15 bg-white px-4 py-3 text-[14px] leading-relaxed text-ink outline-none placeholder:text-slate-400 focus:ring-4 focus:ring-teal-400/30"
-        aria-label="Commentary transcript to fact-check"
-      />
-      <div className="mt-2 flex flex-wrap items-center gap-2">
-        <button
-          type="submit"
-          disabled={!canRun}
-          className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-turf px-5 text-[14px] font-bold text-white transition hover:bg-teal-600 disabled:opacity-60"
-        >
-          {pending ? <LoaderCircle size={17} className="animate-spin" /> : <ListChecks size={17} />}
-          {pending ? "Checking transcript…" : "Check transcript"}
-        </button>
-        {SAMPLE_TRANSCRIPTS.map((t) => (
-          <button
-            key={t.label}
-            type="button"
-            onClick={() => {
-              setText(t.text);
-              onRun(t.text);
-            }}
-            className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-3 py-1.5 text-xs text-slate-200 transition hover:border-teal-300/50 hover:bg-white/10"
-          >
-            <FileText size={12} /> Sample: {t.label}
-          </button>
-        ))}
-        <span className={cx("num ml-auto text-[11px]", tooLong ? "font-semibold text-red-300" : "text-slate-400")}>
-          {len.toLocaleString()} / {BATCH_MAX.toLocaleString()}
-        </span>
+function transcriptLines(text: string) {
+  return text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+}
+
+function BatchForm({ text, setText, pending, onReview }: { text: string; setText: (text: string) => void; pending: boolean; onReview: (text: string) => void }) {
+  const length = text.trim().length;
+  const count = transcriptLines(text).length;
+  const overLimit = length > BATCH_MAX || count > TRIAGE_MAX;
+  const ready = !pending && length >= BATCH_MIN && !overLimit;
+  return <form className="mt-3" onSubmit={event => { event.preventDefault(); if (ready) onReview(text); }}>
+    <textarea value={text} rows={5} onChange={event => setText(event.target.value)}
+      onKeyDown={event => { if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && ready) { event.preventDefault(); onReview(text); } }}
+      className="w-full resize-y rounded-lg bg-white p-3 text-sm leading-relaxed text-ink outline-none focus:ring-2 focus:ring-turf"
+      placeholder="Paste commentary, one remark per line." aria-label="Commentary transcript to fact-check" />
+    <div className="mt-2 flex flex-wrap items-center gap-2">
+      <button type="submit" className="cc-action primary" disabled={!ready}>
+        {pending ? <LoaderCircle size={15} className="animate-spin" /> : <ListChecks size={15} />} Review lines
+      </button>
+      {SAMPLE_TRANSCRIPTS.map(sample => <button key={sample.label} type="button" disabled={pending}
+        onClick={() => { setText(sample.text); onReview(sample.text); }}
+        className="inline-flex items-center gap-1.5 rounded-full border border-white/25 px-2.5 py-1 text-xs text-white/90 hover:border-white/60 disabled:opacity-60">
+        <FileText size={12} />{sample.label}
+      </button>)}
+      <span className={cx("num text-xs sm:ml-auto", overLimit ? "text-red-200" : "text-white/75")}>{count}/{TRIAGE_MAX} lines · {fmtInt(length)}/{fmtInt(BATCH_MAX)} characters</span>
+    </div>
+  </form>;
+}
+
+function TranscriptTriage({ data, selected, onToggle, onVerify, pending }: {
+  data: JevTranscriptTriageResponse; selected: number[]; onToggle: (index: number) => void; onVerify: () => void; pending: boolean;
+}) {
+  const isJev = data.decision.source === "jev";
+  const canVerify = data.lines.filter(line => selected.includes(line.index)).map(line => line.text).join("\n").length >= BATCH_MIN;
+  const probabilities = new Map(isJev ? data.decision.answers.flatMap(answer => answer.type === "noul" ? [[answer.name, answer.noul] as const] : []) : []);
+  return <Card className="space-y-3">
+    <div className="flex flex-wrap items-start justify-between gap-2">
+      <div>
+        <h2 className="font-editorial text-2xl font-semibold">Transcript triage</h2>
+        <p className="mt-1 text-xs text-muted">{isJev ? "Jev classification" : "Keyword parser · deterministic fallback"} · Select up to {VERIFY_MAX} lines to verify.</p>
       </div>
-    </form>
-  );
+      <button type="button" className="cc-action primary" disabled={pending || !canVerify} onClick={onVerify}>
+        {pending ? <LoaderCircle size={14} className="animate-spin" /> : <ArrowRight size={14} />}Verify selected ({selected.length})
+      </button>
+    </div>
+    <ul className="space-y-1.5">
+      {data.lines.map(line => {
+        const tone = line.is_sarcastic ? "amber" : line.is_testable ? "turf" : "slate";
+        const checkable = probabilities.get(`line_${line.index}_testable`);
+        const sarcastic = probabilities.get(`line_${line.index}_sarcastic`);
+        const checked = selected.includes(line.index);
+        return <li key={line.index}>
+          <label className={cx("flex cursor-pointer items-start gap-2 rounded-lg border p-2.5", tone === "amber" ? "border-amber/30 bg-amber-soft/50" : tone === "turf" ? "border-turf/20 bg-turf-soft/50" : "border-hair bg-chalk")}>
+            <input className="mt-1 h-4 w-4 shrink-0 accent-turf" type="checkbox" checked={checked}
+              disabled={pending || (!checked && selected.length >= VERIFY_MAX)} onChange={() => onToggle(line.index)} />
+            <span className="min-w-0 space-y-1">
+              <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                <Pill tone={tone}>{line.is_sarcastic ? "Sarcastic" : line.is_testable ? "Checkable claim" : "Opinion / noise"}</Pill>
+                {isNum(checkable) && <span className="num text-muted">{fmtProb(checkable, 0)} checkable</span>}
+                {isNum(sarcastic) && <span className="num text-muted">{fmtProb(sarcastic, 0)} sarcastic</span>}
+              </span>
+              <span className="block break-words text-sm text-ink">{line.text}</span>
+            </span>
+          </label>
+        </li>;
+      })}
+    </ul>
+  </Card>;
 }
 
 /** Semicircle gauge: the arc fills to the accuracy score, coloured by how much of the commentary held up. */
@@ -750,8 +826,8 @@ function BatchClaimCard({ r, index, defaultOpen }: { r: BatchFactCheckResult; in
     );
   }
   return (
-    <div className="flex items-center gap-3 rounded-2xl border border-hair bg-white py-3 pl-3 pr-3 transition hover:shadow-[0_10px_24px_-18px_rgba(15,23,42,0.45)]" style={{ borderLeft: `4px solid ${s.color}` }}>
-      <button type="button" onClick={() => setOpen(true)} className="flex min-w-0 flex-1 items-center gap-3 text-left" aria-expanded={false}>
+    <div className="flex flex-wrap items-center gap-2 rounded-xl border border-hair bg-paper p-3 transition hover:border-turf/40" style={{ borderLeft: `4px solid ${s.color}` }}>
+      <button type="button" onClick={() => setOpen(true)} className="flex min-w-0 basis-full items-center gap-2 text-left sm:flex-1" aria-expanded={false}>
         <span className="num w-6 shrink-0 text-center text-[12px] font-semibold text-muted">{index}</span>
         <span className="shrink-0">
           <VerdictBadge verdict={r.verdict} />
@@ -760,9 +836,9 @@ function BatchClaimCard({ r, index, defaultOpen }: { r: BatchFactCheckResult; in
           <span className="block truncate text-[14px] font-bold text-ink">“{r.claim}”</span>
           <span className="block truncate text-[12px] text-ink-soft">{r.headline}</span>
         </span>
-        <span className="num hidden shrink-0 text-[11px] text-muted md:inline">p {fmtP(r.statistics?.p_value)}</span>
         <ChevronDown size={16} className="shrink-0 text-muted" />
       </button>
+      <VerdictShare report={r} />
       <CopySummaryButton result={r} compact />
     </div>
   );

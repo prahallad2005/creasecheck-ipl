@@ -7,17 +7,44 @@
 
   --color-chalk: #faf9f5;
   --color-paper: #ffffff;
-  --color-ink: #0f172a;
-  --color-ink-soft: #334155;
-  --color-muted: #58676b;
+  --color-night: #102421;
+  --color-night-soft: #173630;
   --color-hair: #d8ded8;
+  --color-grid: #e7ebe5;
+
   --color-turf: #0f766e;
   --color-turf-soft: #def0e8;
+  --color-up: #0b6e4f;
+  --color-up-soft: #e0f2eb;
+  --color-down: #b73832;
+  --color-down-soft: #fae9e5;
   --color-crimson: #b73832;
   --color-crimson-soft: #fae9e5;
   --color-amber: #946017;
   --color-amber-soft: #f8edd6;
+  --color-pace: #1d5b79;
+  --color-spin: #9a5b13;
+  --color-ink: #0f172a;
+  --color-ink-soft: #334155;
+  --color-muted: #58676b;
   --color-slate-chip: #d8ded8;
+
+  --color-turf-strong: #0b5d56;
+  --color-mint: #abcf98;
+  --color-pace-soft: #e2eef5;
+  --color-indigo: #37417a;
+  --color-indigo-soft: #e9e9f6;
+  --color-plum: #693b62;
+  --color-plum-soft: #f4e9f2;
+
+  --heat-elite-bg: #cde8dd;
+  --heat-elite-fg: #075349;
+  --heat-good-bg: #e0f2eb;
+  --heat-good-fg: #0b6e4f;
+  --heat-low-bg: #f8edd6;
+  --heat-low-fg: #815316;
+  --heat-poor-bg: #fae9e5;
+  --heat-poor-fg: #9b2c27;
 }
 
 html,
@@ -27,6 +54,36 @@ body {
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
 }
+
+.surface-finding {
+  border: 1px solid var(--color-hair);
+  border-block-start: 3px solid var(--color-turf);
+  border-radius: .75rem;
+  background: var(--color-paper);
+  color: var(--color-ink);
+  box-shadow: 0 2px 6px -4px color-mix(in srgb, var(--color-night) 25%, transparent);
+}
+
+.surface-night {
+  border: 1px solid var(--color-night-soft);
+  border-radius: .75rem;
+  background: linear-gradient(110deg, var(--color-night), var(--color-night-soft));
+  color: var(--color-chalk);
+}
+
+.surface-night .eyebrow { color: var(--color-mint); }
+
+.surface-strip {
+  border: 1px solid var(--color-hair);
+  border-radius: .5rem;
+  background: var(--color-chalk);
+  color: var(--color-ink);
+}
+
+.heat-elite { background-color: var(--heat-elite-bg); color: var(--heat-elite-fg); }
+.heat-good { background-color: var(--heat-good-bg); color: var(--heat-good-fg); }
+.heat-low { background-color: var(--heat-low-bg); color: var(--heat-low-fg); }
+.heat-poor { background-color: var(--heat-poor-bg); color: var(--heat-poor-fg); }
 
 .tnum {
   font-variant-numeric: tabular-nums;

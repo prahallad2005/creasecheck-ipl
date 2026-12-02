@@ -2,17 +2,29 @@
   "players": 809,
   "recent_from": 2023,
   "qualified_recent_balls": 150,
-  "replacement_percentile": 0.2,
-  "replacement_raa_per_ball": {
-    "batting:domestic": -0.12685,
-    "batting:overseas": -0.12088,
-    "bowling:domestic": -0.17812,
-    "bowling:overseas": -0.15178
+  "replacement_percentile": 0.3,
+  "replacement_quantiles": {
+    "batting": 0.4,
+    "bowling": 0.27
   },
+  "replacement_raa_per_ball": {
+    "batting:domestic": -0.06246,
+    "batting:overseas": -0.06246,
+    "bowling:domestic": -0.11244,
+    "bowling:overseas": -0.11244
+  },
+  "season_weights": {
+    "2023": 0.3,
+    "2024": 0.55,
+    "2025": 0.8,
+    "2026": 1.0
+  },
+  "availability_window_start": 2024,
   "runs_per_win": 75.0655,
   "death_runs_per_win": 19.4539,
+  "active_runs_per_win": 55.6014,
   "calibration_matches": 286,
-  "run_calibration": "Half-win swing at 50% from venue-weighted win probability slopes at the innings break (with unified domestic/overseas replacement bars per discipline).",
+  "run_calibration": "Half-win swing at 50% from venue-weighted win probability slopes. Active WAR blends innings-break (65%) and death-overs (35%) run values.",
   "nationality_unknown": 2,
   "league_purse_cr": 1200,
   "target_core_purse_cr": 950.0,
@@ -22,6 +34,180 @@
   "career_core_spend_cr": 950.0,
   "recent_core_spend_cr": 950.0,
   "win_now_core_spend_cr": 950.0,
+  "win_now_core_overseas": 40,
+  "backtest": {
+    "batting": {
+      "selected_k": 900,
+      "grid": {
+        "300": {
+          "mae": 0.259122,
+          "spearman": 0.109458,
+          "seasons": {
+            "2024": {
+              "mae": 0.278812,
+              "spearman": 0.015146,
+              "players": 88
+            },
+            "2025": {
+              "mae": 0.256467,
+              "spearman": 0.186188,
+              "players": 86
+            },
+            "2026": {
+              "mae": 0.242406,
+              "spearman": 0.128353,
+              "players": 90
+            }
+          }
+        },
+        "600": {
+          "mae": 0.255163,
+          "spearman": 0.108007,
+          "seasons": {
+            "2024": {
+              "mae": 0.275644,
+              "spearman": 0.004403,
+              "players": 88
+            },
+            "2025": {
+              "mae": 0.251859,
+              "spearman": 0.217416,
+              "players": 86
+            },
+            "2026": {
+              "mae": 0.238294,
+              "spearman": 0.104762,
+              "players": 90
+            }
+          }
+        },
+        "900": {
+          "mae": 0.254202,
+          "spearman": 0.116149,
+          "seasons": {
+            "2024": {
+              "mae": 0.274955,
+              "spearman": 0.0059,
+              "players": 88
+            },
+            "2025": {
+              "mae": 0.251139,
+              "spearman": 0.236624,
+              "players": 86
+            },
+            "2026": {
+              "mae": 0.236837,
+              "spearman": 0.108828,
+              "players": 90
+            }
+          }
+        }
+      }
+    },
+    "bowling": {
+      "selected_k": 900,
+      "grid": {
+        "300": {
+          "mae": 0.228306,
+          "spearman": 0.195044,
+          "seasons": {
+            "2024": {
+              "mae": 0.195709,
+              "spearman": 0.192897,
+              "players": 70
+            },
+            "2025": {
+              "mae": 0.241916,
+              "spearman": 0.181074,
+              "players": 74
+            },
+            "2026": {
+              "mae": 0.246778,
+              "spearman": 0.212203,
+              "players": 69
+            }
+          }
+        },
+        "600": {
+          "mae": 0.22671,
+          "spearman": 0.198157,
+          "seasons": {
+            "2024": {
+              "mae": 0.192241,
+              "spearman": 0.204234,
+              "players": 70
+            },
+            "2025": {
+              "mae": 0.241992,
+              "spearman": 0.186227,
+              "players": 74
+            },
+            "2026": {
+              "mae": 0.24529,
+              "spearman": 0.204786,
+              "players": 69
+            }
+          }
+        },
+        "900": {
+          "mae": 0.226436,
+          "spearman": 0.195261,
+          "seasons": {
+            "2024": {
+              "mae": 0.191003,
+              "spearman": 0.198005,
+              "players": 70
+            },
+            "2025": {
+              "mae": 0.242553,
+              "spearman": 0.196594,
+              "players": 74
+            },
+            "2026": {
+              "mae": 0.245098,
+              "spearman": 0.191049,
+              "players": 69
+            }
+          }
+        }
+      }
+    },
+    "interval_80": {
+      "2024": {
+        "coverage": 0.7901,
+        "players": 181
+      },
+      "2025": {
+        "coverage": 0.9016,
+        "players": 183
+      },
+      "2026": {
+        "coverage": 0.8525,
+        "players": 183
+      },
+      "pooled": 0.8483,
+      "interval_multiplier": 1.0811567695641662
+    }
+  },
+  "k_bat": 900,
+  "k_bowl": 900,
+  "active_war_split": {
+    "batting": 0.5076,
+    "bowling": 0.4924
+  },
+  "active_archetype_counts": {
+    "Limited Sample": 39,
+    "Anchor": 26,
+    "New-Ball Pace": 23,
+    "Death Specialist": 23,
+    "Finisher": 22,
+    "Powerplay Enforcer": 20,
+    "Control Spin": 16,
+    "Middle-Overs Pace": 15,
+    "Two-Way": 15,
+    "Middle-Overs Engine": 12,
+    "Wicket-Taking Spin": 9
+  },
   "age_coverage": 0.974,
   "age_curves": {
     "ages": [
@@ -49,87 +235,161 @@
       40
     ],
     "batter": [
-      0.86742,
-      0.8983,
-      0.92521,
-      0.94803,
-      0.96673,
-      0.98128,
-      0.99168,
-      0.99792,
+      0.91288,
+      0.93259,
+      0.95002,
+      0.96502,
+      0.97747,
+      0.98726,
+      0.99432,
+      0.99858,
       1.0,
-      0.9989,
-      0.9956,
-      0.99011,
-      0.98242,
-      0.97253,
-      0.96045,
-      0.94618,
-      0.92974,
-      0.91112,
-      0.89038,
-      0.86756,
-      0.84278,
-      0.81628
+      0.99925,
+      0.99699,
+      0.99325,
+      0.98803,
+      0.98136,
+      0.97327,
+      0.9638,
+      0.95298,
+      0.94087,
+      0.92751,
+      0.91297,
+      0.8973,
+      0.88058
     ],
     "pace": [
-      0.93576,
-      0.95887,
-      0.97686,
-      0.98971,
-      0.99743,
+      0.95693,
+      0.97222,
+      0.98428,
+      0.99298,
+      0.99824,
       1.0,
-      0.99834,
-      0.99337,
-      0.98509,
-      0.97349,
-      0.95859,
-      0.94039,
-      0.91891,
-      0.89419,
-      0.86632,
-      0.83553,
-      0.80232,
-      0.76797,
-      0.73523,
-      0.70868,
-      0.69202,
-      0.68419
+      0.99887,
+      0.99547,
+      0.98984,
+      0.98201,
+      0.97203,
+      0.95997,
+      0.94592,
+      0.92995,
+      0.91218,
+      0.89273,
+      0.87171,
+      0.84925,
+      0.8255,
+      0.80059,
+      0.77467,
+      0.7479
     ],
     "spin": [
-      0.94035,
-      0.95616,
-      0.96955,
-      0.98051,
-      0.98904,
-      0.99513,
-      0.99878,
+      0.95995,
+      0.97042,
+      0.97936,
+      0.98674,
+      0.99252,
+      0.99667,
+      0.99917,
       1.0,
-      0.99922,
-      0.99689,
-      0.99301,
-      0.98757,
-      0.98058,
-      0.97203,
-      0.96194,
-      0.9503,
-      0.93712,
-      0.9224,
-      0.90616,
-      0.88842,
-      0.86921,
-      0.84861
+      0.99947,
+      0.99787,
+      0.99522,
+      0.99152,
+      0.98679,
+      0.98103,
+      0.97427,
+      0.96653,
+      0.95782,
+      0.94819,
+      0.93766,
+      0.92625,
+      0.91402,
+      0.90098
     ],
     "peak_ages": {
       "batter": 27,
       "pace": 24,
       "spin": 26
     },
-    "method": "Weighted consecutive-season delta method (2008-2026 IPL), adjusting for observed returner selection. Role-specific peak ranges and curvature regularization stabilize sparse ages."
+    "return_probabilities": {
+      "batter": [
+        0.82726,
+        0.80947,
+        0.79059,
+        0.76081,
+        0.73863,
+        0.72195,
+        0.72657,
+        0.73307,
+        0.73974,
+        0.72975,
+        0.72997,
+        0.72767,
+        0.73653,
+        0.73448,
+        0.73218,
+        0.72839,
+        0.73223,
+        0.73435,
+        0.72493,
+        0.69386,
+        0.66188,
+        0.62603
+      ],
+      "pace": [
+        0.66061,
+        0.69789,
+        0.70136,
+        0.708,
+        0.69445,
+        0.70184,
+        0.69485,
+        0.69961,
+        0.69984,
+        0.70095,
+        0.6977,
+        0.68463,
+        0.67172,
+        0.6571,
+        0.63568,
+        0.62863,
+        0.61089,
+        0.60324,
+        0.55003,
+        0.49818,
+        0.4523,
+        0.48715
+      ],
+      "spin": [
+        0.77835,
+        0.77342,
+        0.74929,
+        0.72934,
+        0.73649,
+        0.7467,
+        0.74332,
+        0.72046,
+        0.72083,
+        0.72534,
+        0.7542,
+        0.74477,
+        0.73383,
+        0.70012,
+        0.68613,
+        0.69258,
+        0.7167,
+        0.72335,
+        0.70023,
+        0.66322,
+        0.65675,
+        0.6484
+      ]
+    },
+    "method": "Weighted consecutive-season IPL rate changes and historical age-specific return rates."
   },
   "venue_weights": {
     "ACA-VDCA Cricket Stadium, Visakhapatnam": [
-      1.036,
+      0.995,
       1.074,
       0.997,
       1.0,
@@ -137,7 +397,7 @@
       0.994
     ],
     "Arun Jaitley Stadium, Delhi": [
-      1.027,
+      1.054,
       1.018,
       1.021,
       1.0,
@@ -145,7 +405,7 @@
       1.043
     ],
     "BRSABV Ekana Cricket Stadium, Lucknow": [
-      0.934,
+      0.933,
       0.961,
       0.958,
       1.0,
@@ -153,7 +413,7 @@
       0.917
     ],
     "Barsapara Cricket Stadium, Guwahati": [
-      0.966,
+      1.019,
       1.055,
       0.966,
       1.0,
@@ -161,7 +421,7 @@
       0.933
     ],
     "Eden Gardens, Kolkata": [
-      1.023,
+      1.024,
       1.053,
       1.052,
       1.0,
@@ -169,7 +429,7 @@
       1.107
     ],
     "Himachal Pradesh Cricket Association Stadium, Dharamsala": [
-      1.064,
+      1.016,
       0.979,
       1.092,
       1.0,
@@ -177,7 +437,7 @@
       1.193
     ],
     "M. A. Chidambaram Stadium, Chennai": [
-      0.911,
+      0.97,
       1.03,
       0.927,
       1.0,
@@ -185,7 +445,7 @@
       0.86
     ],
     "M. Chinnaswamy Stadium, Bengaluru": [
-      1.024,
+      0.982,
       0.933,
       1.013,
       1.0,
@@ -193,7 +453,7 @@
       1.026
     ],
     "Maharaja Yadavindra Singh International Cricket Stadium, Mullanpur": [
-      1.003,
+      1.037,
       1.193,
       0.989,
       1.0,
@@ -201,7 +461,7 @@
       0.979
     ],
     "Narendra Modi Stadium, Ahmedabad": [
-      0.997,
+      0.961,
       0.96,
       0.987,
       1.0,
@@ -209,7 +469,7 @@
       0.975
     ],
     "Punjab Cricket Association IS Bindra Stadium, Mohali": [
-      1.004,
+      0.99,
       0.926,
       0.992,
       1.0,
@@ -217,7 +477,7 @@
       0.984
     ],
     "Rajiv Gandhi International Stadium, Hyderabad": [
-      1.026,
+      1.031,
       0.893,
       0.99,
       1.0,
@@ -225,7 +485,7 @@
       0.981
     ],
     "Sawai Mansingh Stadium, Jaipur": [
-      1.027,
+      1.009,
       0.952,
       1.026,
       1.0,
@@ -233,7 +493,7 @@
       1.052
     ],
     "Shaheed Veer Narayan Singh International Stadium, Raipur": [
-      0.978,
+      0.993,
       0.855,
       0.984,
       1.0,
@@ -241,12 +501,324 @@
       0.968
     ],
     "Wankhede Stadium, Mumbai": [
-      1.036,
+      1.017,
       1.063,
       1.027,
       1.0,
       1.13,
       1.056
+    ],
+    "Dr. DY Patil Sports Academy, Navi Mumbai": [
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0
+    ],
+    "Newlands, Cape Town": [
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0
+    ],
+    "St George's Park, Gqeberha": [
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0
+    ],
+    "Kingsmead, Durban": [
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0
+    ],
+    "SuperSport Park, Centurion": [
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0
+    ],
+    "Buffalo Park, East London": [
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0
+    ],
+    "Wanderers Stadium, Johannesburg": [
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0
+    ],
+    "Diamond Oval, Kimberley": [
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0
+    ],
+    "Mangaung Oval, Bloemfontein": [
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0
+    ],
+    "Brabourne Stadium, Mumbai": [
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0
+    ],
+    "Barabati Stadium, Cuttack": [
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0
+    ],
+    "Vidarbha Cricket Association Stadium, Nagpur": [
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0
+    ],
+    "Nehru Stadium, Kochi": [
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0
+    ],
+    "Holkar Cricket Stadium, Indore": [
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0
+    ],
+    "Maharashtra Cricket Association Stadium, Pune": [
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0
+    ],
+    "JSCA International Stadium Complex, Ranchi": [
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0
+    ],
+    "Sheikh Zayed Stadium, Abu Dhabi": [
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0
+    ],
+    "Sharjah Cricket Stadium, Sharjah": [
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0
+    ],
+    "Dubai International Cricket Stadium, Dubai": [
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0
+    ],
+    "Saurashtra Cricket Association Stadium, Rajkot": [
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0
+    ],
+    "Green Park, Kanpur": [
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0
     ]
+  },
+  "roster_baselines": {
+    "Chennai Super Kings": [
+      "a4cc73aa",
+      "45a43fe2",
+      "7b679de5",
+      "844e79d1",
+      "a4e37e47",
+      "765a4731",
+      "fcc21ace",
+      "59559bc2",
+      "efc04be7",
+      "a2f46292",
+      "cc61ee8f"
+    ],
+    "Delhi Capitals": [
+      "8ee36b18",
+      "b17e2f24",
+      "f89d3b11",
+      "2e171977",
+      "d67d5f00",
+      "85b3fab2",
+      "84d9c311",
+      "8d2c70ad",
+      "ce794613",
+      "f834dcfc",
+      "2cffab74"
+    ],
+    "Gujarat Titans": [
+      "d5130a30",
+      "b4b99816",
+      "99b75528",
+      "f19ccfad",
+      "2f49c897",
+      "0f721006",
+      "e62dd25d",
+      "39a2dfa8",
+      "5f547c8b",
+      "85e0cf10",
+      "12314277"
+    ],
+    "Kolkata Knight Riders": [
+      "9d430b40",
+      "bf74b130",
+      "29e95537",
+      "d7017798",
+      "eaa76d3c",
+      "0a509d6b",
+      "be24ead0",
+      "e4cdf230",
+      "7c3b3b78",
+      "5d2eea49",
+      "5b7ab5a9"
+    ],
+    "Lucknow Super Giants": [
+      "3d8feaf8",
+      "6a26221c",
+      "919a3be2",
+      "3241e3fd",
+      "872b03f7",
+      "8e514b4c",
+      "1c84109e",
+      "8cf9814c",
+      "13fc5c6d",
+      "eef2536f",
+      "80b2fb19"
+    ],
+    "Mumbai Indians": [
+      "e66732f8",
+      "740742ef",
+      "9caf69a1",
+      "271f83cd",
+      "b0482a1d",
+      "fffa744b",
+      "dbe50b21",
+      "23eeb873",
+      "462411b3",
+      "9ca68676",
+      "a818c1be"
+    ],
+    "Punjab Kings": [
+      "b5797845",
+      "9418198b",
+      "fe366f34",
+      "85ec8e33",
+      "26989d80",
+      "d9273ee7",
+      "81c36ee9",
+      "244048f6",
+      "3b53243a",
+      "54e52590",
+      "57ee1fde"
+    ],
+    "Rajasthan Royals": [
+      "6c19c6e5",
+      "470f446b",
+      "bcf325d2",
+      "04a418e8",
+      "fe93fd9d",
+      "48a1d7b7",
+      "f0af99a7",
+      "133bbd61",
+      "46a9bea1",
+      "465aa633",
+      "5574750c"
+    ],
+    "Royal Challengers Bengaluru": [
+      "ba607b88",
+      "2c25d4f5",
+      "c740ea83",
+      "5b8c830e",
+      "800d2d97",
+      "f1f99156",
+      "03806cf8",
+      "c5aef772",
+      "2e81a32d",
+      "b8527c3d",
+      "9440ef41"
+    ],
+    "Sunrisers Hyderabad": [
+      "f29185a1",
+      "12b610c2",
+      "752f7486",
+      "235c2bb6",
+      "aad0c365",
+      "a3b0600d",
+      "5750bcb4",
+      "d7423da1",
+      "ded9240e",
+      "7b44eb3e",
+      "280fff14"
+    ]
+  },
+  "roster_home_venues": {
+    "Chennai Super Kings": "M. A. Chidambaram Stadium, Chennai",
+    "Delhi Capitals": "Arun Jaitley Stadium, Delhi",
+    "Gujarat Titans": "Narendra Modi Stadium, Ahmedabad",
+    "Kolkata Knight Riders": "Eden Gardens, Kolkata",
+    "Lucknow Super Giants": "BRSABV Ekana Cricket Stadium, Lucknow",
+    "Mumbai Indians": "Wankhede Stadium, Mumbai",
+    "Punjab Kings": "Maharaja Yadavindra Singh International Cricket Stadium, Mullanpur",
+    "Rajasthan Royals": "Sawai Mansingh Stadium, Jaipur",
+    "Royal Challengers Bengaluru": "M. Chinnaswamy Stadium, Bengaluru",
+    "Sunrisers Hyderabad": "Rajiv Gandhi International Stadium, Hyderabad"
   }
 }

@@ -1,255 +1,62 @@
 import { href, replaceRoute, type Route } from "../lib/router";
-import { useEffect, useMemo, useState } from "react";
-import { Area, CartesianGrid, ComposedChart, Legend, Line, LineChart, ReferenceDot, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { Activity, Calendar, Gauge, MapPin, ShieldCheck, Sparkles, Trophy, UserRound, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { ArrowUpRight, Gauge, ShieldCheck, Sparkles, UserRound, X } from "lucide-react";
+import { WinProbWormCard } from "../components/WinProbWormCard";
 import { useMeta } from "../components/Filters";
 import { SearchCombobox, type SearchHit } from "../components/SearchCombobox";
-import { AsyncBlock, C, Card, EmptyState, ErrorBanner, Field, PageHeader, Pill, SectionTitle, Segmented, Select, Skeleton, SkeletonRows, Stat, axisProps, cx, inputCls, tooltipProps } from "../components/ui";
+import { AsyncBlock, C, Card, EmptyState, ErrorBanner, Field, PageHeader, Pill, SectionTitle, Segmented, Select, Skeleton, Stat, axisProps, cx, inputCls, tooltipProps } from "../components/ui";
 import { api } from "../lib/api";
-import { fmtDate, fmtNum, fmtSigned, isNum, shortVenue } from "../lib/format";
+import { fmtNum, fmtSigned, isNum } from "../lib/format";
 import { useAsync, useDebounced } from "../lib/hooks";
-import type { CalibrationBin, MatchupMetrics, MatchupScoreBlock, ModelMetrics, PlayerAwareWinProbRequest, PlayerAwareWinProbResponse, RecentMatch, WinCurve, WinProbMetrics, WinProbRequest, WinProbResponse } from "../types/api";
+import type { CalibrationBin, MatchupMetrics, MatchupScoreBlock, ModelMetrics, PlayerAwareWinProbRequest, PlayerAwareWinProbResponse, WinProbMetrics, WinProbRequest, WinProbResponse } from "../types/api";
 
 /** Every win probability the API returns is 0..1. */
 const toPct = (v: number | null | undefined) => (isNum(v) ? v * 100 : null);
 
 export default function WinProbPage({ route }: { route: Route }) {
+  const matchId = route.query.get("match_id");
   return (
-    <div className="space-y-8">
+    <div className="space-y-4">
       <PageHeader
         eyebrow="Win Probability"
         title="Who's winning, ball by ball"
-        subtitle="Replay any IPL match through the win-probability model, or set up a match state yourself. The model's out-of-sample scores are at the bottom, so you can judge how far to trust it."
+        subtitle="Calculate live odds from a match state and see how the model performs on held-out seasons."
+        compact
       />
-      <MatchReplay selected={route.query.get("match_id")} />
+      {matchId && <section aria-label="Match replay" className="space-y-2">
+        <WinProbWormCard matchId={matchId} compact={false} showWarRoomLinks={true} />
+        <a className="cc-action" href={href("matches", [matchId])}>Open Full Match Story &amp; Scorecard <ArrowUpRight size={14} /></a>
+      </section>}
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
         <Simulator />
         <ModelEvaluation />
       </div>
+      <ReplayPicker matchId={matchId} />
     </div>
   );
 }
 
-// ---------- Live match replay ----------
-
-function MatchReplay({ selected }: { selected: string | null }) {
-  const matches = useAsync((s) => api.recentMatches({ limit: 40 }, s), "recent");
-  const setSelected = (match_id: string) => replaceRoute("win-prob", [], { match_id });
-  const first = matches.data?.matches[0]?.match_id ?? null;
-  const matchId = selected ?? first;
-  const curve = useAsync((s) => api.winCurve(matchId!, s), `curve-${matchId}`, !!matchId);
-
+function ReplayPicker({ matchId }: { matchId: string | null }) {
+  const matches = useAsync((signal) => api.recentMatches({ limit: 40 }, signal), "recent");
+  const options = (matches.data?.matches ?? []).map((match) => ({
+    value: match.match_id,
+    label: `${match.season} · ${match.team1} vs ${match.team2}`,
+  }));
+  const selected = matchId && options.some((match) => match.value === matchId) ? matchId : "";
   return (
-    <Card pad={false} className="overflow-hidden">
-      <div className="grid lg:grid-cols-[340px_1fr]">
-        <div className="border-b border-hair lg:border-b-0 lg:border-r">
-          <div className="border-b border-hair bg-chalk px-4 py-3">
-            <div className="flex items-center gap-2 text-[15px] font-bold">
-              <Activity size={16} className="text-turf" /> Live match replay
-            </div>
-            <div className="text-xs text-muted">Thrillers, finals and recent seasons first.</div>
-          </div>
-          <div className="max-h-56 overflow-auto p-2 lg:max-h-[520px]">
-            <AsyncBlock state={matches} skeleton={<SkeletonRows rows={8} className="p-2" />} isEmpty={(d) => d.matches.length === 0} empty={<EmptyState title="No matches available" />}>
-              {(d) => (
-                <ul className="space-y-1">
-                  {d.matches.map((m) => (
-                    <li key={m.match_id}>
-                      <MatchItem m={m} active={m.match_id === matchId} onClick={() => setSelected(m.match_id)} />
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </AsyncBlock>
-          </div>
-        </div>
-        <div className="min-w-0 p-5">
-          {matchId && <div className="mb-2 flex justify-end"><a className="cc-action" href={href("matches", [matchId])}>Full Scorecard</a></div>}
-          {!matchId && !matches.loading && !matches.error && <EmptyState title="Pick a match to replay" />}
-          {matches.error != null && !matchId && <ErrorBanner error={matches.error} onRetry={matches.reload} />}
-          {matchId && curve.error != null && <ErrorBanner error={curve.error} onRetry={curve.reload} />}
-          {matchId && !curve.error && !curve.data && (
-            <div>
-              <Skeleton className="h-7 w-2/3" />
-              <Skeleton className="mt-2 h-4 w-1/3" />
-              <Skeleton className="mt-6 h-[340px] w-full" />
-            </div>
-          )}
-          {curve.data && curve.data.match_id === matchId && (
-            <div className={cx("transition-opacity", curve.loading && "opacity-60")}>
-              <WormChart c={curve.data} />
-            </div>
-          )}
-        </div>
+    <Card>
+      <div className="flex flex-wrap items-end gap-3">
+        <Field label="Replay a recent IPL match" className="w-full min-w-0 sm:max-w-sm">
+          <Select value={selected} onChange={(id) => { if (id) { replaceRoute("win-prob", [], { match_id: id }); window.scrollTo({ top: 0 }); } }}
+            options={options} placeholder={matches.loading ? "Loading matches…" : "Choose a match"} />
+        </Field>
+        <a className="cc-action" href={href("matches")}>Browse all matches <ArrowUpRight size={14} /></a>
       </div>
+      {matches.error != null && <ErrorBanner error={matches.error} onRetry={matches.reload} compact />}
     </Card>
   );
 }
-
-function MatchItem({ m, active, onClick }: { m: RecentMatch; active: boolean; onClick: () => void }) {
-  const score = (r?: number | null, w?: number | null) => (isNum(r) ? `${r}/${isNum(w) ? w : "?"}` : "—");
-  const tag = m.tag ?? (m.is_final ? "Final" : m.is_thriller ? "Thriller" : null);
-  return (
-    <button onClick={onClick} className={cx("w-full rounded-xl border px-3 py-2.5 text-left transition", active ? "border-ink bg-ink text-white" : "border-transparent hover:border-hair hover:bg-chalk")}>
-      <div className="flex items-center justify-between gap-2 text-[11px]">
-        <span className={active ? "text-slate-300" : "text-muted"}>
-          {m.season} · {fmtDate(m.date)}
-        </span>
-        {tag && <span className={cx("rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide", active ? "bg-white/15 text-teal-200" : "bg-amber-soft text-amber")}>{tag}</span>}
-      </div>
-      <div className="mt-1 grid grid-cols-[1fr_auto] gap-x-2 text-[13px]">
-        <span className={cx("truncate font-semibold", m.winner === (m.innings1_team ?? m.team1) && "underline decoration-2 underline-offset-2")}>{m.innings1_team ?? m.team1}</span>
-        <span className="num">{score(m.innings1_runs, m.innings1_wickets)}</span>
-        <span className={cx("truncate font-semibold", m.winner === (m.innings2_team ?? m.team2) && "underline decoration-2 underline-offset-2")}>{m.innings2_team ?? m.team2}</span>
-        <span className="num">{score(m.innings2_runs, m.innings2_wickets)}</span>
-      </div>
-      <div className={cx("mt-1 truncate text-[11px]", active ? "text-slate-400" : "text-muted")}>{shortVenue(m.venue_canonical)}</div>
-    </button>
-  );
-}
-
-function WormChart({ c }: { c: WinCurve }) {
-  const data = useMemo(
-    () =>
-      [...c.points]
-        .sort((a, b) => a.innings - b.innings || a.over - b.over)
-        .map((p) => ({ ...p, x: (p.innings - 1) * 20 + p.over, prob: toPct(p.team1_win_prob) })),
-    [c.points],
-  );
-  const events = data.filter((p) => p.key_events?.length);
-  const resultLine = c.winner ? `${c.winner} won${c.result_margin ? ` by ${c.result_margin} ${c.result_type ?? ""}` : ""}` : c.result_type ?? null;
-
-  if (data.length === 0) return <EmptyState title="No ball-by-ball curve for this match" hint="Super-over-only or abandoned matches have no worm." />;
-
-  return (
-    <div>
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h3 className="editorial-heading text-[clamp(1.7rem,3vw,2.3rem)]">
-            <span style={{ color: C.turf }}>{c.team1}</span> <span className="text-muted">vs</span> <span style={{ color: C.amber }}>{c.team2}</span>
-          </h3>
-          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
-            {c.date && (
-              <span className="inline-flex items-center gap-1">
-                <Calendar size={12} /> {fmtDate(c.date)}
-              </span>
-            )}
-            {c.venue_canonical && (
-              <span className="inline-flex items-center gap-1">
-                <MapPin size={12} /> {c.venue_canonical}
-              </span>
-            )}
-            {resultLine && (
-              <span className="inline-flex items-center gap-1 font-semibold text-ink">
-                <Trophy size={12} /> {resultLine}
-              </span>
-            )}
-          </div>
-          {(c.innings1_score || c.innings2_score) && (
-            <div className="num mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-[12px] text-ink-soft">
-              {c.innings1_score && (
-                <span>
-                  {c.innings1_team} <span className="font-semibold text-ink">{c.innings1_score}</span>
-                </span>
-              )}
-              {c.innings2_score && (
-                <span>
-                  {c.innings2_team} <span className="font-semibold text-ink">{c.innings2_score}</span>
-                </span>
-              )}
-              {isNum(c.target) && <span>Target {c.target}</span>}
-              {isNum(c.venue_par_score) && <span>Ground par {fmtNum(c.venue_par_score, 0)}</span>}
-            </div>
-          )}
-        </div>
-        <Pill>{c.team1} win probability</Pill>
-      </div>
-
-      <div className="mt-4">
-        <ResponsiveContainer width="100%" height={340}>
-          <ComposedChart data={data} margin={{ top: 16, right: 12, bottom: 8, left: -8 }}>
-            <defs>
-              <linearGradient id="wormFill" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor={C.turf} stopOpacity={0.35} />
-                <stop offset="50%" stopColor={C.turf} stopOpacity={0.04} />
-                <stop offset="50%" stopColor={C.amber} stopOpacity={0.04} />
-                <stop offset="100%" stopColor={C.amber} stopOpacity={0.35} />
-              </linearGradient>
-            </defs>
-            <CartesianGrid vertical={false} stroke={C.grid} />
-            <XAxis
-              dataKey="x"
-              type="number"
-              domain={[0, 40]}
-              ticks={[0, 5, 10, 15, 20, 25, 30, 35, 40]}
-              tickFormatter={(v: number) => (v === 20 ? "Inns 2" : String(v > 20 ? v - 20 : v))}
-              {...axisProps}
-            />
-            <YAxis domain={[0, 100]} ticks={[0, 25, 50, 75, 100]} tickFormatter={(v: number) => `${v}%`} {...axisProps} />
-            <Tooltip
-              {...tooltipProps}
-              labelFormatter={(_, pl) => {
-                const p = pl?.[0]?.payload;
-                return p ? `Innings ${p.innings} · after over ${p.over} · ${p.team} ${p.runs}/${p.wickets}` : "";
-              }}
-              formatter={(v, _n, item) => {
-                const ev = (item?.payload?.key_events ?? []) as string[];
-                return [`${fmtNum(Number(v))}%${ev.length ? ` · ${ev.join("; ")}` : ""}`, `${c.team1} win prob`];
-              }}
-            />
-            <ReferenceLine y={50} stroke={C.muted} strokeDasharray="4 4" />
-            <ReferenceLine x={20} stroke={C.ink} strokeOpacity={0.35} label={{ value: "Innings break", position: "insideTopRight", fontSize: 10, fill: C.inkSoft }} />
-            <Area type="monotone" dataKey="prob" baseValue={50} stroke="none" fill="url(#wormFill)" isAnimationActive={false} />
-            <Line type="monotone" dataKey="prob" stroke={C.ink} strokeWidth={2.2} dot={false} isAnimationActive={false} />
-            {events.map((e) => (
-              <ReferenceDot
-                key={`${e.innings}-${e.over}`}
-                x={e.x}
-                y={e.prob ?? 50}
-                r={5}
-                fill={e.key_events.some((k) => /wicket|out|\bW\b/i.test(k)) ? C.crimson : C.turf}
-                stroke="#fff"
-                strokeWidth={2}
-              />
-            ))}
-          </ComposedChart>
-        </ResponsiveContainer>
-      </div>
-      <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted">
-        <span>
-          Above 50%: <span className="font-semibold" style={{ color: C.turf }}>{c.team1}</span> ahead · below: <span className="font-semibold" style={{ color: C.amber }}>{c.team2}</span> ahead
-        </span>
-        <span className="inline-flex items-center gap-3">
-          <span className="inline-flex items-center gap-1">
-            <span className="h-2 w-2 rounded-full bg-crimson" /> wicket
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <span className="h-2 w-2 rounded-full bg-turf" /> momentum swing
-          </span>
-        </span>
-      </div>
-
-      {events.length > 0 && (
-        <div className="mt-4 border-t border-hair pt-4">
-          <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-muted">Key moments</div>
-          <ol className="grid gap-x-6 gap-y-1.5 sm:grid-cols-2">
-            {events.slice(0, 14).map((e) => (
-              <li key={`${e.innings}-${e.over}`} className="flex gap-2 text-[12px]">
-                <span className="num w-16 shrink-0 text-muted">
-                  I{e.innings} · {e.over}
-                </span>
-                <span className="num w-12 shrink-0 font-semibold">{fmtNum(e.prob, 0)}%</span>
-                <span className="text-ink-soft">{e.key_events.join(" · ")}</span>
-              </li>
-            ))}
-          </ol>
-        </div>
-      )}
-    </div>
-  );
-}
-
-// ---------- Match-state simulator ----------
 
 function Simulator() {
   const meta = useMeta();

@@ -1,5 +1,6 @@
 import type {
   StatsguruParams, StatsguruPreset, StatsguruResult, ArchiveParams, MatchArchive, MatchScorecard,
+  AuctionPoolResponse,
   BatchFactCheckResponse,
   BowlerProfile,
   BowlerQuadrantParams,
@@ -7,13 +8,21 @@ import type {
   ImpactSubHistoryRow,
   ImpactSubRequest,
   ImpactSubResponse,
+  JevRouteResponse,
+  JevScenarioResponse,
+  JevStatsguruResponse,
+  JevTranscriptTriageResponse,
   LeftRightSummary,
   MoneyballAgeCurves,
   MoneyballSquadsResponse,
+  MoneyballTwinsParams,
+  MoneyballTwinsResponse,
   MoneyballWarParams,
   MoneyballWarResponse,
   PlayerAwareWinProbRequest,
   PlayerAwareWinProbResponse,
+  RosterEvalRequest,
+  RosterEvalResponse,
   SimulateSeasonRequest,
   SimulateSeasonResponse,
   SquadGapsRequest,
@@ -53,6 +62,8 @@ import type {
   SimulatorPresetsResponse,
   TeamDetail,
   TeamListResponse,
+  TeamPowerTierEra,
+  TeamPowerTiersResponse,
   WinCurve,
   WinProbMetrics,
   WinProbRequest,
@@ -88,6 +99,7 @@ function buildQuery(params: Record<string, QueryValue>): string {
     if (value === undefined || value === null || value === "" || value === false) continue;
     qs.set(key, String(value));
   }
+  qs.sort();
   const s = qs.toString();
   return s ? `?${s}` : "";
 }
@@ -122,7 +134,7 @@ async function readError(res: Response): Promise<ErrorBody> {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit & { signal?: AbortSignal }): Promise<T> {
+async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
   try {
     res = await fetch(path, {
@@ -159,6 +171,39 @@ async function request<T>(path: string, init?: RequestInit & { signal?: AbortSig
   } catch {
     throw new ApiError("server", res.status, "The API returned a response that isn't JSON.");
   }
+}
+
+const inFlightGets = new Map<string, Promise<unknown>>();
+
+function request<T>(path: string, init?: RequestInit): Promise<T> {
+  if (init?.method && init.method.toUpperCase() !== "GET") return fetchJson<T>(path, init);
+
+  const signal = init?.signal;
+  if (signal?.aborted) return Promise.reject(signal.reason);
+
+  let shared = inFlightGets.get(path) as Promise<T> | undefined;
+  if (!shared) {
+    shared = fetchJson<T>(path).finally(() => inFlightGets.delete(path));
+    inFlightGets.set(path, shared);
+  }
+  if (!signal) return shared;
+
+  // A view can stop waiting while the same fetch serves its siblings.
+  const pending = shared;
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+    pending.then(
+      (data) => {
+        signal.removeEventListener("abort", abort);
+        resolve(data);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", abort);
+        reject(error);
+      },
+    );
+  });
 }
 
 const enc = encodeURIComponent;
@@ -211,6 +256,18 @@ export const api = {
   matchup: (params: MatchupParams, signal?: AbortSignal) => request<MatchupResponse>(`/api/matchups${buildQuery({ ...params })}`, { signal }),
 
   factCheck: (claim: string, signal?: AbortSignal) => request<FactCheckResult>("/api/fact-check", post({ claim }, signal)),
+
+  jevRoute: (text: string, context?: Record<string, unknown> | null, signal?: AbortSignal) =>
+    request<JevRouteResponse>("/api/jev/route", post({ text, context }, signal)),
+
+  jevStatsguru: (text: string, filters?: StatsguruParams | null, signal?: AbortSignal) =>
+    request<JevStatsguruResponse>("/api/jev/statsguru", post({ text, filters }, signal)),
+
+  jevScenario: (text: string, context?: Record<string, unknown> | null, signal?: AbortSignal) =>
+    request<JevScenarioResponse>("/api/jev/scenario", post({ text, context }, signal)),
+
+  jevTriageTranscript: (lines: string[], signal?: AbortSignal) =>
+    request<JevTranscriptTriageResponse>("/api/jev/triage-transcript", post({ lines }, signal)),
 
   featuredClaims: (signal?: AbortSignal) => request<FactCheckResult[]>("/api/fact-check/featured", { signal }),
 
@@ -270,6 +327,17 @@ export const api = {
   moneyballSquads: (signal?: AbortSignal) => request<MoneyballSquadsResponse>("/api/moneyball/squads", { signal }),
 
   moneyballSquadGaps: (body: SquadGapsRequest, signal?: AbortSignal) => request<SquadGapsResponse>("/api/moneyball/squad-gaps", post(body, signal)),
+
+  moneyballTwins: (playerId: string, params: MoneyballTwinsParams = {}, signal?: AbortSignal) =>
+    request<MoneyballTwinsResponse>(`/api/moneyball/twins/${enc(playerId)}${buildQuery({ ...params })}`, { signal }),
+
+  moneyballAuctionPool: (signal?: AbortSignal) => request<AuctionPoolResponse>("/api/moneyball/auction-pool", { signal }),
+
+  moneyballRosterEval: (body: RosterEvalRequest, signal?: AbortSignal) =>
+    request<RosterEvalResponse>("/api/moneyball/roster-eval", post(body, signal)),
+
+  teamPowerTiers: (era: TeamPowerTierEra = "impact_sub", signal?: AbortSignal) =>
+    request<TeamPowerTiersResponse>(`/api/teams/power-tiers${buildQuery({ era })}`, { signal }),
 
   impactSubHistory: (signal?: AbortSignal) => request<ImpactSubHistoryRow[]>("/api/tactics/impact-sub/history", { signal }),
 

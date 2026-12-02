@@ -19,9 +19,11 @@ import bisect
 from functools import lru_cache
 from typing import Any
 
+import duckdb
+
 from . import queries as q
-from .db import query, rnd
-from .model_registry import ModelUnavailable, registry
+from .db import METRICS_PATH, MODEL_DIR, placeholders, query, rnd
+from .model_registry import ModelUnavailable
 
 QUALIFY_BALLS = 250
 SPLIT_MIN_BALLS = 60
@@ -50,7 +52,7 @@ BAT_ARCHETYPES = [
     ("Spin Destroyer", "spin_mastery", 80),
     ("Pace Neutralizer", "pace_mastery", 80),
     ("Death-Overs Finisher", "aux_death_sr", 80),
-    ("Powerplay Enforcer", "aux_powerplay_sr", 80),
+    ("Fast Powerplay Scorer", "aux_powerplay_sr", 80),
     ("High-Leverage Closer", "clutch_impact", 85),
     ("Consistent Accumulator", "consistency", 80),
     ("Boundary Merchant", "boundary_power", 85),
@@ -189,27 +191,35 @@ def _bowling_metrics() -> dict[str, dict[str, Any]]:
     return out
 
 
-_CLUTCH: dict[str, dict[str, float]] = {}
 
 
-def _clutch_values(role: str) -> dict[str, float] | None:
-    """Clutch WPA per match for qualified players, or None when the impact model isn't trained.
-
-    Only a success is cached, so a server started before training picks the model up later.
-    """
-    if role in _CLUTCH:
-        return _CLUTCH[role]
+def _career_impact(role: str, columns: list[str], player_ids: list[str] | None = None) -> list[dict[str, Any]]:
+    path = MODEL_DIR / f"impact_{role}.parquet"
+    if not METRICS_PATH.exists() or not path.exists():
+        raise ModelUnavailable("Career impact data is not available")
+    sql = f"SELECT {', '.join(columns)} FROM read_parquet(?)"
+    params = [str(path)]
+    if player_ids is not None:
+        sql += f" WHERE player_id IN ({placeholders(player_ids)})"
+        params += player_ids
     try:
-        rows = registry.call("impact", "get_leaderboard", role=role, sort="clutch_wpa",
-                             min_balls=QUALIFY_BALLS, limit=100_000)
-    except ModelUnavailable:
-        return None
-    _CLUTCH[role] = {
-        r["player_id"]: r["clutch_wpa"] / r["matches"]
-        for r in rows
-        if r.get("clutch_wpa") is not None and r.get("matches")
-    }
-    return _CLUTCH[role]
+        return query(sql, params)
+    except duckdb.Error as exc:
+        raise ModelUnavailable("Career impact data could not be read") from exc
+
+
+@lru_cache(maxsize=4)
+def _clutch_pool(role: str) -> tuple[_Pool, dict[str, float]]:
+    """Use the same career parquet as Impact without loading the full model."""
+    rows = _career_impact(role, ["player_id", "matches", "balls", "clutch_wpa"])
+    values = {}
+    for row in rows:
+        clutch = rnd(row["clutch_wpa"], 4)
+        if row["matches"] and clutch is not None:
+            values[row["player_id"]] = clutch / row["matches"]
+    eligible = [values[row["player_id"]] for row in rows
+                if row["balls"] >= QUALIFY_BALLS and row["player_id"] in values]
+    return _Pool(eligible), values
 
 
 @lru_cache(maxsize=2)
@@ -218,21 +228,6 @@ def _pools(role: str) -> dict[str, _Pool]:
     qualified = [m for m in metrics.values() if m["balls"] >= QUALIFY_BALLS]
     keys = [k for k in next(iter(metrics.values())) if k != "balls"]
     return {k: _Pool([m[k] for m in qualified if m[k] is not None]) for k in keys}
-
-
-def _player_clutch(role: str, player_id: str) -> float | None:
-    """A player's clutch WPA per match, read even when they fall below the pool's ball bar."""
-    pool = _clutch_values(role)
-    if pool is None:
-        return None
-    if player_id in pool:
-        return pool[player_id]
-    try:
-        info = registry.call("impact", "get_player_impact", player_id)
-    except (ModelUnavailable, LookupError):
-        return None
-    row = info.get(role) or {}
-    return _ratio(row.get("clutch_wpa"), row.get("matches"))
 
 
 def dna(role: str, player_id: str) -> dict[str, Any]:
@@ -251,9 +246,11 @@ def dna(role: str, player_id: str) -> dict[str, Any]:
         if role == "bowling":
             parts = [aux.get("aux_powerplay_econ"), aux.get("aux_powerplay_wkt")]
             scores["powerplay_impact"] = rnd(sum(parts) / 2, 1) if None not in parts else None
-    clutch = _clutch_values(role)
-    if clutch:
-        scores["clutch_impact"] = _Pool(list(clutch.values())).percentile(_player_clutch(role, player_id))
+    try:
+        pool, values = _clutch_pool(role)
+        scores["clutch_impact"] = pool.percentile(values.get(player_id))
+    except ModelUnavailable:
+        pass
     balls = metrics["balls"] if metrics else 0
     return {
         "scores": scores,
@@ -305,85 +302,121 @@ def archetypes(role: str, d: dict[str, Any]) -> list[dict[str, Any]]:
 # --------------------------------------------------------------------------- profiles
 
 
-def _impact(player_id: str) -> dict[str, Any] | None:
+def _impact_rows(player_ids: list[str]) -> dict[str, dict[str, Any] | None]:
+    result = {pid: {"batting": None, "bowling": None} for pid in player_ids}
     try:
-        info = registry.call("impact", "get_player_impact", player_id)
+        for kind, fields in (
+            ("batting", {"true_sr_delta": "true_sr_delta", "raa": "batting_raa"}),
+            ("bowling", {"true_econ_delta": "true_econ_delta", "raa": "bowling_raa"}),
+        ):
+            fields.update({key: key for key in ("total_wpa", "clutch_wpa", "impact_rating")})
+            for row in _career_impact(kind, ["player_id", *fields.values()], player_ids):
+                result[row["player_id"]][kind] = {key: rnd(row[col], 4) for key, col in fields.items()}
     except ModelUnavailable:
-        return None
-    except LookupError:
-        return {"batting": None, "bowling": None}
-    bat, bowl = info.get("batting"), info.get("bowling")
-    return {
-        "batting": None if not bat else {
-            "true_sr_delta": bat.get("true_sr_delta"), "raa": bat.get("batting_raa"),
-            "total_wpa": bat.get("total_wpa"), "clutch_wpa": bat.get("clutch_wpa"),
-            "impact_rating": bat.get("impact_rating"),
-        },
-        "bowling": None if not bowl else {
-            "true_econ_delta": bowl.get("true_econ_delta"), "raa": bowl.get("bowling_raa"),
-            "total_wpa": bowl.get("total_wpa"), "clutch_wpa": bowl.get("clutch_wpa"),
-            "impact_rating": bowl.get("impact_rating"),
-        },
-    }
+        return dict.fromkeys(player_ids)
+    return result
 
 
-def _by_season(player_id: str, f: q.Filters) -> list[dict[str, Any]]:
+class _PlayerScope:
+    def __init__(self, filters: q.Filters, player_ids: list[str]):
+        self.filters = filters
+        self.ids = player_ids
+
+    @property
+    def vs_bowling(self):
+        return self.filters.vs_bowling
+
+    def where(self, role: str = "batting"):
+        where, params = self.filters.where(role)
+        ids = placeholders(self.ids)
+        if role == "bowling":
+            return f"{where} AND bowler_id IN ({ids})", params + self.ids
+        return f"{where} AND (batter_id IN ({ids}) OR player_out_id IN ({ids}))", params + self.ids + self.ids
+
+
+def _batch_rows(role: str, ids: list[str], filters: q.Filters, *dims: str) -> dict[str, list[dict[str, Any]]]:
+    spec = q.AggSpec(filters=_PlayerScope(filters, ids), dims=[q.Dim(dim, dim) for dim in dims])
+    aggregate = q.batting_sql if role == "batting" else q.bowling_sql
+    rows = q._rows(aggregate(spec), f"WHERE player_id IN ({placeholders(ids)}) ORDER BY balls DESC", ids)
+    results = {pid: [] for pid in ids}
+    for row in rows:
+        results[row.pop("player_id")].append(row)
+    return results
+
+
+def _split_rows(rows: list[dict[str, Any]], role: str) -> list[dict[str, Any]]:
+    for row in rows:
+        row.update(role=role, matches=row["innings"])
+        if role == "batting":
+            row["dismissals_or_wickets"] = row["dismissals"]
+        else:
+            row.update(runs=row["runs_conceded"], dismissals_or_wickets=row["wickets"])
+    return rows
+
+
+def _season_rows(bat: list[dict], bowl: list[dict]) -> list[dict[str, Any]]:
+    b = {r["season"]: r for r in bat}
+    w = {r["season"]: r for r in bowl}
     return [
-        {"season": r["season"], "runs": r["runs"], "strike_rate": r["strike_rate"],
-         "wickets": r["wickets"], "economy": r["economy"]}
-        for r in q._season_trend(player_id, f)
+        {"season": season, "runs": b.get(season, {}).get("runs", 0),
+         "strike_rate": b.get(season, {}).get("strike_rate"),
+         "wickets": w.get(season, {}).get("wickets", 0), "economy": w.get(season, {}).get("economy")}
+        for season in sorted(b.keys() | w.keys())
     ]
 
 
-def _profile(player_id: str, meta: dict[str, Any], role: str, f: q.Filters) -> dict[str, Any]:
-    jobs = {
-        "bat": lambda: q._batting_summary(player_id, f),
-        "bowl": lambda: q._bowling_summary(player_id, f),
-        "impact": lambda: _impact(player_id),
-        "by_phase": lambda: q._split(player_id, f.without("phase"), [q.Dim("phase", "phase")], (role,)),
-        "by_bowling_type": lambda: q._split(
-            player_id, f.without("bowling_type", "bowling_category"),
-            [q.Dim("bowling_category", "bowling_category"), q.Dim("bowling_type", "bowling_type")], ("batting",),
-        ) if role == "batting" else [],
-        "by_season": lambda: _by_season(player_id, f),
-        "dna": lambda: dna(role, player_id),
-    }
-    futures = {k: q._POOL.submit(fn) for k, fn in jobs.items()}
-    res = {k: fut.result() for k, fut in futures.items()}
-    order = {p: i for i, p in enumerate(q.PHASES)}
-    res["by_phase"].sort(key=lambda r: order.get(r["phase"], 9))
-    d = res["dna"]
-    tags = archetypes(role, d)
-    return {
-        "player": meta,
-        "batting_summary": res["bat"],
-        "bowling_summary": res["bowl"],
-        "impact": res["impact"],
-        "dna": d["scores"],
-        "dna_qualified": d["qualified"],
-        "dna_balls": d["balls"],
-        "archetypes": [a["tag"] for a in tags],
-        "archetype_details": tags,
-        "by_phase": res["by_phase"],
-        "by_bowling_type": res["by_bowling_type"],
-        "by_season": res["by_season"],
-    }
-
-
 def compare(players: list[dict[str, Any]], role: str, f: q.Filters) -> dict[str, Any]:
-    """``players`` are ``players`` table rows in the requested order."""
+    """Compare profiles in request order, sharing each aggregation across the requested IDs."""
     if role not in ("batting", "bowling"):
         raise CompareError("role must be 'batting' or 'bowling'")
-    profiles = [_profile(m["player_id"], m, role, f) for m in players]
+    ids = [player["player_id"] for player in players]
+    jobs = {
+        "bat": ("batting", f),
+        "bowl": ("bowling", f),
+        "by_phase": (role, f.without("phase"), "phase"),
+        "bat_by_season": ("batting", f, "season"),
+        "bowl_by_season": ("bowling", f, "season"),
+    }
+    if role == "batting":
+        jobs["by_bowling_type"] = (
+            role, f.without("bowling_type", "bowling_category"), "bowling_category", "bowling_type",
+        )
+    futures = {key: q._POOL.submit(_batch_rows, job_role, ids, filters, *dims)
+               for key, (job_role, filters, *dims) in jobs.items()}
+    impact = _impact_rows(ids)
+    career_dna = {pid: dna(role, pid) for pid in ids}
+    res = {key: future.result() for key, future in futures.items()}
+    order = {phase: i for i, phase in enumerate(q.PHASES)}
+    profiles = []
+    for pid, meta in zip(ids, players):
+        phase = _split_rows(res["by_phase"][pid], role)
+        phase.sort(key=lambda row: order.get(row["phase"], 9))
+        d = career_dna[pid]
+        tags = archetypes(role, d)
+        profiles.append({
+            "player": meta,
+            "batting_summary": next(iter(res["bat"][pid]), None),
+            "bowling_summary": next(iter(res["bowl"][pid]), None),
+            "impact": impact[pid],
+            "dna": d["scores"],
+            "dna_qualified": d["qualified"],
+            "dna_balls": d["balls"],
+            "archetypes": [tag["tag"] for tag in tags],
+            "archetype_details": tags,
+            "by_phase": phase,
+            "by_bowling_type": _split_rows(res.get("by_bowling_type", {}).get(pid, []), "batting"),
+            "by_season": _season_rows(res["bat_by_season"][pid], res["bowl_by_season"][pid]),
+        })
+    try:
+        _clutch_pool(role)
+        clutch_available = True
+    except ModelUnavailable:
+        clutch_available = False
     return {
         "role": role,
         "filters": f.as_dict(),
-        "dna_basis": {
-            "scope": "career",
-            "qualify_balls": QUALIFY_BALLS,
-            "split_min_balls": SPLIT_MIN_BALLS,
-            "clutch_available": _clutch_values(role) is not None,
-        },
+        "dna_basis": {"scope": "career", "qualify_balls": QUALIFY_BALLS,
+                      "split_min_balls": SPLIT_MIN_BALLS, "clutch_available": clutch_available},
         "players": profiles,
         "radar_axes": radar_axes(role),
     }

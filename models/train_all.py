@@ -15,7 +15,41 @@ import json
 import time
 from pathlib import Path
 
-from models.common import DEFAULT_DB, DEFAULT_MODEL_DIR
+from api.db import clean
+from api.model_registry import roster_file_sha256
+from models.common import DEFAULT_DB, DEFAULT_MODEL_DIR, connect
+
+
+def _data_through(db_path):
+    with connect(db_path) as con:
+        last_date = con.execute("SELECT max(date) FROM matches").fetchone()[0]
+    return last_date.isoformat() if last_date else None
+
+
+def write_featured_claims(db_path=DEFAULT_DB, out_dir=DEFAULT_MODEL_DIR, *, verifier=None):
+    from models.claim_verifier import FEATURED_SCHEMA_VERSION, ClaimVerifier
+
+    verifier = verifier if verifier is not None else ClaimVerifier(db_path, out_dir)
+    claims = verifier.get_featured_claims()
+    path = Path(out_dir) / "featured_claims.json"
+    payload = {"schema_version": FEATURED_SCHEMA_VERSION, "data_through": _data_through(db_path),
+               "rosters_sha256": roster_file_sha256(path.with_name("season_rosters.json")),
+               "claims": claims}
+    path.write_text(json.dumps(clean(payload), indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    return claims
+
+
+def write_season_baseline(db_path=DEFAULT_DB, out_dir=DEFAULT_MODEL_DIR, *, season_model=None):
+    from models.season_simulator import BASELINE_SCHEMA_VERSION, SeasonAndImpactSubModel
+
+    season = season_model if season_model is not None else SeasonAndImpactSubModel.load(out_dir, db_path)
+    simulation = season.simulate_season()
+    path = Path(out_dir)
+    payload = {"schema_version": BASELINE_SCHEMA_VERSION, "data_through": _data_through(db_path),
+               "rosters_sha256": roster_file_sha256(path / "season_rosters.json"),
+               "simulation": simulation}
+    (path / "season_baseline.json").write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    return simulation
 
 
 def main(db_path: str | Path = DEFAULT_DB, out_dir: str | Path = DEFAULT_MODEL_DIR) -> dict:
@@ -54,26 +88,30 @@ def main(db_path: str | Path = DEFAULT_DB, out_dir: str | Path = DEFAULT_MODEL_D
     print(f"impact: {im_metrics.get('players_scored')} players scored ({timings['impact']}s)", flush=True)
 
     t = time.time()
-    ball_metrics = BallSimulatorModel().train(db_path, out)
+    ball = BallSimulatorModel()
+    ball_metrics = ball.train(db_path, out)
     timings["ball_simulator"] = round(time.time() - t, 1)
     print(f"ball simulator: log loss {ball_metrics['model']['multiclass_logloss']:.4f} "
           f"({timings['ball_simulator']}s)", flush=True)
 
     flagship_metrics = {}
+    moneyball = IPLMoneyballModel()
+    season = SeasonAndImpactSubModel(moneyball=moneyball, ball_sim=ball, win_prob=wp)
     for name, model in (
-        ("player_aware_wp", PlayerAwareWinProbModel),
-        ("bowling_analytics", BowlingAnalyticsModel),
-        ("ipl_moneyball", IPLMoneyballModel),
-        ("season_simulator", SeasonAndImpactSubModel),
+        ("player_aware_wp", PlayerAwareWinProbModel()),
+        ("bowling_analytics", BowlingAnalyticsModel()),
+        ("ipl_moneyball", moneyball),
+        ("season_simulator", season),
     ):
         t = time.time()
-        flagship_metrics[name] = model().train(db_path, out)
+        flagship_metrics[name] = model.train(db_path, out)
         timings[name] = round(time.time() - t, 1)
         print(f"{name.replace('_', ' ')}: trained ({timings[name]}s)", flush=True)
 
     t = time.time()
-    cv = ClaimVerifier(db_path, out)
-    featured = cv.get_featured_claims()
+    write_season_baseline(db_path, out, season_model=season)
+    cv = ClaimVerifier(db_path, out, impact_provider=lambda: im)
+    featured = write_featured_claims(db_path, out, verifier=cv)
     timings["claim_verifier_featured"] = round(time.time() - t, 1)
     verdicts = [{"claim": c["claim"], "claim_type": c["parsed_intent"]["claim_type"], "verdict": c["verdict"],
                  "confidence": c["confidence"]} for c in featured]
@@ -101,5 +139,10 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--db", default=str(DEFAULT_DB))
     ap.add_argument("--out", default=str(DEFAULT_MODEL_DIR))
+    ap.add_argument("--precompute-only", action="store_true", help="Refresh featured claims and default season artifacts.")
     a = ap.parse_args()
-    main(a.db, a.out)
+    if a.precompute_only:
+        write_featured_claims(a.db, a.out)
+        write_season_baseline(a.db, a.out)
+    else:
+        main(a.db, a.out)

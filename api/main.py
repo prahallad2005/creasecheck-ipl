@@ -8,7 +8,8 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
-from typing import Annotated, Any
+from contextlib import asynccontextmanager
+from typing import Annotated, Any, Literal
 from urllib.parse import unquote
 
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -20,7 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.routing import Match
 
-from models.jev_router import jev_enabled
+from models import jev_router
 
 from . import compare as cmp
 from . import match_center
@@ -32,8 +33,9 @@ from .db import DB_PATH, MANIFEST_PATH, METRICS_PATH, DatabaseUnavailable, dumps
 from .db import ROOT as REPO_ROOT
 from .model_registry import ModelUnavailable, models_ready, registry
 from .schemas import (
-    BatchFactCheckRequest, EntryPointRequest, FactCheckRequest, ImpactSubRequest, PlayerAwareWinProbRequest,
-    RecommendBowlerRequest, SimulateMatchRequest, SimulateSeasonRequest, SquadGapsRequest, WinProbRequest,
+    BatchFactCheckRequest, EntryPointRequest, FactCheckRequest, ImpactSubRequest, JevStatsguruRequest,
+    JevTextRequest, JevTranscriptRequest, PlayerAwareWinProbRequest, RecommendBowlerRequest, RosterEvalRequest,
+    SeasonCustomXiOverride, SimulateMatchRequest, SimulateSeasonRequest, SquadGapsRequest, WinProbRequest,
 )
 from .search import search as run_search
 
@@ -47,11 +49,18 @@ class SafeJSONResponse(JSONResponse):
         return dumps(content)
 
 
+@asynccontextmanager
+async def _lifespan(_: FastAPI):
+    registry.precomputed_response("season", "simulate_season")
+    yield
+
+
 app = FastAPI(
     title="CreaseCheck API",
     version="0.1.0",
     description="IPL ball-by-ball directory, models and commentator fact-checker.",
     default_response_class=SafeJSONResponse,
+    lifespan=_lifespan,
 )
 app.add_middleware(
     CORSMiddleware,
@@ -147,7 +156,7 @@ def health() -> dict[str, Any]:
         "manifest": manifest,
         "models_ready": models_ready(),
         "database_ready": DB_PATH.exists(),
-        "jev_enabled": jev_enabled(),
+        "jev_enabled": jev_router.jev_enabled(),
     }
 
 
@@ -362,12 +371,24 @@ def simulator_entry_point(req: EntryPointRequest) -> dict[str, Any]:
 
 
 @app.post("/api/simulator/season")
+def simulator_season_route(req: SimulateSeasonRequest) -> Any:
+    payload = registry.precomputed_response("season", "simulate_season", **req.model_dump())
+    if payload is not None:
+        return Response(payload, media_type="application/json")
+    return simulator_season(req)
+
+
 def simulator_season(req: SimulateSeasonRequest) -> dict[str, Any]:
-    if req.overrides is not None:
-        for field, label in (("remove_player_id", "removed player"), ("replacement_player_id", "replacement player")):
-            player_id = req.overrides.get(field)
-            if player_id is not None:
-                _require_player(player_id, label)
+    override = req.overrides
+    if isinstance(override, SeasonCustomXiOverride):
+        if len(override.custom_xi_ids) != 11 or len(set(override.custom_xi_ids)) != 11:
+            raise HTTPException(400, detail="custom_xi_ids must contain 11 distinct player IDs")
+        for player_id in override.custom_xi_ids:
+            _require_player(player_id)
+    elif override is not None:
+        _require_player(override.remove_player_id, "removed player")
+        if override.replacement_player_id is not None:
+            _require_player(override.replacement_player_id, "replacement player")
     return _model_call("season", "simulate_season", **req.model_dump())
 
 
@@ -378,6 +399,11 @@ def simulator_season(req: SimulateSeasonRequest) -> dict[str, Any]:
 def teams() -> dict[str, Any]:
     rows = tm.teams_list()
     return {"total": len(rows), "teams": rows}
+
+
+@app.get("/api/teams/power-tiers")
+def team_power_tiers(era: Literal["impact_sub", "all_time"] = "impact_sub") -> dict[str, Any]:
+    return tm.team_power_tiers(era)
 
 
 @app.get("/api/teams/{team_name:path}")
@@ -461,7 +487,30 @@ def fact_check_batch_route(req: BatchFactCheckRequest) -> Any:
 
 @app.get("/api/fact-check/featured")
 def fact_check_featured() -> Any:
-    return _model_call("claims", "get_featured_claims")
+    payload = registry.precomputed_response("claims", "get_featured_claims")
+    if payload is None:
+        return _model_call("claims", "get_featured_claims")
+    return Response(payload, media_type="application/json")
+
+
+@app.post("/api/jev/route")
+def jev_route(req: JevTextRequest) -> dict[str, Any]:
+    return jev_router.route_command(req.text, req.context)
+
+
+@app.post("/api/jev/statsguru")
+def jev_statsguru(req: JevStatsguruRequest) -> dict[str, Any]:
+    return jev_router.compile_statsguru_query(req.text, req.filters)
+
+
+@app.post("/api/jev/scenario")
+def jev_scenario(req: JevTextRequest) -> dict[str, Any]:
+    return jev_router.parse_scenario(req.text, req.context)
+
+
+@app.post("/api/jev/triage-transcript")
+def jev_triage_transcript(req: JevTranscriptRequest) -> dict[str, Any]:
+    return jev_router.triage_transcript_with_jev(req.lines)
 
 
 # --------------------------------------------------------------------------- matches & win probability
@@ -655,14 +704,41 @@ def moneyball_war(
     min_balls: Annotated[int, Query(ge=0)] = 150,
     limit: Annotated[int, Query(ge=1)] = 100,
     stage: str | None = None,
+    max_cr: Annotated[float | None, Query(ge=0, allow_inf_nan=False)] = None,
+    archetype: str | None = None,
+    tier: str | None = None,
 ) -> dict[str, Any]:
     nationality = nationality.strip().lower()
     rows = _model_call(
         "moneyball", "get_war_leaderboard", role=role, nationality=nationality, sort=sort,
         active_since=active_since, min_balls=min_balls, limit=limit, stage=stage,
+        max_cr=max_cr, archetype=archetype, tier=tier,
     )
     return {"sort": sort, "nationality": nationality, "role": role, "active_since": active_since,
             "total": len(rows), "players": rows}
+
+
+@app.get("/api/moneyball/twins/{player_id}")
+def moneyball_twins(
+    player_id: str, limit: Annotated[int, Query(ge=1, le=100)] = 5, cheaper_only: bool = False,
+    domestic_only: bool = False,
+) -> dict[str, Any]:
+    return _model_call(
+        "moneyball", "get_statistical_twins", player_id, limit=limit,
+        cheaper_only=cheaper_only, domestic_only=domestic_only,
+    )
+
+
+@app.get("/api/moneyball/auction-pool")
+def moneyball_auction_pool() -> dict[str, Any]:
+    return _model_call("moneyball", "get_auction_pool")
+
+
+@app.post("/api/moneyball/roster-eval")
+def moneyball_roster_eval(req: RosterEvalRequest) -> dict[str, Any]:
+    if req.impact_sub_id is not None:
+        _require_player(req.impact_sub_id, "impact substitute")
+    return _model_call("moneyball", "evaluate_roster", **req.model_dump())
 
 
 @app.get("/api/moneyball/age-curves")

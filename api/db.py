@@ -14,6 +14,7 @@ import datetime as dt
 import decimal
 import json
 import math
+import os
 import threading
 from pathlib import Path
 from typing import Any, Iterable, Sequence
@@ -27,11 +28,38 @@ MODEL_DIR = ROOT / "data" / "models"
 METRICS_PATH = MODEL_DIR / "metrics.json"
 
 _conn: duckdb.DuckDBPyConnection | None = None
-_conn_lock = threading.Lock()
+_conn_lock = threading.RLock()
 
 
 class DatabaseUnavailable(RuntimeError):
     """Raised when ipl.duckdb is missing or cannot be opened."""
+
+
+def connect_read_only(db_path: str | Path) -> duckdb.DuckDBPyConnection:
+    """Open and configure a read-only connection for the API and models."""
+    memory_limit = os.environ.get("CREASECHECK_DUCKDB_MEM")
+    temp_directory = os.environ.get("CREASECHECK_DUCKDB_TEMP_DIR")
+    if temp_directory is None and memory_limit is not None:
+        temp_directory = str(Path(db_path).resolve().parent / ".duckdb_tmp")
+
+    # DuckDB shares these settings across connections to the same database.
+    with _conn_lock:
+        connection = duckdb.connect(str(db_path), read_only=True)
+        try:
+            connection.execute("SET memory_limit = ?", [memory_limit if memory_limit is not None else "256MB"])
+            connection.execute("SET threads = 2")
+            if temp_directory is not None:
+                if temp_directory:
+                    Path(temp_directory).mkdir(parents=True, exist_ok=True)
+                with connection.cursor() as cursor:
+                    current_directory = cursor.execute("SELECT current_setting('temp_directory')").fetchone()[0]
+                # DuckDB rejects even the same path once it has started spilling.
+                if current_directory != temp_directory:
+                    connection.execute("SET temp_directory = ?", [temp_directory])
+        except Exception:
+            connection.close()
+            raise
+    return connection
 
 
 def _connection() -> duckdb.DuckDBPyConnection:
@@ -44,13 +72,8 @@ def _connection() -> duckdb.DuckDBPyConnection:
                         f"{DB_PATH} not found. Run `uv run python -m pipeline.ingest` first."
                     )
                 try:
-                    # Connect args must match models/common.py exactly: DuckDB refuses a
-                    # second same-file connection in one process with different config.
-                    _conn = duckdb.connect(str(DB_PATH), read_only=True)
-                    # Queries here touch ~300k rows; above 4 threads, scheduling overhead
-                    # outweighs the parallelism (16 threads measured ~2x slower).
-                    _conn.execute("SET threads = 4")
-                except duckdb.Error as exc:  # e.g. locked by a writer on Windows
+                    _conn = connect_read_only(DB_PATH)
+                except (duckdb.Error, OSError) as exc:  # e.g. locked by a writer on Windows
                     raise DatabaseUnavailable(f"Could not open {DB_PATH}: {exc}") from exc
     return _conn
 

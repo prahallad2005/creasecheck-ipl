@@ -166,7 +166,7 @@ def test_jev_disabled_does_not_call_http(client, monkeypatch):
     monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
     monkeypatch.delenv("JEV_API_KEY", raising=False)
     post = Mock()
-    monkeypatch.setattr(jev_router.requests, "post", post)
+    monkeypatch.setattr(jev_router._SESSION, "post", post)
     assert not jev_router.jev_enabled()
     assert jev_router.route_claim_with_jev("Great chase that was", ["chase"]) is None
     post.assert_not_called()
@@ -185,37 +185,52 @@ def test_jev_routes_sarcasm_in_one_request(client, monkeypatch, wrapped):
     }
     answers = {
         "is_testable_claim": {"type": "noul", "noul": 0.98},
-        "claim_type": {"type": "choice", "choice": "chase", "confidence": 0.91},
-        "hypothesis": {"type": "choice", "choice": "negative", "confidence": 0.87},
+        "claim_type": {"type": "choice", "choice": "chase", "confidence": 0.91,
+                       "probabilities": {"chase": 0.91, "unsupported": 0.09}},
+        "hypothesis": {"type": "choice", "choice": "negative", "confidence": 0.87,
+                       "probabilities": {"positive": 0.08, "negative": 0.87, "null": 0.05}},
         "is_superlative": {"type": "noul", "noul": 0.1},
         "is_sarcastic": {"type": "noul", "noul": 0.99},
+        "wording_strength": {"type": "score", "score": 4.0, "confidence": 0.9},
     }
-    post = Mock(return_value=Mock(json=Mock(return_value={"answers": answers} if wrapped else expected)))
-    monkeypatch.setattr(jev_router.requests, "post", post)
+    post = Mock(return_value=Mock(
+        status_code=200, json=Mock(return_value={"answers": answers} if wrapped else expected),
+    ))
+    monkeypatch.setattr(jev_router._SESSION, "post", post)
+    jev_router._CACHE.clear()
     claim = "Brilliant at chasing, if the target is 40."
-    assert jev_router.route_claim_with_jev(claim, ["chase"]) == expected
+    result = jev_router.route_claim_with_jev(claim, ["chase"])
+    if wrapped:
+        decision = result.pop("decision")
+        assert result == expected
+        assert (decision["source"], decision["schema_version"]) == ("jev", "jev-v2")
+    else:
+        assert result is None
     assert ok(client.get("/api/health"))["jev_enabled"] is True
     post.assert_called_once()
     assert post.call_args.args == ("https://jev.example.test/systemone",)
     request = post.call_args.kwargs
-    assert request["headers"]["Authorization"] == "Bearer test-key" and request["timeout"] == 2.5
+    assert request["headers"]["Authorization"] == "Bearer test-key" and request["timeout"] == (0.6, 1.5)
+    assert request["allow_redirects"] is False
     assert request["json"]["model"] == "jev-test" and request["json"]["state"] == claim
     questions = request["json"]["questions"]
     assert {name for name, question in questions.items() if question["type"] == "noul"} == {
         "is_testable_claim", "is_superlative", "is_sarcastic",
     }
-    assert questions["claim_type"]["options"] == ["chase", "unsupported"]
-    assert questions["hypothesis"]["options"] == ["positive", "negative", "null"]
+    assert set(questions["claim_type"]["criteria"]) == {"chase", "unsupported"}
+    assert set(questions["hypothesis"]["criteria"]) == {"positive", "negative", "null"}
+    assert questions["wording_strength"]["type"] == "score"
 
 
 def test_jev_failure_leaves_local_routing_available(monkeypatch):
     monkeypatch.setenv("TYPESAFE_API_KEY", "test-key")
     post = Mock(side_effect=requests.Timeout)
-    monkeypatch.setattr(jev_router.requests, "post", post)
+    monkeypatch.setattr(jev_router._SESSION, "post", post)
     assert jev_router.route_claim_with_jev("Some claim", ["chase"], timeout=0.4) is None
     post.assert_called_once()
-    assert post.call_args.kwargs["timeout"] == 0.4
+    assert post.call_args.kwargs["timeout"] == (0.4, 0.4)
     post.side_effect = None
+    post.return_value.status_code = 200
     post.return_value.json.side_effect = ValueError("broken JSON")
     assert jev_router.route_claim_with_jev("Some claim", ["chase"]) is None
 

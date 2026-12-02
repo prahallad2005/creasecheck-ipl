@@ -1,0 +1,696 @@
+{
+  "schema_version": 1,
+  "data_through": "2026-05-31",
+  "rosters_sha256": "1966be127eaf6059fef704ac379b8f028595bbf13016da2d05ea803d2dd2e8e1",
+  "simulation": {
+    "n_seasons": 300,
+    "era": "impact_sub",
+    "seed": 42,
+    "league_matches": 70,
+    "playoff_matches": 4,
+    "overrides_applied": null,
+    "standings": [
+      {
+        "team": "Royal Challengers Bengaluru",
+        "home_venue": "M. Chinnaswamy Stadium, Bengaluru",
+        "avg_wins": 7.263333,
+        "avg_points": 14.933333,
+        "avg_nrr": 0.160841,
+        "playoff_prob": 0.54,
+        "top2_prob": 0.26,
+        "final_prob": 0.2866666666666667,
+        "title_prob": 0.16333333333333333,
+        "key_xi": [
+          {
+            "player_id": "ba607b88",
+            "full_name": "Virat Kohli",
+            "role": "Batter"
+          },
+          {
+            "player_id": "2c25d4f5",
+            "full_name": "Devdutt Padikkal",
+            "role": "Batter"
+          },
+          {
+            "player_id": "c740ea83",
+            "full_name": "Rajat Manohar Patidar",
+            "role": "Batter"
+          },
+          {
+            "player_id": "5b8c830e",
+            "full_name": "Krunal Himanshu Pandya",
+            "role": "All-Rounder"
+          },
+          {
+            "player_id": "800d2d97",
+            "full_name": "Jitesh Mohan Sharma",
+            "role": "Batter"
+          },
+          {
+            "player_id": "f1f99156",
+            "full_name": "Timothy Hays David",
+            "role": "Batter"
+          },
+          {
+            "player_id": "03806cf8",
+            "full_name": "Josh Reginald Hazlewood",
+            "role": "Bowler"
+          },
+          {
+            "player_id": "c5aef772",
+            "full_name": "Romario Shepherd",
+            "role": "All-Rounder"
+          },
+          {
+            "player_id": "2e81a32d",
+            "full_name": "Bhuvneshwar Kumar Singh",
+            "role": "Bowler"
+          },
+          {
+            "player_id": "b8527c3d",
+            "full_name": "Rasikh Salam Dar",
+            "role": "Bowler"
+          },
+          {
+            "player_id": "9440ef41",
+            "full_name": "Suyash Sharma",
+            "role": "Bowler"
+          }
+        ]
+      },
+      {
+        "team": "Mumbai Indians",
+        "home_venue": "Wankhede Stadium, Mumbai",
+        "avg_wins": 7.23,
+        "avg_points": 14.823333,
+        "avg_nrr": 0.144031,
+        "playoff_prob": 0.47333333333333333,
+        "top2_prob": 0.2733333333333333,
+        "final_prob": 0.27666666666666667,
+        "title_prob": 0.15333333333333332,
+        "key_xi": [
+          {
+            "player_id": "e66732f8",
+            "full_name": "Ryan David Rickelton",
+            "role": "Batter"
+          },
+          {
+            "player_id": "740742ef",
+            "full_name": "Rohit Gurunath Sharma",
+            "role": "Batter"
+          },
+          {
+            "player_id": "9caf69a1",
+            "full_name": "William George Jacks",
+            "role": "Batter"
+          },
+          {
+            "player_id": "271f83cd",
+            "full_name": "Suryakumar Ashok Yadav",
+            "role": "Batter"
+          },
+          {
+            "player_id": "b0482a1d",
+            "full_name": "Namboori Thakur Tilak Varma",
+            "role": "All-Rounder"
+          },
+          {
+            "player_id": "fffa744b",
+            "full_name": "Naman Dhir",
+            "role": "Batter"
+          },
+          {
+            "player_id": "dbe50b21",
+            "full_name": "Hardik Himanshu Pandya",
+            "role": "All-Rounder"
+          },
+          {
+            "player_id": "23eeb873",
+            "full_name": "Deepak Lokandersingh Chahar",
+            "role": "Bowler"
+          },
+          {
+            "player_id": "462411b3",
+            "full_name": "Jasprit Jasbirsingh Bumrah",
+            "role": "Bowler"
+          },
+          {
+            "player_id": "9ca68676",
+            "full_name": "AM Ghazanfar",
+            "role": "Bowler"
+          },
+          {
+            "player_id": "a818c1be",
+            "full_name": "Trent Alexander Boult",
+            "role": "Bowler"
+          }
+        ]
+      },
+      {
+        "team": "Sunrisers Hyderabad",
+        "home_venue": "Rajiv Gandhi International Stadium, Hyderabad",
+        "avg_wins": 7.52,
+        "avg_points": 15.38,
+        "avg_nrr": 0.168842,
+        "playoff_prob": 0.54,
+        "top2_prob": 0.3333333333333333,
+        "final_prob": 0.29333333333333333,
+        "title_prob": 0.15,
+        "key_xi": [
+          {
+            "player_id": "f29185a1",
+            "full_name": "Abhishek Sharma",
+            "role": "All-Rounder"
+          },
+          {
+            "player_id": "12b610c2",
+            "full_name": "Travis Michael Head",
+            "role": "Batter"
+          },
+          {
+            "player_id": "752f7486",
+            "full_name": "Ishan Pranav Kumar Pandey Kishan",
+            "role": "Batter"
+          },
+          {
+            "player_id": "235c2bb6",
+            "full_name": "Heinrich Klaasen",
+            "role": "Batter"
+          },
+          {
+            "player_id": "aad0c365",
+            "full_name": "Kaki Nitish Kumar Reddy",
+            "role": "All-Rounder"
+          },
+          {
+            "player_id": "a3b0600d",
+            "full_name": "Aniket Umashankar Verma",
+            "role": "Batter"
+          },
+          {
+            "player_id": "5750bcb4",
+            "full_name": "Kiribathgala Kankanamalage Eshan Malinga Dharmasena",
+            "role": "Bowler"
+          },
+          {
+            "player_id": "d7423da1",
+            "full_name": "Salil Arora",
+            "role": "Batter"
+          },
+          {
+            "player_id": "ded9240e",
+            "full_name": "Patrick James Cummins",
+            "role": "Bowler"
+          },
+          {
+            "player_id": "7b44eb3e",
+            "full_name": "Shivang Kumar",
+            "role": "Bowler"
+          },
+          {
+            "player_id": "280fff14",
+            "full_name": "Sakib Hussain",
+            "role": "Bowler"
+          }
+        ]
+      },
+      {
+        "team": "Rajasthan Royals",
+        "home_venue": "Sawai Mansingh Stadium, Jaipur",
+        "avg_wins": 7.266667,
+        "avg_points": 14.903333,
+        "avg_nrr": 0.139567,
+        "playoff_prob": 0.5066666666666667,
+        "top2_prob": 0.24333333333333335,
+        "final_prob": 0.23666666666666666,
+        "title_prob": 0.10666666666666667,
+        "key_xi": [
+          {
+            "player_id": "6c19c6e5",
+            "full_name": "Yashasvi Bhupendra Kumar Jaiswal",
+            "role": "Batter"
+          },
+          {
+            "player_id": "470f446b",
+            "full_name": "Vaibhav Suryavanshi",
+            "role": "Batter"
+          },
+          {
+            "player_id": "bcf325d2",
+            "full_name": "Dhruv Chand Jurel",
+            "role": "Batter"
+          },
+          {
+            "player_id": "04a418e8",
+            "full_name": "Riyan Parag",
+            "role": "Batter"
+          },
+          {
+            "player_id": "fe93fd9d",
+            "full_name": "Ravindrasinh Anirudhsinh Jadeja",
+            "role": "All-Rounder"
+          },
+          {
+            "player_id": "48a1d7b7",
+            "full_name": "Shimron Odilon Hetmyer",
+            "role": "Batter"
+          },
+          {
+            "player_id": "f0af99a7",
+            "full_name": "Donovan Ferreira",
+            "role": "All-Rounder"
+          },
+          {
+            "player_id": "133bbd61",
+            "full_name": "Brijesh Sharma",
+            "role": "Bowler"
+          },
+          {
+            "player_id": "46a9bea1",
+            "full_name": "Tushar Uday Deshpande",
+            "role": "Bowler"
+          },
+          {
+            "player_id": "465aa633",
+            "full_name": "Nandre Burger",
+            "role": "All-Rounder"
+          },
+          {
+            "player_id": "5574750c",
+            "full_name": "Jofra Chioke Archer",
+            "role": "Bowler"
+          }
+        ]
+      },
+      {
+        "team": "Delhi Capitals",
+        "home_venue": "Arun Jaitley Stadium, Delhi",
+        "avg_wins": 6.92,
+        "avg_points": 14.196667,
+        "avg_nrr": 0.056364,
+        "playoff_prob": 0.41,
+        "top2_prob": 0.23,
+        "final_prob": 0.21666666666666667,
+        "title_prob": 0.10666666666666667,
+        "key_xi": [
+          {
+            "player_id": "8ee36b18",
+            "full_name": "Pathum Nissanka Silva",
+            "role": "Batter"
+          },
+          {
+            "player_id": "b17e2f24",
+            "full_name": "Kannaur Lokesh Rahul",
+            "role": "Batter"
+          },
+          {
+            "player_id": "f89d3b11",
+            "full_name": "Sameer Rizvi",
+            "role": "Batter"
+          },
+          {
+            "player_id": "2e171977",
+            "full_name": "Axar Rajeshbhai Patel",
+            "role": "All-Rounder"
+          },
+          {
+            "player_id": "d67d5f00",
+            "full_name": "David Andrew Miller",
+            "role": "Batter"
+          },
+          {
+            "player_id": "85b3fab2",
+            "full_name": "Tristan Stubbs",
+            "role": "Batter"
+          },
+          {
+            "player_id": "84d9c311",
+            "full_name": "Ashutosh Rambabu Sharma",
+            "role": "Batter"
+          },
+          {
+            "player_id": "8d2c70ad",
+            "full_name": "Kuldeep Yadav",
+            "role": "Bowler"
+          },
+          {
+            "player_id": "ce794613",
+            "full_name": "Thangarasu Natarajan",
+            "role": "Bowler"
+          },
+          {
+            "player_id": "f834dcfc",
+            "full_name": "Lungisani True-man Ngidi",
+            "role": "Bowler"
+          },
+          {
+            "player_id": "2cffab74",
+            "full_name": "Mukesh Kumar",
+            "role": "Bowler"
+          }
+        ]
+      },
+      {
+        "team": "Gujarat Titans",
+        "home_venue": "Narendra Modi Stadium, Ahmedabad",
+        "avg_wins": 6.47,
+        "avg_points": 13.343333,
+        "avg_nrr": -0.090189,
+        "playoff_prob": 0.30666666666666664,
+        "top2_prob": 0.13333333333333333,
+        "final_prob": 0.15333333333333332,
+        "title_prob": 0.08,
+        "key_xi": [
+          {
+            "player_id": "d5130a30",
+            "full_name": "Bhardwaj Sai Sudharsan",
+            "role": "Batter"
+          },
+          {
+            "player_id": "b4b99816",
+            "full_name": "Shubman Gill",
+            "role": "Batter"
+          },
+          {
+            "player_id": "99b75528",
+            "full_name": "Joseph Charles Buttler",
+            "role": "Batter"
+          },
+          {
+            "player_id": "f19ccfad",
+            "full_name": "Washington Sundar",
+            "role": "All-Rounder"
+          },
+          {
+            "player_id": "2f49c897",
+            "full_name": "Mohammed Siraj",
+            "role": "Bowler"
+          },
+          {
+            "player_id": "0f721006",
+            "full_name": "Jason Omar Holder",
+            "role": "All-Rounder"
+          },
+          {
+            "player_id": "e62dd25d",
+            "full_name": "Kagiso Rabada",
+            "role": "Bowler"
+          },
+          {
+            "player_id": "39a2dfa8",
+            "full_name": "Rahul Tewatia",
+            "role": "All-Rounder"
+          },
+          {
+            "player_id": "5f547c8b",
+            "full_name": "Rashid Khan Arman",
+            "role": "All-Rounder"
+          },
+          {
+            "player_id": "85e0cf10",
+            "full_name": "Muralikrishna Prasidh Krishna",
+            "role": "Bowler"
+          },
+          {
+            "player_id": "12314277",
+            "full_name": "Mohd Arshad Khan",
+            "role": "Bowler"
+          }
+        ]
+      },
+      {
+        "team": "Chennai Super Kings",
+        "home_venue": "M. A. Chidambaram Stadium, Chennai",
+        "avg_wins": 6.4,
+        "avg_points": 13.26,
+        "avg_nrr": -0.133169,
+        "playoff_prob": 0.32666666666666666,
+        "top2_prob": 0.13666666666666666,
+        "final_prob": 0.12666666666666668,
+        "title_prob": 0.07,
+        "key_xi": [
+          {
+            "player_id": "a4cc73aa",
+            "full_name": "Sanju Viswanath Samson",
+            "role": "Batter"
+          },
+          {
+            "player_id": "45a43fe2",
+            "full_name": "Ruturaj Dashrat Gaikwad",
+            "role": "Batter"
+          },
+          {
+            "player_id": "b2b4f545",
+            "full_name": "Ayush Mhatre",
+            "role": "Batter"
+          },
+          {
+            "player_id": "7b679de5",
+            "full_name": "Kartik Sharma",
+            "role": "Batter"
+          },
+          {
+            "player_id": "844e79d1",
+            "full_name": "Dewald Brevis",
+            "role": "All-Rounder"
+          },
+          {
+            "player_id": "a4e37e47",
+            "full_name": "Shivam Dube",
+            "role": "All-Rounder"
+          },
+          {
+            "player_id": "765a4731",
+            "full_name": "Mukesh Choudhary",
+            "role": "Bowler"
+          },
+          {
+            "player_id": "fcc21ace",
+            "full_name": "Anshul Kamboj",
+            "role": "All-Rounder"
+          },
+          {
+            "player_id": "59559bc2",
+            "full_name": "Jamie Overton",
+            "role": "All-Rounder"
+          },
+          {
+            "player_id": "efc04be7",
+            "full_name": "Noor Ahmad Lakanwal",
+            "role": "Bowler"
+          },
+          {
+            "player_id": "a2f46292",
+            "full_name": "Khaleel Khursheed Ahmed",
+            "role": "Bowler"
+          }
+        ]
+      },
+      {
+        "team": "Punjab Kings",
+        "home_venue": "Maharaja Yadavindra Singh International Cricket Stadium, Mullanpur",
+        "avg_wins": 6.06,
+        "avg_points": 12.58,
+        "avg_nrr": -0.206781,
+        "playoff_prob": 0.27666666666666667,
+        "top2_prob": 0.11333333333333333,
+        "final_prob": 0.12333333333333334,
+        "title_prob": 0.06333333333333334,
+        "key_xi": [
+          {
+            "player_id": "b5797845",
+            "full_name": "Priyansh Arya",
+            "role": "Batter"
+          },
+          {
+            "player_id": "9418198b",
+            "full_name": "Prabhsimran Singh",
+            "role": "Batter"
+          },
+          {
+            "player_id": "fe366f34",
+            "full_name": "Cooper Connolly",
+            "role": "Batter"
+          },
+          {
+            "player_id": "85ec8e33",
+            "full_name": "Shreyas Santosh Iyer",
+            "role": "Batter"
+          },
+          {
+            "player_id": "d1a60072",
+            "full_name": "Nehal Wadhera",
+            "role": "Batter"
+          },
+          {
+            "player_id": "26989d80",
+            "full_name": "Shashank Singh",
+            "role": "All-Rounder"
+          },
+          {
+            "player_id": "d9273ee7",
+            "full_name": "Marcus Peter Stoinis",
+            "role": "All-Rounder"
+          },
+          {
+            "player_id": "81c36ee9",
+            "full_name": "Marco Jansen",
+            "role": "All-Rounder"
+          },
+          {
+            "player_id": "244048f6",
+            "full_name": "Arshdeep Singh",
+            "role": "Bowler"
+          },
+          {
+            "player_id": "54e52590",
+            "full_name": "Vijaykumar Vyshak",
+            "role": "Bowler"
+          },
+          {
+            "player_id": "57ee1fde",
+            "full_name": "Yuzvendra Singh Chahal",
+            "role": "Bowler"
+          }
+        ]
+      },
+      {
+        "team": "Kolkata Knight Riders",
+        "home_venue": "Eden Gardens, Kolkata",
+        "avg_wins": 6.563333,
+        "avg_points": 13.453333,
+        "avg_nrr": -0.058701,
+        "playoff_prob": 0.34,
+        "top2_prob": 0.15333333333333332,
+        "final_prob": 0.15,
+        "title_prob": 0.06,
+        "key_xi": [
+          {
+            "player_id": "9d430b40",
+            "full_name": "Sunil Philip Narine",
+            "role": "All-Rounder"
+          },
+          {
+            "player_id": "bf74b130",
+            "full_name": "Finnley Hugh Allen",
+            "role": "Batter"
+          },
+          {
+            "player_id": "29e95537",
+            "full_name": "Ajinkya Madhukar Rahane",
+            "role": "Batter"
+          },
+          {
+            "player_id": "d7017798",
+            "full_name": "Angkrish Raghuvanshi",
+            "role": "Batter"
+          },
+          {
+            "player_id": "eaa76d3c",
+            "full_name": "Cameron Donald Green",
+            "role": "All-Rounder"
+          },
+          {
+            "player_id": "0a509d6b",
+            "full_name": "Rinku Khanchand Singh",
+            "role": "Batter"
+          },
+          {
+            "player_id": "be24ead0",
+            "full_name": "Ramandeep Singh",
+            "role": "Batter"
+          },
+          {
+            "player_id": "e4cdf230",
+            "full_name": "Anukul Sudhakar Roy",
+            "role": "All-Rounder"
+          },
+          {
+            "player_id": "7c3b3b78",
+            "full_name": "Vaibhav Gopal Arora",
+            "role": "Bowler"
+          },
+          {
+            "player_id": "5d2eea49",
+            "full_name": "Kartik Tyagi",
+            "role": "Bowler"
+          },
+          {
+            "player_id": "5b7ab5a9",
+            "full_name": "Varun Chakravarthy Vinod",
+            "role": "Bowler"
+          }
+        ]
+      },
+      {
+        "team": "Lucknow Super Giants",
+        "home_venue": "BRSABV Ekana Cricket Stadium, Lucknow",
+        "avg_wins": 6.35,
+        "avg_points": 13.126667,
+        "avg_nrr": -0.176651,
+        "playoff_prob": 0.28,
+        "top2_prob": 0.12333333333333334,
+        "final_prob": 0.13666666666666666,
+        "title_prob": 0.04666666666666667,
+        "key_xi": [
+          {
+            "player_id": "3d8feaf8",
+            "full_name": "Mitchell Ross Marsh",
+            "role": "All-Rounder"
+          },
+          {
+            "player_id": "6a26221c",
+            "full_name": "Aiden Kyle Markram",
+            "role": "Batter"
+          },
+          {
+            "player_id": "919a3be2",
+            "full_name": "Rishabh Rajendra Pant",
+            "role": "Batter"
+          },
+          {
+            "player_id": "3241e3fd",
+            "full_name": "Nicholas Pooran",
+            "role": "Batter"
+          },
+          {
+            "player_id": "872b03f7",
+            "full_name": "Ayush Badoni",
+            "role": "Batter"
+          },
+          {
+            "player_id": "8e514b4c",
+            "full_name": "Abdul Samad Farooq",
+            "role": "Batter"
+          },
+          {
+            "player_id": "1c84109e",
+            "full_name": "Mukul Choudhary",
+            "role": "Batter"
+          },
+          {
+            "player_id": "8cf9814c",
+            "full_name": "Mohammed Shami Ahmed",
+            "role": "Bowler"
+          },
+          {
+            "player_id": "13fc5c6d",
+            "full_name": "Digvesh Singh Rathi",
+            "role": "Bowler"
+          },
+          {
+            "player_id": "eef2536f",
+            "full_name": "Avesh Khan",
+            "role": "Bowler"
+          },
+          {
+            "player_id": "80b2fb19",
+            "full_name": "Prince Yadav",
+            "role": "Bowler"
+          }
+        ]
+      }
+    ],
+    "runtime_ms": 25.76
+  }
+}

@@ -1,7 +1,7 @@
 import { usePrefs } from "../lib/prefs";
 import { useClickOutside } from "../lib/hooks";
-import { useId, useRef, useState, type ReactNode } from "react";
-import { Columns3, ArrowDownRight, ArrowUpDown, ArrowUpRight, ChevronDown, ChevronUp, Minus, RefreshCw, SearchX, ServerCrash, TriangleAlert } from "lucide-react";
+import { useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { Columns3, ArrowDownRight, ArrowUpDown, ArrowUpRight, ChevronDown, ChevronUp, Minus, RefreshCw, SearchX, ServerCrash, TriangleAlert, X } from "lucide-react";
 import { ApiError } from "../lib/api";
 import { isNum } from "../lib/format";
 
@@ -14,18 +14,61 @@ export function cx(...parts: (string | false | null | undefined)[]): string {
 export const C = {
   ink: "#0F172A",
   inkSoft: "#334155",
-  muted: "#758484",
+  muted: "#58676B",
   hair: "#D8DED8",
   grid: "#E7EBE5",
   turf: "#0F766E",
   turfLight: "#75A99D",
+  turfStrong: "#0B5D56",
+  mint: "#ABCF98",
   crimson: "#B73832",
-  amber: "#A06A23",
+  amber: "#946017",
   slate: "#58676B",
   baseline: "#AFC0BB",
-  pace: "#0F766E",
-  spin: "#B45309",
+  pace: "#1D5B79",
+  spin: "#9A5B13",
+  night: "#102421",
+  nightSoft: "#173630",
+  chalk: "#FAF9F5",
+  paper: "#FFFFFF",
+  up: "#0B6E4F",
+  down: "#B73832",
 };
+
+export const FRANCHISE_COLORS: Record<string, string> = {
+  MI: "#004BA0",
+  CSK: "#D99B00",
+  RCB: "#B71C1C",
+  KKR: "#4A235A",
+  SRH: "#D85A17",
+  RR: "#C2185B",
+  DC: "#1565C0",
+  PBKS: "#C62828",
+  GT: "#1B2A4A",
+  LSG: "#00796B",
+};
+
+const FRANCHISE_ALIASES: Record<string, string> = {
+  "mumbai indians": "MI",
+  "chennai super kings": "CSK",
+  "royal challengers bengaluru": "RCB",
+  "royal challengers bangalore": "RCB",
+  "kolkata knight riders": "KKR",
+  "sunrisers hyderabad": "SRH",
+  "rajasthan royals": "RR",
+  "delhi capitals": "DC",
+  "delhi daredevils": "DC",
+  "punjab kings": "PBKS",
+  "kings xi punjab": "PBKS",
+  "gujarat titans": "GT",
+  "lucknow super giants": "LSG",
+};
+
+export function franchiseColor(team?: string | null): string {
+  const name = team?.trim().replace(/\s+/g, " ").toLowerCase() ?? "";
+  const code = Object.hasOwn(FRANCHISE_ALIASES, name) ? FRANCHISE_ALIASES[name] : name.toUpperCase();
+  return Object.hasOwn(FRANCHISE_COLORS, code) ? FRANCHISE_COLORS[code] : C.turf;
+}
 
 export const axisProps = {
   stroke: C.muted,
@@ -72,16 +115,55 @@ export function SectionTitle({ title, subtitle, icon, right }: { title: string; 
   );
 }
 
-export function PageHeader({ eyebrow, title, subtitle, right }: { eyebrow: string; title: ReactNode; subtitle?: ReactNode; right?: ReactNode }) {
+export function PageHeader({ eyebrow, title, subtitle, right, compact = false }: { eyebrow: string; title: ReactNode; subtitle?: ReactNode; right?: ReactNode; compact?: boolean }) {
   return (
-    <div className="mb-6 flex flex-wrap items-end justify-between gap-4 border-b border-hair pb-5">
+    <div className={cx("flex flex-wrap items-end justify-between gap-x-4 gap-y-2 border-b border-hair", compact ? "mb-3 pb-2.5" : "mb-4 pb-3.5")}>
       <div className="max-w-3xl">
-        <div className="eyebrow mb-2">{eyebrow}</div>
-        <h1 className="editorial-heading text-[clamp(2rem,4.2vw,3.3rem)] text-ink">{title}</h1>
-        {subtitle && <p className="mt-2 text-[15px] leading-relaxed text-ink-soft">{subtitle}</p>}
+        <div className="eyebrow mb-1">{eyebrow}</div>
+        <h1 className="editorial-heading text-[clamp(1.65rem,3vw,2.45rem)] leading-[1.08] text-ink">{title}</h1>
+        {subtitle && <p className="mt-1.5 text-[13.5px] leading-snug text-ink-soft">{subtitle}</p>}
       </div>
       {right}
     </div>
+  );
+}
+
+export interface FindingCardProps {
+  eyebrow?: ReactNode;
+  headline?: ReactNode;
+  right?: ReactNode;
+  children?: ReactNode;
+  sample?: ReactNode;
+  era?: ReactNode;
+  note?: ReactNode;
+  action?: ReactNode;
+  className?: string;
+}
+
+export function FindingCard({ eyebrow, headline, right, children, sample, era, note, action, className }: FindingCardProps) {
+  const hasHeader = [eyebrow, headline, right].some(item => item != null);
+  const hasFooter = [sample, era, note, action].some(item => item != null);
+  return (
+    <article className={cx("surface-finding min-w-0", className)}>
+      {hasHeader && (
+        <header className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2 px-4 pt-4 sm:px-5">
+          <div className="min-w-0 flex-1">
+            {eyebrow != null && <div className="eyebrow">{eyebrow}</div>}
+            {headline != null && <h2 className="editorial-heading mt-1 text-[clamp(1.3rem,2.1vw,1.85rem)]">{headline}</h2>}
+          </div>
+          {right}
+        </header>
+      )}
+      {children != null && <div className="px-4 py-4 sm:px-5">{children}</div>}
+      {hasFooter && (
+        <footer className={cx("flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-hair px-4 py-2 text-xs text-muted sm:px-5", children == null && hasHeader && "mt-4")}>
+          {sample != null && <span className="num text-ink-soft">{sample}</span>}
+          {era != null && <span className="num">{era}</span>}
+          {note != null && <span className="min-w-0 flex-1 basis-32">{note}</span>}
+          {action != null && <span className="ml-auto font-semibold text-turf-strong">{action}</span>}
+        </footer>
+      )}
+    </article>
   );
 }
 
@@ -247,17 +329,224 @@ export function Select({
   );
 }
 
+export function FilterChips({ filters }: { filters: { label: string; value: string; onClear: () => void }[] }) {
+  return (
+    <ul aria-label="Active filters" className="flex flex-wrap gap-1.5">
+      {filters.map(({ label, value, onClear }) => (
+        <li key={label}>
+          <button type="button" onClick={onClear} aria-label={`Remove ${label}: ${value}`}
+            className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-turf/20 bg-turf-soft/60 px-2 py-1 text-left text-[11px] font-semibold text-turf hover:border-turf">
+            <X size={11} aria-hidden="true" className="shrink-0" /> {label}: {value}
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 // ---------- Data display ----------
 
-export function Pill({ children, tone = "slate", className }: { children: ReactNode; tone?: "turf" | "crimson" | "amber" | "slate" | "ink"; className?: string }) {
-  const tones = {
-    turf: "bg-turf-soft text-turf border-turf/20",
-    crimson: "bg-crimson-soft text-crimson border-crimson/20",
-    amber: "bg-amber-soft text-amber border-amber/25",
-    slate: "bg-[#f3f5f1] text-ink-soft border-hair",
-    ink: "bg-ink text-white border-ink",
-  };
-  return <span className={cx("inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold", tones[tone], className)}>{children}</span>;
+export function heatTone(pct: number | null | undefined): string {
+  if (!isNum(pct)) return "text-muted";
+  if (pct >= 85) return "heat-elite font-bold";
+  if (pct >= 70) return "heat-good font-semibold";
+  if (pct >= 35) return "text-ink";
+  if (pct >= 20) return "heat-low";
+  return "heat-poor font-medium";
+}
+
+/** Percentile among finite values, with ties sharing their midpoint. */
+export function percentileRank(values: (number | null | undefined)[], value: number | null | undefined, lowerIsBetter = false): number | null {
+  if (!isNum(value)) return null;
+  let count = 0;
+  let below = 0;
+  let tied = 0;
+  for (const v of values) {
+    if (!isNum(v)) continue;
+    count++;
+    if (v < value) below++;
+    if (v === value) tied++;
+  }
+  if (!count) return null;
+  if (count === 1) return 50;
+  const pct = Math.min(100, Math.max(0, 100 * (below + Math.max(0, tied - 1) / 2) / (count - 1)));
+  return lowerIsBetter ? 100 - pct : pct;
+}
+
+export function HeatCell({ value, percentile, className, showPct = false, align = "right" }: {
+  value: ReactNode;
+  percentile: number | null | undefined;
+  className?: string;
+  showPct?: boolean;
+  align?: "left" | "right";
+}) {
+  const pct = isNum(percentile) ? Math.round(percentile) : null;
+  return (
+    <span title={pct == null ? undefined : `${pct}/100 percentile`} className={cx("num inline-flex min-w-[4.5ch] items-center gap-1.5 rounded px-1.5 py-0.5", align === "left" ? "justify-start" : "justify-end", heatTone(percentile), className)}>
+      {value}
+      {showPct && pct != null && <small className="text-[10px] font-normal">{pct} pct</small>}
+    </span>
+  );
+}
+
+const TRAJECTORIES: Record<string, { symbol: string; color: string; tone: "turf" | "slate" | "crimson" }> = {
+  Rising: { symbol: "↗", color: C.turf, tone: "turf" },
+  Peak: { symbol: "●", color: "#0D9488", tone: "turf" },
+  Steady: { symbol: "→", color: C.slate, tone: "slate" },
+  Declining: { symbol: "↘", color: C.crimson, tone: "crimson" },
+};
+
+export interface SparklineProps {
+  points: { label?: string | number; value: number | null | undefined }[];
+  trend?: string;
+  width?: number;
+  height?: number;
+  color?: string;
+  metricLabel?: string;
+}
+
+export function Sparkline({ points, trend, width = 76, height = 24, color, metricLabel }: SparklineProps) {
+  const values = points.map(point => point.value).filter(isNum);
+  if (!values.length) return null;
+  const stroke = color ?? (trend && Object.hasOwn(TRAJECTORIES, trend) ? TRAJECTORIES[trend].color : C.slate);
+  const low = Math.min(0, ...values);
+  const high = Math.max(0, ...values);
+  const inset = 3;
+  const plotWidth = Math.max(0, width - 2 * inset);
+  const plotHeight = Math.max(0, height - 2 * inset);
+  const y = (v: number) => high === low ? height / 2 : inset + (high - v) / (high - low) * plotHeight;
+  const baseline = y(0);
+
+  const years = points.map(point => Number(/^(\d{4})(?:\s|$)/.exec(String(point.label))?.[1]));
+  const bySeason = years.every(Number.isFinite) && years.every((year, i) => i === 0 || year > years[i - 1]);
+  const positions = bySeason ? years : points.map((_, i) => i);
+  const span = positions[positions.length - 1] - positions[0];
+  const segments: { x: number; y: number; title: string }[][] = [];
+  let segment: (typeof segments)[number] = [];
+  points.forEach(({ label, value }, i) => {
+    if (!isNum(value)) {
+      segment = [];
+      return;
+    }
+    if (bySeason && i > 0 && years[i] - years[i - 1] > 1) segment = [];
+    if (!segment.length) segments.push(segment);
+    const x = span === 0 ? width / 2 : inset + (positions[i] - positions[0]) / span * plotWidth;
+    const title = [label, metricLabel].filter(part => part != null && part !== "").join(" · ");
+    segment.push({ x, y: y(value), title: title ? `${title}: ${value}` : String(value) });
+  });
+
+  return (
+    <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" className="inline-block shrink-0 align-middle">
+      <title>{segments.flatMap(part => part.map(point => point.title)).join(" / ")}</title>
+      <line x1={inset} x2={width - inset} y1={baseline} y2={baseline} stroke={C.baseline} strokeDasharray="2 2" />
+      {segments.map((part, index) => {
+        const start = part[0];
+        const end = part[part.length - 1];
+        const path = part.map(point => `${point.x},${point.y}`).join(" ");
+        return (
+          <g key={start.x}>
+            {part.length > 1 && (
+              <>
+                <polygon points={`${start.x},${baseline} ${path} ${end.x},${baseline}`} fill={stroke} fillOpacity={0.12} />
+                <polyline points={path} fill="none" stroke={stroke} strokeWidth={1.5} strokeLinejoin="round" strokeLinecap="round" />
+              </>
+            )}
+            {part.map((point, pointIndex) => (
+              <circle key={point.x} cx={point.x} cy={point.y} r={2.5} fill={stroke} fillOpacity={part.length === 1 || (index === segments.length - 1 && pointIndex === part.length - 1) ? 1 : 0}>
+                <title>{point.title}</title>
+              </circle>
+            ))}
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
+const ARCHETYPE_TONES: Record<string, PillTone> = {
+  "powerplay enforcer": "amber",
+  anchor: "slate",
+  "middle-overs engine": "turf",
+  finisher: "crimson",
+  "new-ball pace": "paceSolid",
+  "middle-overs pace": "pace",
+  "death specialist": "night",
+  "wicket-taking spin": "plum",
+  "control spin": "spin",
+  "two-way": "up",
+  "limited sample": "outline",
+};
+
+export function ArchetypeBadge({ label }: { label?: string | null }) {
+  if (!label) return null;
+  const key = label.trim().toLowerCase();
+  const tone = Object.hasOwn(ARCHETYPE_TONES, key) ? ARCHETYPE_TONES[key]
+    : /2[- ]way|all[- ]round/i.test(label) ? "up"
+    : /finisher/i.test(label) ? "crimson"
+    : /death|strangler/i.test(label) ? "night"
+    : /spin/i.test(label) ? "spin"
+    : /powerplay|enforcer/i.test(label) ? "amber"
+    : "slate";
+  return <Pill tone={tone}>{label}</Pill>;
+}
+
+const VALUE_TIER_TONES: Record<string, PillTone> = {
+  Cornerstone: "night",
+  "Core Starter": "turf",
+  "High-Value Bargain": "up",
+  "Role Specialist": "indigo",
+  Depth: "outline",
+};
+
+export function ValueTierPill({ tier }: { tier?: string | null }) {
+  if (!tier) return null;
+  return <Pill tone={Object.hasOwn(VALUE_TIER_TONES, tier) ? VALUE_TIER_TONES[tier] : "slate"}>{tier}</Pill>;
+}
+
+const AGE_PHASE_TONES: Record<string, PillTone> = { Rising: "pace", Prime: "up", Veteran: "indigo", "Late Career": "amber" };
+
+export function AgePhasePill({ phase }: { phase?: string | null }) {
+  if (!phase) return null;
+  return <Pill tone={Object.hasOwn(AGE_PHASE_TONES, phase) ? AGE_PHASE_TONES[phase] : "outline"}>{phase}</Pill>;
+}
+
+const FORM_TONES: Record<string, PillTone> = { Hot: "up", Steady: "slate", Cold: "pace" };
+
+export function FormPill({ form }: { form?: string | null }) {
+  if (!form) return null;
+  const label = /^declining$/i.test(form.trim()) ? "Cold" : form;
+  return <Pill tone={Object.hasOwn(FORM_TONES, label) ? FORM_TONES[label] : "outline"}>{label}</Pill>;
+}
+
+export function TrajectoryBadge({ trajectory, delta }: { trajectory?: string | null; delta?: number | null }) {
+  if (!trajectory) return null;
+  const style = Object.hasOwn(TRAJECTORIES, trajectory) ? TRAJECTORIES[trajectory] : TRAJECTORIES.Steady;
+  return (
+    <span title={isNum(delta) ? `Change: ${delta > 0 ? "+" : ""}${delta.toFixed(1)}` : undefined}>
+      <Pill tone={style.tone}><span aria-hidden="true">{style.symbol}</span>{trajectory}</Pill>
+    </span>
+  );
+}
+
+const PILL_TONES = {
+  turf: "bg-turf-soft text-turf-strong border-turf/20",
+  crimson: "bg-crimson-soft text-crimson border-crimson/20",
+  amber: "bg-amber-soft text-amber border-amber/25",
+  slate: "bg-grid text-ink-soft border-hair",
+  ink: "bg-ink text-paper border-ink",
+  night: "bg-night text-mint border-night",
+  outline: "bg-paper text-muted border-hair",
+  pace: "bg-pace-soft text-pace border-pace/25",
+  paceSolid: "bg-pace text-paper border-pace",
+  spin: "bg-paper text-spin border-spin/35",
+  up: "bg-up-soft text-up border-up/25",
+  indigo: "bg-indigo-soft text-indigo border-indigo/25",
+  plum: "bg-plum-soft text-plum border-plum/25",
+};
+type PillTone = keyof typeof PILL_TONES;
+
+export function Pill({ children, tone = "slate", className }: { children: ReactNode; tone?: PillTone; className?: string }) {
+  return <span className={cx("inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold", PILL_TONES[tone], className)}>{children}</span>;
 }
 
 export function Stat({ label, value, sub, accent }: { label: string; value: ReactNode; sub?: ReactNode; accent?: "turf" | "crimson" | "amber" }) {
@@ -297,6 +586,10 @@ export interface Column<T> {
   sortValue?: (row: T) => number | string | null | undefined;
   align?: "left" | "right";
   className?: string;
+  /** Uses the numeric sort value; "percentile" accepts a value already scaled to 0–100. */
+  heat?: "high" | "low" | "percentile";
+  /** A row must pass this gate to enter the heat cohort and receive a heat color. */
+  minSample?: (row: T) => boolean;
 }
 
 export function sortRows<T>(rows: T[], col: Column<T> | undefined, dir: SortDir): T[] {
@@ -325,6 +618,8 @@ export function DataTable<T>({
   maxHeight,
   dense: densityOverride,
   columnPickerId,
+  toolbar,
+  cohortLabel,
   primaryColumn = columns[0]?.key,
   highlightRow,
 }: {
@@ -337,6 +632,8 @@ export function DataTable<T>({
   maxHeight?: string;
   dense?: boolean;
   columnPickerId?: string;
+  toolbar?: ReactNode;
+  cohortLabel?: string;
   primaryColumn?: string;
   highlightRow?: (row: T) => boolean;
 }) {
@@ -360,6 +657,35 @@ export function DataTable<T>({
   const [dir, setDir] = useState<SortDir>(initialDir);
   const col = columns.find((c) => c.key === sortKey);
   const sorted = sortRows(rows, col, dir);
+  const heatByColumn = useMemo(() => {
+    const ranks = new Map<string, Map<T, number>>();
+    for (const { key, heat, sortValue, minSample } of columns) {
+      if (!heat || !sortValue) continue;
+      const eligible: { row: T; value: number }[] = [];
+      for (const row of rows) {
+        if (minSample && !minSample(row)) continue;
+        const value = sortValue(row);
+        if (isNum(value)) eligible.push({ row, value });
+      }
+      if (heat === "percentile") {
+        ranks.set(key, new Map(eligible.map(({ row, value }) => [row, value])));
+        continue;
+      }
+
+      eligible.sort((a, b) => a.value - b.value);
+      const columnRanks = new Map<T, number>();
+      for (let start = 0; start < eligible.length;) {
+        let end = start + 1;
+        while (end < eligible.length && eligible[end].value === eligible[start].value) end++;
+        const pct = eligible.length === 1 ? 50 : 100 * (start + (end - start - 1) / 2) / (eligible.length - 1);
+        const rank = heat === "low" ? 100 - pct : pct;
+        for (let i = start; i < end; i++) columnRanks.set(eligible[i].row, rank);
+        start = end;
+      }
+      ranks.set(key, columnRanks);
+    }
+    return ranks;
+  }, [rows, columns]);
 
   const toggle = (c: Column<T>) => {
     if (!c.sortValue) return;
@@ -372,7 +698,9 @@ export function DataTable<T>({
 
   return (
     <>
-    {columnPickerId && <div ref={picker} className="relative mb-2 w-fit ml-auto" onKeyDown={e => {
+    {(columnPickerId || toolbar) && <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+    {toolbar}
+    {columnPickerId && <div ref={picker} className="relative ml-auto w-fit" onKeyDown={e => {
       if (e.key === "Escape") { setPickerOpen(false); picker.current?.querySelector("button")?.focus(); }
     }}>
       <button className="cc-action" aria-controls={menuId} aria-expanded={pickerOpen} onClick={() => setPickerOpen(!pickerOpen)}><Columns3 size={14} />Columns</button>
@@ -383,8 +711,10 @@ export function DataTable<T>({
         <button className="mt-1 w-full border-t border-hair pt-2 text-xs font-semibold text-turf" onClick={() => updateColumns()}>Reset columns</button>
       </div>}
     </div>}
+    </div>}
     <div className="overflow-auto rounded-xl border border-hair" style={maxHeight ? { maxHeight } : undefined}>
       <table className={cx("score-table tnum w-full border-separate border-spacing-0 text-[13px]", dense && "score-table-dense")}>
+        {cohortLabel && <caption className="caption-bottom border-t border-hair bg-chalk px-3 py-1.5 text-left text-xs text-muted">{cohortLabel}</caption>}
         <thead className="sticky top-0 z-[1] bg-[#f1f3ee] shadow-[0_1px_0_#c7d1c9]">
           <tr>
             {visible.map((c) => {
@@ -422,11 +752,15 @@ export function DataTable<T>({
               onClick={onRowClick ? () => onRowClick(r) : undefined}
               className={cx("bg-white even:bg-chalk/45", highlightRow?.(r) && "favorite-row", onRowClick && "cursor-pointer hover:bg-turf-soft/30")}
             >
-              {visible.map((c) => (
-                <td key={c.key} className={cx("whitespace-nowrap border-b border-hair/60 px-3", dense ? "py-1.5" : "py-2.5", c.align === "right" ? "num text-right" : "text-left", c.className)}>
-                  {c.render(r)}
-                </td>
-              ))}
+              {visible.map((c) => {
+                const value = c.render(r);
+                const percentile = heatByColumn.get(c.key)?.get(r);
+                return (
+                  <td key={c.key} className={cx("whitespace-nowrap border-b border-hair/60 px-3", dense ? "py-1.5" : "py-2.5", c.align === "right" ? "num text-right" : "text-left", c.className)}>
+                    {c.heat ? <HeatCell value={value} percentile={percentile} align={c.align ?? "left"} className="w-full" /> : value}
+                  </td>
+                );
+              })}
             </tr>
           ))}
         </tbody>

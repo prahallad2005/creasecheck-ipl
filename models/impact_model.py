@@ -24,6 +24,7 @@ are a pandas filter away:
 from __future__ import annotations
 
 import json
+from threading import Lock
 import math
 from pathlib import Path
 
@@ -131,6 +132,30 @@ def _clean(obj):
     if isinstance(obj, pd.Timestamp):
         return str(obj.date())
     return obj
+
+
+class _ImpactTables(dict):
+    """Keep existing table access while deferring the large match parquet."""
+
+    def __init__(self, directory):
+        self._directory = directory
+        self._lock = Lock()
+        super().__init__({name: pd.read_parquet(directory / f"{name}.parquet")
+                          for name in TABLES if name != "impact_match_performances"})
+
+    def __missing__(self, key):
+        if key != "impact_match_performances":
+            raise KeyError(key)
+        with self._lock:
+            if key not in self.keys():
+                self[key] = pd.read_parquet(self._directory / f"{key}.parquet")
+            return self[key]
+
+    def __contains__(self, key):
+        return key == "impact_match_performances" or super().__contains__(key)
+
+    def get(self, key, default=None):
+        return self[key] if key in self else default
 
 
 class ImpactModel:
@@ -455,6 +480,8 @@ class ImpactModel:
     # -------------------------------------------------------------- persistence
     def save(self, out_dir: str | Path) -> None:
         out = Path(out_dir)
+        if isinstance(self.t, _ImpactTables):
+            self.t["impact_match_performances"]
         for name, df in self.t.items():
             df.to_parquet(out / f"{name}.parquet", index=False)
 
@@ -462,7 +489,7 @@ class ImpactModel:
     def load(cls, model_dir: str | Path = DEFAULT_MODEL_DIR) -> "ImpactModel":
         d = Path(model_dir)
         m = cls()
-        m.t = {name: pd.read_parquet(d / f"{name}.parquet") for name in TABLES}
+        m.t = _ImpactTables(d)
         mp = d / "impact_metrics.json"
         m.metrics = json.loads(mp.read_text()) if mp.exists() else {}
         bat, bowl = m.t["impact_batting"], m.t["impact_bowling"]

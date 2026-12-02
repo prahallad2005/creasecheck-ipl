@@ -24,16 +24,17 @@ from __future__ import annotations
 import math
 import re
 from pathlib import Path
+from typing import Callable
 
 import numpy as np
 import pandas as pd
-from scipy import stats
+import pyarrow as pa
+from scipy.stats import norm as normal, t as student_t
 
 from models.common import (
     DEFAULT_DB,
     DEFAULT_MODEL_DIR,
     connect,
-    load_deliveries,
     load_matches,
     load_players,
 )
@@ -43,6 +44,7 @@ MIN_BALLS = 60
 MIN_H2H_BALLS = 30
 DISMISSAL_WORDS = re.compile(r"\b(number|bunny|nemesis|owns?|wood|gets? (?:him )?out|dismiss\w*|wickets?|kryptonite)\b",
                              re.I)
+FEATURED_SCHEMA_VERSION = 1
 MIN_MATCHES = 15
 MIN_INNINGS = 10
 QUALIFY_BALLS = 250      # leaderboard qualification for rank claims
@@ -339,7 +341,7 @@ def _capital_names_player(raw: str, word: str) -> bool:
 
 
 def _z_to_p(z: float) -> float:
-    return float(2 * stats.norm.sf(abs(z))) if np.isfinite(z) else 1.0
+    return float(2 * normal.sf(abs(z))) if np.isfinite(z) else 1.0
 
 
 def _count_z(k: float, n: int, base: float, base_var: float = 0.0) -> float:
@@ -370,7 +372,7 @@ def _count_interval(k: float, n: int) -> tuple[float, float]:
     """
     if not n:
         return float("nan"), float("nan")
-    z = stats.norm.isf(0.025)
+    z = normal.isf(0.025)
 
     def edge(a: float, side: int) -> float:
         return (2 * a + z * z + side * z * math.sqrt(z * z + 4 * a * (1 - a / n))) / (2 * (n + z * z))
@@ -395,7 +397,7 @@ def _t_to_p(z: float, units: int) -> float:
     """
     if not np.isfinite(z) or units < 2:
         return 1.0
-    return float(2 * stats.t.sf(abs(z), units - 1))
+    return float(2 * student_t.sf(abs(z), units - 1))
 
 
 def _match_se(parts: list[tuple[np.ndarray, np.ndarray]]) -> tuple[float, int]:
@@ -493,46 +495,54 @@ def _metric(label, actual, baseline, unit="", nd=1):
 
 
 class ClaimVerifier:
-    def __init__(self, db_path: str | Path = DEFAULT_DB, model_dir: str | Path = DEFAULT_MODEL_DIR) -> None:
+    def __init__(self, db_path: str | Path = DEFAULT_DB, model_dir: str | Path = DEFAULT_MODEL_DIR,
+                 impact_provider: Callable[[], object] | None = None) -> None:
         self.db_path = db_path
         self.model_dir = Path(model_dir)
-        # Query only the columns ClaimVerifier uses instead of pinning a full 42-column
-        # copy in models.common._load_deliveries_cached (saves ~250 MB RAM in production).
+        self._impact_provider = impact_provider
+        categories = {"match_id", "batter_id", "non_striker_id", "bowler_id", "batting_team", "bowling_team",
+                      "venue_canonical", "phase", "bowling_type", "bowling_category", "batter_hand",
+                      "player_out_id", "wicket_kind"}
         with connect(db_path) as con:
-            d = con.execute(
+            deliveries = con.sql(
                 """
-                SELECT match_id, season, venue_canonical, innings, phase, batting_team,
-                       batter_id, batter_hand, non_striker_id, bowler_id, bowling_type, bowling_category,
-                       runs_batter, runs_total, runs_conceded AS bowler_runs,
-                       is_legal_ball, is_batter_ball, is_four, is_six, is_dot,
+                SELECT match_id, season::SMALLINT AS season, venue_canonical, innings::TINYINT AS innings,
+                       phase, batting_team, bowling_team, batter_id, batter_hand, non_striker_id, bowler_id,
+                       bowling_type, bowling_category, runs_batter::SMALLINT AS runs_batter,
+                       runs_total::SMALLINT AS runs_total, runs_conceded::SMALLINT AS bowler_runs,
+                       is_legal_ball, is_batter_ball, is_six, is_dot,
                        (is_four OR is_six) AS is_boundary, is_bowler_wicket,
-                       player_out_id, wicket_kind
+                       player_out_id, wicket_kind,
+                       date_diff('day', DATE '2000-01-01', date)::INTEGER AS match_day,
+                       over_num::TINYINT AS over_num, ball_in_over::SMALLINT AS ball_in_over
                 FROM deliveries
                 WHERE innings IN (1, 2) AND NOT is_super_over
-                ORDER BY date, match_id, innings, over_num, ball_in_over
                 """
-            ).df()
-        for col in ("season", "innings", "runs_batter", "runs_total", "bowler_runs"):
-            d[col] = d[col].astype("int32")
-        d["mcode"] = pd.factorize(d["match_id"])[0].astype("int32")      # integer match code: the unit for standard errors
-        d["rpb"] = d["runs_batter"].astype(float)
+            ).to_arrow_table()
+        # Encode repeated labels before creating pandas objects for nearly 300,000 deliveries.
+        d = pa.table({
+            name: column.dictionary_encode() if name in categories else column
+            for name, column in zip(deliveries.column_names, deliveries.columns)
+        }).to_pandas(split_blocks=True, use_threads=False)
+        del deliveries
+        # Sorting compact columns leaves DuckDB's limited buffer pool available to other requests.
+        d["match_id"] = d.match_id.cat.reorder_categories(sorted(d.match_id.cat.categories))
+        d = d.sort_values(["match_day", "match_id", "innings", "over_num", "ball_in_over"], ignore_index=True)
+        d = d.drop(columns=["match_day", "over_num", "ball_in_over"])
+        d["mcode"] = d.match_id.cat.codes
+        d["rpb"] = d.runs_batter
         d["out"], d["bout"] = self._dismissals_on_faced_balls(d)
-        d["isdot"] = d["is_dot"].astype(float)
-        d["bnd"] = d["is_boundary"].astype(float)
-        d["six"] = d["is_six"].astype(float)
-        d["bwk"] = d["is_bowler_wicket"].astype(float)
-        d["brun"] = d["bowler_runs"].astype(float)
-        d["rt"] = d["runs_total"].astype(float)
-        # balls the batter had already faced in this innings when this one arrived (0 on his first ball)
-        ib = d["is_batter_ball"].astype("int32")
-        d["bfb"] = (ib.groupby([d.mcode, d.innings, d.batter_id], sort=False).cumsum() - ib).astype("int32")
+        for short, flag in (("isdot", "is_dot"), ("bnd", "is_boundary"), ("six", "is_six"), ("bwk", "is_bowler_wicket")):
+            d[short] = d[flag].astype("int8")
+        d["brun"] = d.bowler_runs
+        d["rt"] = d.runs_total
+        # Balls faced before the current ball in the same innings.
+        ib = d.is_batter_ball.astype("int16")
+        d["bfb"] = (ib.groupby([d.mcode, d.innings, d.batter_id], observed=True, sort=False).cumsum() - ib)
         self.stages = self._load_stages(db_path)
         stage = self.stages.set_index("match_id")["stage"] if len(self.stages) else pd.Series(dtype=object)
-        d["stage"] = d["match_id"].map(stage).fillna("League")
+        d["stage"] = d["match_id"].map(stage).astype("string").fillna("League").astype("category")
         d["playoff"] = d["stage"] != "League"
-        for col in ("venue_canonical", "phase", "batting_team", "batter_hand",
-                    "bowling_type", "bowling_category", "stage", "player_out_id", "wicket_kind"):
-            d[col] = d[col].astype("category")
         self.matches = load_matches(db_path)
         pl = load_players(db_path).set_index("player_id")
         self.pl = pl
@@ -540,18 +550,18 @@ class ClaimVerifier:
                     "batter_id", "batter_hand", "bowler_id", "bowling_type", "bowling_category",
                     "player_out_id", "wicket_kind",
                     "rpb", "out", "bout", "isdot", "bnd", "six", "bfb", "stage", "playoff"]
-        bowl_full = self._per_legal_ball(d)
+        folded = self._per_legal_ball(d)
         bowl_cols = ["match_id", "mcode", "season", "venue_canonical", "innings", "phase",
                      "batter_id", "batter_hand", "bowler_id", "bowling_type", "bowling_category",
                      "isdot", "bnd", "six", "bwk", "brun", "rt", "stage", "playoff"]
-        self.bowl = bowl_full[bowl_cols].copy()
-        del bowl_full
+        folded_cols = ["brun", "bwk", "rt"]
+        self.bowl = d.loc[folded.index, [col for col in bowl_cols if col not in folded_cols]].join(folded[folded_cols])
         bat_mask = d["is_batter_ball"]
         self.bat = d.loc[bat_mask, bat_cols].copy()
         # the partner's hand, for left-right partnership claims; both hands are known on 99.99% of faced balls
         self.bat["non_striker_hand"] = d.loc[bat_mask, "non_striker_id"].map(pl["batting_hand"]).astype("category")
-        self.bat_balls = self.bat.groupby("batter_id").size()
-        self.bowl_balls = self.bowl.groupby("bowler_id").size()
+        self.bat_balls = self.bat.groupby("batter_id", observed=True).size()
+        self.bowl_balls = self.bowl.groupby("bowler_id", observed=True).size()
         d_cols = ["match_id", "season", "venue_canonical", "innings", "phase", "bowler_id",
                   "bowling_type", "bowling_category", "stage", "playoff",
                   "runs_total", "bowler_runs", "is_legal_ball", "is_batter_ball", "is_bowler_wicket",
@@ -617,8 +627,8 @@ class ClaimVerifier:
                 todo = at < 0
                 if todo.any():
                     at[todo] = last_faced(rows[todo], keys)
-            out = np.zeros(n)
-            np.add.at(out, at[at >= 0], 1.0)
+            out = np.zeros(n, dtype=np.int8)
+            np.add.at(out, at[at >= 0], 1)
             return out
 
         inn = ["mcode", "innings", "batter_id"]
@@ -639,14 +649,16 @@ class ClaimVerifier:
         once in the data (a one-run wide that won a chase in 2012) and that run is left out.
         """
         spell = [d.mcode, d.innings, d.bowler_id]          # rows arrive ball by ball, so "next" is in the same over
-        legal = d.is_legal_ball.astype(int)
-        before = legal.groupby(spell, sort=False).cumsum() - legal      # legal balls he has already bowled
-        last = legal.groupby(spell, sort=False).transform("sum") - 1
+        legal = d.is_legal_ball.astype("int16")
+        groups = legal.groupby(spell, sort=False, observed=True)
+        before = groups.cumsum() - legal
+        last = groups.transform("sum") - 1
         # a wide that ends the innings has no ball after it: it joins the bowler's last legal ball instead
         slot = np.minimum(before, last).rename("slot")
         cols = ["brun", "bwk", "rt"]
-        out = d[d.is_legal_ball].copy()
-        out[cols] = d[cols].groupby(spell + [slot], sort=False).transform("sum")[d.is_legal_ball]
+        out = d.loc[d.is_legal_ball, ["mcode", "innings", "bowler_id", *cols]].copy()
+        sums = d[cols].groupby(spell + [slot], sort=False, observed=True).transform("sum")
+        out[cols] = sums.loc[out.index]
         return out
 
     def _build_aliases(self) -> None:
@@ -965,10 +977,12 @@ class ClaimVerifier:
     def verify_claim(self, claim_text: str) -> dict:
         if not claim_text or not claim_text.strip():
             raise ValueError("claim text is empty")
-        from models.jev_router import jev_enabled, route_claim_with_jev
+        from models import jev_router
 
         p = self.parse(claim_text)
         kind = self.classify(p)
+        rule_kind = kind
+        jev = None
         handlers = {
             "player_vs_bowling_type": self._player_vs_type, "player_at_ground": self._player_at_ground,
             "player_in_phase": self._player_in_phase, "player_innings_split": self._innings_split,
@@ -982,8 +996,9 @@ class ClaimVerifier:
         }
         router_used = "deterministic"
         sarcastic = False
-        if jev_enabled():
-            jev = route_claim_with_jev(claim_text, list(handlers))
+        has_jev = jev_router.jev_enabled()
+        if has_jev:
+            jev = jev_router.route_claim_with_jev(claim_text, list(handlers))
             if jev is not None:
                 router_used = "jev"
                 sarcastic = bool(jev.get("is_sarcastic", 0.0) >= 0.65)
@@ -1001,10 +1016,17 @@ class ClaimVerifier:
                         kind = cand
                 elif kind is not None and jev.get("is_testable_claim", 1.0) < 0.15 and jev.get("claim_type") == "unsupported":
                     kind = None
+        if jev:
+            decision = dict(jev.get("decision") or {"source": "jev"})
+        else:
+            reason = "jev_unavailable" if has_jev else "no_api_key"
+            decision = jev_router._rules(reason)
+        decision.update(router=router_used, rule_claim_type=rule_kind, resolved_claim_type=kind)
         handler = handlers.get(kind)
         if handler is None:
             out = self._unsupported(claim_text, p)
             out["parsed_intent"]["router"] = router_used
+            out["decision"] = decision
             if sarcastic:
                 out["parsed_intent"]["sarcastic"] = True
             return out
@@ -1023,11 +1045,15 @@ class ClaimVerifier:
             ents.setdefault("seasons", list(p["seasons"]))
         res["parsed_intent"]["claim_type"] = kind
         res["parsed_intent"]["router"] = router_used
+        res["decision"] = decision
         if sarcastic:
             res["parsed_intent"]["sarcastic"] = True
         order = ["claim", "parsed_intent", "verdict", "confidence", "headline", "explanation", "primary_metric",
                  "secondary_metrics", "statistics", "comparison_chart", "chart_metric_label"]
         return {k: res.get(k) for k in order} | {k: v for k, v in res.items() if k not in order}
+
+    def verify(self, claim_text: str) -> dict:
+        return self.verify_claim(claim_text)
 
     FEATURED = [
         "Virat Kohli struggles against left-arm spin in the middle overs",
@@ -1049,7 +1075,6 @@ class ClaimVerifier:
             self._featured = [self.verify_claim(c) for c in self.FEATURED]
         return self._featured
 
-    # ------------------------------------------------------------------ helpers
     def _season_filter(self, df: pd.DataFrame, p: dict) -> pd.DataFrame:
         if p["seasons"]:
             lo, hi = p["seasons"]
@@ -1130,7 +1155,7 @@ class ClaimVerifier:
         """
         if not np.isfinite(effect) or effect == 0 or not 0 < p_val < 1:
             return False
-        curve = stats.t(units - 1) if units is not None and units >= 2 else stats.norm
+        curve = student_t(units - 1) if units is not None and units >= 2 else normal
         se = abs(effect) / curve.isf(p_val / 2)
         return effect + curve.isf(0.025) * se < floor
 
@@ -1367,7 +1392,7 @@ class ClaimVerifier:
         Somebody in a table of 70 is ahead of anyone by luck alone, so the usual 1.96 would call almost
         every player "clearly beaten". The bar is raised for the number of rivals looked at (Bonferroni).
         """
-        return float(stats.norm.isf(0.05 / max(total - 1, 1)))
+        return float(normal.isf(0.05 / max(total - 1, 1)))
 
     def _rank_verdict(self, rank, total, n, min_n, z_gap=None, negated=False):
         """Verdict for "X is the best", or with `negated` for "X is not the best".
@@ -1532,7 +1557,7 @@ class ClaimVerifier:
             return self._bowler_innings_split(self._as_bowler(p))
         want_inn = p["innings"]
         mine = self._scope(self.bat[self.bat.batter_id == pid], p, innings=False)
-        per = mine.groupby(["match_id", "innings"]).agg(runs=("rpb", "sum"), balls=("rpb", "size"),
+        per = mine.groupby(["match_id", "innings"], observed=True).agg(runs=("rpb", "sum"), balls=("rpb", "size"),
                                                          out=("out", "sum")).reset_index()
         a = per[per.innings == want_inn]
         b = per[per.innings != want_inn]
@@ -1543,7 +1568,7 @@ class ClaimVerifier:
         avg_b = b.runs.sum() / b.out.sum() if b.out.sum() else None
         avg_rel = avg_a / avg_b - 1 if avg_a and avg_b else None
         mt = self.matches.set_index("match_id")
-        team = mine.groupby(["match_id"])["batting_team"].first()
+        team = mine.groupby("match_id", observed=True)["batting_team"].first()
         won = (mt.loc[team.index, "winner"] == team).groupby(
             mine.groupby("match_id")["innings"].first()).mean() if len(team) else pd.Series(dtype=float)
         want = self._want(p)
@@ -1908,7 +1933,7 @@ class ClaimVerifier:
         gap_here, gap_rest = 6 * (like["fh"] - like["oh"]), 6 * (like["fr"] - like["or"])
         # the 95% range of the shift, off the same curve as its p-value, so it leaves out zero exactly
         # when p < 0.05
-        half = 6 * float(stats.t.isf(0.025, units - 1)) * se if units >= 2 and np.isfinite(se) else float("nan")
+        half = 6 * float(student_t.isf(0.025, units - 1)) * se if units >= 2 and np.isfinite(se) else float("nan")
         if n_used:
             headline = (f"{verdict.title() if verdict != 'SMALL SAMPLE' else 'Small sample'}: like for like, {lab} "
                         f"goes for {6 * like['fh']:.2f} an over at {gname} vs {6 * like['oh']:.2f} for other styles "
@@ -2153,8 +2178,11 @@ class ClaimVerifier:
 
     def _impact_model(self):
         if self._impact is None:
-            from models.impact_model import ImpactModel
-            self._impact = ImpactModel.load(self.model_dir)
+            if self._impact_provider is None:
+                from models.impact_model import ImpactModel
+                self._impact = ImpactModel.load(self.model_dir)
+            else:
+                self._impact = self._impact_provider()
         return self._impact
 
     @staticmethod

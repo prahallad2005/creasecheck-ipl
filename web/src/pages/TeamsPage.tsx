@@ -1,10 +1,11 @@
 import { usePrefs } from "../lib/prefs";
 import { useMemo, useState } from "react";
 import { Bar, BarChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { ArrowLeft, Crown, Search, Shield, Swords, Trophy } from "lucide-react";
-import { AsyncBlock, C, Card, ChartLegend, DataTable, EmptyState, PageHeader, Pill, SectionTitle, Segmented, Skeleton, SkeletonCard, SkeletonRows, Stat, axisProps, cx, inputCls, tooltipProps, type Column } from "../components/ui";
+import { ArrowLeft, ArrowRight, Crown, Search, Shield, Swords, Trophy } from "lucide-react";
+import { TeamPowerQuadrant } from "../components/TeamPowerQuadrant";
+import { AsyncBlock, C, Card, ChartLegend, DataTable, EmptyState, PageHeader, Pill, SectionTitle, Segmented, Skeleton, SkeletonCard, SkeletonRows, Stat, axisProps, cx, franchiseColor, inputCls, tooltipProps, type Column } from "../components/ui";
 import { api } from "../lib/api";
-import { fmtInt, fmtNum, fmtPct, isNum } from "../lib/format";
+import { fmtInt, fmtNum, fmtPct, fmtSigned, isNum } from "../lib/format";
 import { useAsync } from "../lib/hooks";
 import { href, navigate, type Route } from "../lib/router";
 import type { HeadToHeadRow, TeamAttackRow, TeamDetail, TeamSummary, TeamTopBatter, TeamTopBowler } from "../types/api";
@@ -27,13 +28,15 @@ function seasonSpan(t: TeamSummary): string {
   return t.first_season === t.last_season ? `${t.first_season}` : `${t.first_season}–${t.last_season} · ${t.seasons_played} seasons`;
 }
 
+const netRpo = (team: TeamSummary) => isNum(team.batting_rpo) && isNum(team.bowling_econ) ? team.batting_rpo - team.bowling_econ : null;
+
 // ---------------------------------------------------------------- Directory
 
 function TeamDirectory() {
   const { favoriteTeam } = usePrefs();
   const teams = useAsync((s) => api.teams(s), "teams");
   const [q, setQ] = useState("");
-  const [scope, setScope] = useState<"active" | "all">("all");
+  const [showDefunct, setShowDefunct] = useState(false);
 
   const cols: Column<TeamSummary>[] = [
     {
@@ -42,9 +45,7 @@ function TeamDirectory() {
       sortValue: (r) => r.team,
       render: (r) => (
         <span className="flex items-center gap-2.5">
-          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-amber-soft text-amber">
-            <Shield size={13} />
-          </span>
+          <span className="h-8 w-1 shrink-0 rounded-full" style={{ backgroundColor: franchiseColor(r.team) }} aria-hidden="true" />
           <span className="min-w-0">
             <span className="block whitespace-nowrap font-sans font-semibold text-ink">{r.team}</span>
             <span className="block whitespace-nowrap font-sans text-[11px] text-muted">{seasonSpan(r)}</span>
@@ -54,7 +55,7 @@ function TeamDirectory() {
     },
     { key: "matches", label: "Matches", align: "right", sortValue: (r) => r.matches, render: (r) => fmtInt(r.matches) },
     { key: "wins", label: "Wins", align: "right", sortValue: (r) => r.wins, render: (r) => fmtInt(r.wins) },
-    { key: "win_pct", label: "Win %", align: "right", sortValue: (r) => r.win_pct, render: (r) => <PctCell v={r.win_pct} /> },
+    { key: "win_pct", label: "Win %", align: "right", heat: "high", sortValue: r => r.win_pct, render: r => fmtPct(r.win_pct, 1) },
     {
       key: "titles",
       label: "Titles",
@@ -72,19 +73,17 @@ function TeamDirectory() {
     { key: "finals", label: "Finals", align: "right", sortValue: (r) => r.finals, render: (r) => fmtInt(r.finals) },
     { key: "chase", label: "Chase Win %", align: "right", sortValue: (r) => r.chase_win_pct, render: (r) => <PctCell v={r.chase_win_pct} strong={false} /> },
     { key: "defend", label: "Defend Win %", align: "right", sortValue: (r) => r.defend_win_pct, render: (r) => <PctCell v={r.defend_win_pct} strong={false} /> },
-    { key: "bat_rpo", label: "Bat RPO", align: "right", sortValue: (r) => r.batting_rpo, render: (r) => <span className="text-turf">{fmtNum(r.batting_rpo, 2)}</span> },
-    { key: "bowl_econ", label: "Bowl Econ", align: "right", sortValue: (r) => r.bowling_econ, render: (r) => <span className="text-crimson">{fmtNum(r.bowling_econ, 2)}</span> },
+    { key: "bat_rpo", label: "Batting RPO", align: "right", heat: "high", sortValue: r => r.batting_rpo, render: r => fmtNum(r.batting_rpo, 2) },
+    { key: "bowl_econ", label: "Bowling Econ", align: "right", heat: "low", sortValue: r => r.bowling_econ, render: r => fmtNum(r.bowling_econ, 2) },
+    { key: "net_rpo", label: "Net RPO", align: "right", heat: "high", sortValue: netRpo, render: r => fmtSigned(netRpo(r), 2) },
     { key: "pp_rpo", label: "PP RPO", align: "right", sortValue: (r) => r.powerplay_rpo, render: (r) => fmtNum(r.powerplay_rpo, 2) },
     { key: "death_econ", label: "Death Econ", align: "right", sortValue: (r) => r.death_econ, render: (r) => fmtNum(r.death_econ, 2) },
   ];
 
   return (
-    <div>
-      <PageHeader
-        eyebrow="Teams"
-        title="Franchise DNA"
-        subtitle="Every IPL franchise side by side: how often they win, whether they prefer to chase or defend, how fast they score and how tight they bowl. RPO is runs per over; economy is runs conceded per over."
-      />
+    <div className="space-y-5">
+      <PageHeader eyebrow="Teams" title="IPL franchises" subtitle="Compare how franchises score, defend and win." compact />
+      <TeamPowerQuadrant compact={false} showTable={false} onSelectTeam={team => navigate("teams", [team])} />
       <AsyncBlock
         state={teams}
         skeleton={
@@ -98,48 +97,35 @@ function TeamDirectory() {
         {(d) => {
           const latest = Math.max(...d.teams.map((t) => t.last_season ?? 0));
           const needle = q.trim().toLowerCase();
-          const rows = d.teams.filter((t) => (scope === "all" || t.last_season === latest) && (!needle || t.team.toLowerCase().includes(needle)));
-          const champs = [...d.teams].sort((a, b) => b.titles - a.titles || (b.win_pct ?? 0) - (a.win_pct ?? 0)).slice(0, 3);
-          return (
-            <>
-              <div className="mb-4 grid gap-3 sm:grid-cols-3">
-                {champs.map((t, i) => (
-                  <a key={t.team} href={href("teams", [t.team])} className="group rounded-xl border border-hair bg-white p-4 transition hover:border-amber/50 hover:shadow-sm">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">{i === 0 ? "Most titles" : `#${i + 1} by titles`}</span>
-                      {favoriteTeam === t.team && <Pill tone="turf">My team</Pill>}<Crown size={15} className="text-amber" />
-                    </div>
-                    <div className="mt-1 truncate text-[15px] font-bold text-ink group-hover:text-turf">{t.team}</div>
-                    <div className="num mt-1 text-xs text-muted">
-                      <span className="text-[20px] font-semibold text-amber">{t.titles}</span> titles · {t.finals} finals · {fmtPct(t.win_pct, 1)} wins
-                    </div>
+          const cohort = d.teams.filter(team => showDefunct || team.last_season === latest);
+          const rows = cohort.filter(team => !needle || team.team.toLowerCase().includes(needle));
+          return <Card>
+              <div className="mb-4 grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-5">
+                {rows.map(team => (
+                  <a key={team.team} href={href("teams", [team.team])}
+                    className="min-w-0 rounded-lg border border-hair bg-paper px-3 py-2.5 text-sm font-semibold text-ink hover:border-turf hover:text-turf"
+                    style={{ borderInlineStart: `3px solid ${franchiseColor(team.team)}` }}>
+                    {team.team}
+                    {favoriteTeam === team.team && <span className="block text-xs text-turf">My team</span>}
                   </a>
                 ))}
               </div>
-              <Card className="mb-4">
-                <div className="flex flex-wrap items-center gap-3">
+                <div className="mb-4 flex flex-wrap items-center gap-3">
                   <label className="relative min-w-[220px] flex-1">
                     <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-muted" />
                     <input className={inputCls + " pl-8"} placeholder="Filter teams…" value={q} onChange={(e) => setQ(e.target.value)} />
                   </label>
-                  <Segmented
-                    value={scope}
-                    onChange={setScope}
-                    options={[
-                      { value: "all", label: `All ${d.total}` },
-                      { value: "active", label: `Active in ${latest}` },
-                    ]}
-                    size="sm"
-                  />
+                  <button type="button" aria-pressed={showDefunct} onClick={() => setShowDefunct(current => !current)}
+                    className="rounded-full border border-hair bg-paper px-3 py-1.5 text-xs font-semibold text-ink-soft hover:border-turf aria-pressed:border-turf aria-pressed:bg-turf-soft aria-pressed:text-turf-strong">
+                    Show defunct franchises
+                  </button>
                 </div>
-              </Card>
               {rows.length === 0 ? (
                 <EmptyState title="No teams match" hint="Clear the filter." />
               ) : (
-                <DataTable highlightRow={r => r.team === favoriteTeam} rows={rows} columns={cols} rowKey={(r) => r.team} initialSort="matches" onRowClick={(r) => navigate("teams", [r.team])} />
+                <DataTable cohortLabel={showDefunct ? "Matching IPL franchises" : "Matching active IPL franchises"} highlightRow={r => r.team === favoriteTeam} rows={rows} columns={cols} rowKey={(r) => r.team} initialSort="matches" onRowClick={(r) => navigate("teams", [r.team])} />
               )}
-            </>
-          );
+          </Card>;
         }}
       </AsyncBlock>
     </div>
@@ -231,6 +217,10 @@ function TeamBody({ d }: { d: TeamDetail }) {
               </Pill>
             )}
           </div>
+        </div>
+        <div className="mt-4 flex flex-wrap gap-2">
+          <a className="cc-action primary" href={href("moneyball", [], { tab: "roster", team: t.team })}>Audit XI in roster builder <ArrowRight size={14} /></a>
+          <a className="cc-action" href={href("moneyball", [], { tab: "auction", team: t.team })}>Draft in auction room <ArrowRight size={14} /></a>
         </div>
         <div className="relative mt-6 grid grid-cols-2 gap-5 border-t border-hair pt-5 sm:grid-cols-3 lg:grid-cols-6">
           <Stat label="Titles" value={fmtInt(t.titles)} accent={t.titles > 0 ? "amber" : undefined} />

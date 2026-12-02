@@ -2,10 +2,9 @@
 #
 # CreaseCheck production image: the React UI and the FastAPI backend in one container on one port.
 #
-# The IPL data and trained models are not baked in. They are rebuilt from Cricsheet, and the ~25 MB
-# database plus ~7 MB of models would go stale with every match. On first start the entrypoint builds
-# data/unified/ipl.duckdb (about a minute) and trains the models (about 5 minutes) into /app/data;
-# docker-compose and Render keep /app/data on a volume, so every later start takes seconds.
+# By default, the image uses the prebuilt IPL data bundle and rebuilds Moneyball during the build.
+# With the bundle disabled, the entrypoint builds data/unified/ipl.duckdb from Cricsheet (about a
+# minute) and trains the models (about 5 minutes) on first start. A volume can retain those files.
 #
 #   docker build -t creasecheck .
 #   docker run -p 8000:8000 -v "$PWD/data:/app/data" creasecheck      # then open http://localhost:8000
@@ -47,7 +46,6 @@ COPY pipeline/ pipeline/
 COPY models/ models/
 COPY api/ api/
 COPY data/unified/manifest.json data/unified/manifest.json
-COPY data/models/*.json data/models/
 RUN uv sync --frozen --no-dev
 
 COPY --from=web /app/web/dist web/dist
@@ -62,8 +60,12 @@ RUN if [ -n "$DATA_BUNDLE_URL" ]; then \
         print('[creasecheck] downloading prebuilt bundle:', url); \
         data = urllib.request.urlopen(url, timeout=60).read(); \
         tarfile.open(fileobj=io.BytesIO(data), mode='r:gz').extractall('/app', filter='data'); \
-        print('[creasecheck] unpacked', round(len(data)/1e6, 2), 'MB')" "$DATA_BUNDLE_URL"; \
+        print('[creasecheck] unpacked', round(len(data)/1e6, 2), 'MB')" "$DATA_BUNDLE_URL" && \
+      uv run --no-sync python -m models.ipl_moneyball; \
     fi
+
+# Use the JSON artifacts shipped with this source revision over those in the release bundle.
+COPY data/models/*.json data/models/
 
 COPY --chmod=755 <<'EOF' /usr/local/bin/creasecheck-start
 #!/bin/sh

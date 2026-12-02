@@ -11,6 +11,8 @@ from __future__ import annotations
 import re
 from typing import Any, Callable
 
+from models.jev_router import triage_transcript_with_jev
+
 MAX_CLAIMS = 12
 MIN_SEGMENT_CHARS = 10
 VERDICTS = ("CONFIRMED", "PARTIALLY TRUE", "BUSTED", "UNPROVEN", "SMALL SAMPLE")
@@ -68,6 +70,7 @@ def fact_check_batch(text: str, verify: Callable[[str], dict[str, Any]]) -> dict
     """Run ``verify`` (ClaimVerifier.verify_claim) on each sentence and build the accuracy scorecard."""
     segments = split_segments(text)
     checked, over_cap = segments[:MAX_CLAIMS], segments[MAX_CLAIMS:]
+    triage = triage_transcript_with_jev(checked)
     tested: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
     untested: list[str] = []
@@ -103,4 +106,6 @@ def fact_check_batch(text: str, verify: Callable[[str], dict[str, Any]]) -> dict
         "untested": untested,
         "segments_over_cap": over_cap,
         "max_claims": MAX_CLAIMS,
+        "triage": triage["lines"],
+        "decision": triage["decision"],
     }
