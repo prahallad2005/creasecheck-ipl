@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from models.claim_verifier import _Cmp
+from models.claim_verifier import FEATURED_SCHEMA_VERSION, _Cmp
 from models.common import DEFAULT_DB, DEFAULT_MODEL_DIR
 
 KOHLI, DHONI, BUMRAH, ABD, RUSSELL = "ba607b88", "4a8a2e3b", "462411b3", "c4487b84", "bbd41817"
@@ -56,6 +56,14 @@ def metrics():
 
 # ===================================================================== win probability
 class TestWinProbability:
+    def test_super_over_winner_does_not_overwrite_regulation_tie(self, wp):
+        curve = wp.predict_match_curve(DEFAULT_DB, "1529281")
+        assert curve["super_over"] is True
+        assert curve["winner"] == "Kolkata Knight Riders"
+        assert curve["super_over_summary"] == "Level after regulation · Kolkata Knight Riders won the Super Over in 1 ball"
+        last = curve["points"][-1]
+        assert (last["innings"], last["over"], last["runs"], last["team1_win_prob"]) == (2, 20, 155, 0.5)
+
     def test_metrics_out_of_sample(self, metrics):
         w = metrics["win_probability"]
         assert max(w["train_seasons"]) <= 2023
@@ -228,6 +236,18 @@ class TestMatchup:
         assert r["historical"]["balls"] > 500
         self._check_block(r)
         assert r["predicted"]["sample_reliability"] in ("High", "Medium")
+
+    def test_matchup_weight_and_scoring_edge_use_real_observations(self, mu):
+        h2h = mu.predict_matchup(KOHLI, bowler_id=BUMRAH, phase="Middle")
+        assert h2h["historical"]["balls"] == 108
+        assert 0.40 <= h2h["predicted"]["shrinkage_weight"] <= 0.60
+        assert h2h["predicted"]["advantage_basis"] == "scoring_and_dismissals"
+        spin = mu.predict_matchup(KOHLI, bowling_type="Left-arm Orthodox", phase="Middle")
+        assert spin["historical"]["balls"] == 940
+        assert 0.85 <= spin["predicted"]["shrinkage_weight"] <= 0.90
+        assert spin["predicted"]["advantage_label"].endswith("Bowler Edge")
+        assert spin["predicted"]["advantage_basis"] == "scoring_rate"
+        assert spin["predicted"]["expected_strike_rate"] < spin["context_baseline"]["strike_rate"]
 
     def test_shrinkage_grows_with_sample(self, mu):
         # same batter, opponents with very different head-to-head volumes
@@ -404,8 +424,16 @@ class TestImpact:
             assert 0 <= x["expected_wicket_prob"] <= 1
             assert 2 < x["expected_over_runs"] < 20
             assert x["tactical_rationale"]
+            assert x["display_name"] in x["tactical_rationale"]
         bum = next(x for x in recs if x["bowler_id"] == BUMRAH)
         assert bum["historical_h2h_balls"] >= 60
+
+    def test_broadcast_names_on_impact_leaderboards_and_detail(self, im):
+        for role in ("batting", "bowling"):
+            rows = im.get_leaderboard(role, limit=20)
+            assert rows and all(row["display_name"] for row in rows)
+        player = im.get_player_impact(BUMRAH)
+        assert player["display_name"] == player["bowling"]["display_name"] == "Jasprit Bumrah"
 
     def test_recommend_bowlers_validation(self, im, mu, wp):
         with pytest.raises(ValueError):
@@ -452,6 +480,20 @@ def _check_schema(r):
 
 
 class TestClaimVerifier:
+    @pytest.mark.parametrize(("claim", "phase", "hypothesis"), [
+        ("Is Kohli slow in the middle overs?", "Middle", "negative"),
+        ("Is Kohli fast in the powerplay?", "Powerplay", "positive"),
+        ("Is Kohli explosive in the death overs?", "Death", "positive"),
+    ])
+    def test_batting_rate_questions_use_the_named_phase(self, cv, claim, phase, hypothesis):
+        result = cv.verify_claim(claim)
+        intent = result["parsed_intent"]
+        assert intent["claim_type"] == "player_in_phase"
+        assert intent["entities"]["phase"] == phase
+        assert intent["hypothesis"] == hypothesis
+        assert result["statistics"]["sample_size"] > 100
+        assert not result.get("unmatched")
+
     @pytest.mark.parametrize("kind,claim", list(ARCHETYPE_CLAIMS.items()))
     def test_archetypes(self, cv, kind, claim):
         r = cv.verify_claim(claim)
@@ -478,7 +520,7 @@ class TestClaimVerifier:
         assert cv.parse(text)["ground"].startswith(ground)
 
     @pytest.mark.parametrize("text,bt", [
-        ("Kohli struggles against SLA", "Left-arm Orthodox"), ("Kohli vs left arm spin", "Left-arm Orthodox"),
+        ("Kohli struggles against SLA", "Left-arm Orthodox"), ("Kohli vs left arm spin", "Left-arm Spin"),
         ("Rohit vs leggies", "Leg-spin"), ("Gill vs offie", "Off-spin"), ("Pant vs chinaman", "Left-arm Wrist-spin"),
         ("Pant vs left arm wrist spin", "Left-arm Wrist-spin"), ("Gayle destroys pace", "Pace"),
         ("Dhoni struggles against seam", "Pace"), ("Kohli vs spin", "Spin"),
@@ -538,9 +580,14 @@ class TestClaimVerifier:
         assert d["parsed_intent"]["claim_type"] == "player_innings_split"
         assert d["parsed_intent"]["entities"]["innings"] == 2
         assert d["primary_metric"]["label"] == "Economy" and d["statistics"]["sample_unit"] == "balls"
-        b = cv.d[(cv.d.bowler_id == BUMRAH) & (cv.d.innings == 2)]
-        assert d["statistics"]["sample_size"] == int(b.is_legal_ball.sum())
-        assert d["primary_metric"]["actual"] == pytest.approx(6 * b.bowler_runs.sum() / b.is_legal_ball.sum(), abs=0.006)
+        bowling = cv.bowl[cv.bowl.bowler_id == BUMRAH]
+        first, second = bowling[bowling.innings == 1], bowling[bowling.innings == 2]
+        strata = ["season", "phase"]
+        matches = first.groupby(strata, observed=True).match_id.nunique()
+        supported = second.join(matches[matches >= 2].rename("reference_matches"), on=strata, how="inner")
+        assert d["statistics"]["total_n"] == len(second)
+        assert d["statistics"]["sample_size"] == len(supported)
+        assert d["primary_metric"]["actual"] == pytest.approx(6 * supported.brun.mean(), abs=0.006)
         named = cv.verify_claim("Bumrah is better in the second innings")
         assert named["headline"] == d["headline"]
         for text in ("Bumrah is better when chasing", "Bumrah is better bowling first"):
@@ -733,7 +780,7 @@ class TestClaimVerifier:
             NA, XA = W @ table(in_a, np.ones(len(v))), W @ table(in_a, v)
             NB, YB = W @ table(~in_a, np.ones(len(v))), W @ table(~in_a, v)
             used = np.where((NB >= 2) & (NA > 0), NA, 0.0)
-            gap = XA.sum(1) / NA.sum(1) - (used * YB / np.maximum(NB, 1)).sum(1) / used.sum(1)
+            gap = (np.where(used > 0, XA, 0).sum(1) - (used * YB / np.maximum(NB, 1)).sum(1)) / used.sum(1)
             assert (c.a - c.b) / c.z == pytest.approx(gap.std(ddof=1), rel=0.15), claim
 
     def test_economy_is_runs_per_legal_ball(self, cv):
@@ -760,11 +807,14 @@ class TestClaimVerifier:
         mine, rest = death[death.bowler_id == pid], death[death.bowler_id != pid]
         econ = lambda x: 6 * x.brun.sum() / x.is_legal_ball.sum()
         assert r["primary_metric"]["actual"] == pytest.approx(econ(mine), abs=0.006)
-        # the league figure is matched to his seasons, each season weighted by the legal balls he bowled in it
-        w = mine[mine.is_legal_ball].groupby("season").size()
-        per = rest.groupby("season").apply(econ, include_groups=False).reindex(w.index)
-        assert r["primary_metric"]["baseline"] == pytest.approx((per * w).sum() / w.sum(), abs=0.006)
-        assert r["statistics"]["sample_size"] == mine.is_legal_ball.sum()
+        # Opposing batting position and exact over matter even within the death overs.
+        strata = ["over_num", "order_bracket", "season"]
+        folded = cv.bowl[cv.bowl.phase == "Death"]
+        own, peers = folded[folded.bowler_id == pid], folded[folded.bowler_id != pid]
+        ref = peers.groupby(strata, observed=True).agg(rpb=("brun", "mean"), matches=("match_id", "nunique"))
+        supported = own.join(ref[ref.matches >= 2], on=strata, how="inner")
+        assert r["primary_metric"]["baseline"] == pytest.approx(6 * supported.rpb.mean(), abs=0.006)
+        assert r["statistics"]["sample_size"] == len(supported)
 
     def test_every_dismissal_rides_on_a_ball_the_batter_faced(self, cv):
         """A batting average divides by every way of getting out, and about one dismissal in 24 is not on a
@@ -997,8 +1047,18 @@ class TestClaimVerifier:
         B = pd.DataFrame({"v": [1.0, 3.0, 10.0, 20.0, 100.0, 100.0], "phase": ["P", "P", "D", "D", "M", "M"]})
         assert _Cmp(A, B, "v", ["phase"]).b == pytest.approx(0.75 * 2 + 0.25 * 15)
         assert _Cmp(A, B, "v", None).b == pytest.approx(B.v.mean())
-        # a stratum with a single baseline row has no spread to measure and is dropped
-        assert _Cmp(A, B.drop(index=3), "v", ["phase"]).b == pytest.approx(2.0)
+        # A stratum with a single reference row is dropped from both sides.
+        c = _Cmp(A, B.drop(index=3), "v", ["phase"])
+        assert (c.a, c.b, c.covered_n, c.total_n) == (2.0, 2.0, 3, 4)
+
+    def test_stratified_reference_needs_two_matches(self):
+        a = pd.DataFrame({"v": [1, 2, 8, 9], "phase": ["P", "P", "D", "D"], "mcode": [0, 1, 0, 1]})
+        b = pd.DataFrame({"v": [2, 3, 10, 10], "phase": ["P", "P", "D", "D"], "mcode": [2, 3, 2, 2]})
+        c = _Cmp(a, b, "v", ["phase"])
+        assert (c.a, c.b, c.covered_n, c.total_n) == (1.5, 2.5, 2, 4)
+        empty = _Cmp(a[a.phase == "D"], b, "v", ["phase"])
+        assert empty.covered_n == 0 and empty.total_n == 2
+        assert np.isnan(empty.a) and np.isnan(empty.b)
 
     def test_matched_gap_ignores_spread_between_strata(self):
         """A row is judged against the baseline for its own stratum. Here every powerplay ball is 0 and
@@ -1096,10 +1156,18 @@ class TestClaimVerifier:
 
     def test_featured_claims(self, cv):
         f = cv.get_featured_claims()
-        assert 10 <= len(f) <= 12
-        kinds = {r["parsed_intent"]["claim_type"] for r in f}
-        assert len(kinds) >= 10
+        assert len(f) == len(cv.FEATURED) == 12
+        assert [r["claim"] for r in f] == cv.FEATURED
         for r in f:
             _check_schema(r)
-        assert len({r["verdict"] for r in f}) >= 3  # a mix, not a rubber stamp
+        assert {"CONFIRMED", "PARTIALLY TRUE", "UNPROVEN"} <= {r["verdict"] for r in f}
         assert cv.get_featured_claims() is f  # cached
+
+    def test_featured_v2_artifact_matches_live_verifier(self, cv, monkeypatch):
+        from api.db import clean
+        from models import jev_router
+
+        monkeypatch.setattr(jev_router, "jev_enabled", lambda: False)
+        payload = json.loads((DEFAULT_MODEL_DIR / "featured_claims.json").read_text(encoding="utf-8"))
+        assert payload["schema_version"] == FEATURED_SCHEMA_VERSION == 2
+        assert payload["claims"] == clean([cv.verify_claim(claim) for claim in cv.FEATURED])

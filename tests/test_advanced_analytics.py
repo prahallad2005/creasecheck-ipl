@@ -234,16 +234,24 @@ def test_left_right_summary_covers_all_requested_segments(bowling):
 
 def test_left_right_standardization_uses_overlap_and_lr_phase_weights():
     rows = [
-        ("m1", 2020, "Powerplay", "LR", 4), ("m1", 2020, "Powerplay", "RR", 3),
-        ("m2", 2020, "Middle", "LR", 1), ("m2", 2020, "Middle", "LL", 0),
-        ("m3", 2020, "Middle", "LR", 0), ("m4", 2021, "Powerplay", "LR", 6),
+        ("m1", 2020, "Powerplay", "LR", "Right-hand", "Right-arm Pace", 4),
+        ("m1", 2020, "Powerplay", "RR", "Right-hand", "Right-arm Pace", 3),
+        ("m2", 2020, "Powerplay", "RR", "Right-hand", "Right-arm Pace", 3),
+        ("m2", 2020, "Middle", "LR", "Left-hand", "Off-spin", 1),
+        ("m3", 2020, "Middle", "LR", "Left-hand", "Off-spin", 0),
+        ("m2", 2020, "Middle", "LL", "Left-hand", "Off-spin", 0),
+        ("m3", 2020, "Middle", "LL", "Left-hand", "Off-spin", 0),
+        ("m3", 2020, "Middle", "RR", "Right-hand", "Off-spin", 6),
+        ("m3", 2020, "Middle", "LL", "Left-hand", "Leg-spin", 6),
+        ("m4", 2021, "Powerplay", "LR", "Right-hand", "Right-arm Pace", 6),
     ]
-    balls = pd.DataFrame(rows, columns=["match_id", "season", "phase", "hand_pair", "runs_batter"])
+    balls = pd.DataFrame(rows, columns=["match_id", "season", "phase", "hand_pair", "batter_hand", "bowling_type", "runs_batter"])
+    balls["mcode"] = pd.factorize(balls.match_id)[0]
     balls["combo"] = np.where(balls.hand_pair == "LR", "Left-Right", "Same-Hand")
     balls["is_boundary"], balls["dot"], balls["batter_out"] = False, False, False
     result = _matched_comparison(balls)
     assert result["left_right"]["balls"] == 4
-    assert result["matched_left_right_balls"] == 3 and result["matched_same_hand_balls"] == 2
+    assert result["matched_left_right_balls"] == 3 and result["matched_same_hand_balls"] == 4
     assert result["match_clusters"] == 3
     assert result["matched_baseline_sr"] == 100
     assert result["delta_sr"] == pytest.approx(200 / 3, abs=0.0001)

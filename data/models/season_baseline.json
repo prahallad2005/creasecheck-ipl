@@ -1,8 +1,10 @@
 {
-  "schema_version": 1,
+  "schema_version": 3,
   "data_through": "2026-05-31",
-  "rosters_sha256": "1966be127eaf6059fef704ac379b8f028595bbf13016da2d05ea803d2dd2e8e1",
+  "rosters_sha256": "e81ba3988b55fafb6255b77c7774cb95bcb6114590f56aafb205f5e2a99aa778",
   "simulation": {
+    "squad_season": 2026,
+    "roster_context": "IPL 2026 Complete Squads",
     "n_seasons": 300,
     "era": "impact_sub",
     "seed": 42,
@@ -11,900 +13,1450 @@
     "overrides_applied": null,
     "standings": [
       {
-        "team": "Royal Challengers Bengaluru",
-        "home_venue": "M. Chinnaswamy Stadium, Bengaluru",
-        "avg_wins": 7.263333,
-        "avg_points": 14.933333,
-        "avg_nrr": 0.160841,
-        "playoff_prob": 0.54,
-        "top2_prob": 0.26,
-        "final_prob": 0.2866666666666667,
-        "title_prob": 0.16333333333333333,
+        "team": "Sunrisers Hyderabad",
+        "home_venue": "Rajiv Gandhi International Stadium, Hyderabad",
+        "avg_wins": 7.343333,
+        "avg_points": 14.896667,
+        "avg_nrr": 0.151929,
+        "playoff_prob": 0.48333333333333334,
+        "top2_prob": 0.2833333333333333,
+        "final_prob": 0.2966666666666667,
+        "title_prob": 0.18,
         "key_xi": [
           {
-            "player_id": "ba607b88",
-            "full_name": "Virat Kohli",
-            "role": "Batter"
+            "player_id": "f29185a1",
+            "full_name": "Abhishek Sharma",
+            "display_name": "Abhishek Sharma",
+            "role": "Batter",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 1,
+            "has_ipl_history": true
           },
           {
-            "player_id": "2c25d4f5",
-            "full_name": "Devdutt Padikkal",
-            "role": "Batter"
+            "player_id": "12b610c2",
+            "full_name": "Travis Head",
+            "display_name": "Travis Head",
+            "role": "Batter",
+            "is_overseas": true,
+            "is_keeper": false,
+            "natural_batting_position": 2,
+            "has_ipl_history": true
           },
           {
-            "player_id": "c740ea83",
-            "full_name": "Rajat Manohar Patidar",
-            "role": "Batter"
+            "player_id": "752f7486",
+            "full_name": "Ishan Kishan",
+            "display_name": "Ishan Kishan",
+            "role": "Batter",
+            "is_overseas": false,
+            "is_keeper": true,
+            "natural_batting_position": 3,
+            "has_ipl_history": true
           },
           {
-            "player_id": "5b8c830e",
-            "full_name": "Krunal Himanshu Pandya",
-            "role": "All-Rounder"
+            "player_id": "235c2bb6",
+            "full_name": "Heinrich Klaasen",
+            "display_name": "Heinrich Klaasen",
+            "role": "Batter",
+            "is_overseas": true,
+            "is_keeper": true,
+            "natural_batting_position": 4,
+            "has_ipl_history": true
           },
           {
-            "player_id": "800d2d97",
-            "full_name": "Jitesh Mohan Sharma",
-            "role": "Batter"
+            "player_id": "aad0c365",
+            "full_name": "Nitish Kumar Reddy",
+            "display_name": "Nitish Kumar Reddy",
+            "role": "All-Rounder",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 5,
+            "has_ipl_history": true
           },
           {
-            "player_id": "f1f99156",
-            "full_name": "Timothy Hays David",
-            "role": "Batter"
+            "player_id": "d7423da1",
+            "full_name": "Salil Arora",
+            "display_name": "Salil Arora",
+            "role": "Batter",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 6,
+            "has_ipl_history": true
           },
           {
-            "player_id": "03806cf8",
-            "full_name": "Josh Reginald Hazlewood",
-            "role": "Bowler"
+            "player_id": "a3b0600d",
+            "full_name": "Aniket Verma",
+            "display_name": "Aniket Verma",
+            "role": "Batter",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 6,
+            "has_ipl_history": true
           },
           {
-            "player_id": "c5aef772",
-            "full_name": "Romario Shepherd",
-            "role": "All-Rounder"
+            "player_id": "ded9240e",
+            "full_name": "Pat Cummins",
+            "display_name": "Pat Cummins",
+            "role": "Bowler",
+            "is_overseas": true,
+            "is_keeper": false,
+            "natural_batting_position": 8,
+            "has_ipl_history": true
           },
           {
-            "player_id": "2e81a32d",
-            "full_name": "Bhuvneshwar Kumar Singh",
-            "role": "Bowler"
+            "player_id": "7b44eb3e",
+            "full_name": "Shivang Kumar",
+            "display_name": "Shivang Kumar",
+            "role": "Bowler",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 9,
+            "has_ipl_history": true
           },
           {
-            "player_id": "b8527c3d",
-            "full_name": "Rasikh Salam Dar",
-            "role": "Bowler"
+            "player_id": "5750bcb4",
+            "full_name": "Eshan Malinga",
+            "display_name": "Eshan Malinga",
+            "role": "Bowler",
+            "is_overseas": true,
+            "is_keeper": false,
+            "natural_batting_position": 11,
+            "has_ipl_history": true
           },
           {
-            "player_id": "9440ef41",
-            "full_name": "Suyash Sharma",
-            "role": "Bowler"
+            "player_id": "280fff14",
+            "full_name": "Sakib Hussain",
+            "display_name": "Sakib Hussain",
+            "role": "Bowler",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 11,
+            "has_ipl_history": true
           }
         ]
       },
       {
         "team": "Mumbai Indians",
         "home_venue": "Wankhede Stadium, Mumbai",
-        "avg_wins": 7.23,
-        "avg_points": 14.823333,
-        "avg_nrr": 0.144031,
-        "playoff_prob": 0.47333333333333333,
-        "top2_prob": 0.2733333333333333,
-        "final_prob": 0.27666666666666667,
-        "title_prob": 0.15333333333333332,
+        "avg_wins": 7.22,
+        "avg_points": 14.7,
+        "avg_nrr": 0.141886,
+        "playoff_prob": 0.4666666666666667,
+        "top2_prob": 0.27,
+        "final_prob": 0.27,
+        "title_prob": 0.14333333333333334,
         "key_xi": [
           {
             "player_id": "e66732f8",
-            "full_name": "Ryan David Rickelton",
-            "role": "Batter"
+            "full_name": "Ryan Rickelton",
+            "display_name": "Ryan Rickelton",
+            "role": "Batter",
+            "is_overseas": true,
+            "is_keeper": true,
+            "natural_batting_position": 1,
+            "has_ipl_history": true
           },
           {
             "player_id": "740742ef",
-            "full_name": "Rohit Gurunath Sharma",
-            "role": "Batter"
-          },
-          {
-            "player_id": "9caf69a1",
-            "full_name": "William George Jacks",
-            "role": "Batter"
-          },
-          {
-            "player_id": "271f83cd",
-            "full_name": "Suryakumar Ashok Yadav",
-            "role": "Batter"
-          },
-          {
-            "player_id": "b0482a1d",
-            "full_name": "Namboori Thakur Tilak Varma",
-            "role": "All-Rounder"
+            "full_name": "Rohit Sharma",
+            "display_name": "Rohit Sharma",
+            "role": "Batter",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 2,
+            "has_ipl_history": true
           },
           {
             "player_id": "fffa744b",
             "full_name": "Naman Dhir",
-            "role": "Batter"
+            "display_name": "Naman Dhir",
+            "role": "Batter",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 4,
+            "has_ipl_history": true
+          },
+          {
+            "player_id": "271f83cd",
+            "full_name": "Suryakumar Yadav",
+            "display_name": "Suryakumar Yadav",
+            "role": "Batter",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 4,
+            "has_ipl_history": true
+          },
+          {
+            "player_id": "b0482a1d",
+            "full_name": "Tilak Varma",
+            "display_name": "Tilak Varma",
+            "role": "Batter",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 5,
+            "has_ipl_history": true
           },
           {
             "player_id": "dbe50b21",
-            "full_name": "Hardik Himanshu Pandya",
-            "role": "All-Rounder"
+            "full_name": "Hardik Pandya",
+            "display_name": "Hardik Pandya",
+            "role": "All-Rounder",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 6,
+            "has_ipl_history": true
+          },
+          {
+            "player_id": "9caf69a1",
+            "full_name": "Will Jacks",
+            "display_name": "Will Jacks",
+            "role": "All-Rounder",
+            "is_overseas": true,
+            "is_keeper": false,
+            "natural_batting_position": 6,
+            "has_ipl_history": true
           },
           {
             "player_id": "23eeb873",
-            "full_name": "Deepak Lokandersingh Chahar",
-            "role": "Bowler"
-          },
-          {
-            "player_id": "462411b3",
-            "full_name": "Jasprit Jasbirsingh Bumrah",
-            "role": "Bowler"
-          },
-          {
-            "player_id": "9ca68676",
-            "full_name": "AM Ghazanfar",
-            "role": "Bowler"
+            "full_name": "Deepak Chahar",
+            "display_name": "Deepak Chahar",
+            "role": "Bowler",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 9,
+            "has_ipl_history": true
           },
           {
             "player_id": "a818c1be",
-            "full_name": "Trent Alexander Boult",
-            "role": "Bowler"
-          }
-        ]
-      },
-      {
-        "team": "Sunrisers Hyderabad",
-        "home_venue": "Rajiv Gandhi International Stadium, Hyderabad",
-        "avg_wins": 7.52,
-        "avg_points": 15.38,
-        "avg_nrr": 0.168842,
-        "playoff_prob": 0.54,
-        "top2_prob": 0.3333333333333333,
-        "final_prob": 0.29333333333333333,
-        "title_prob": 0.15,
-        "key_xi": [
-          {
-            "player_id": "f29185a1",
-            "full_name": "Abhishek Sharma",
-            "role": "All-Rounder"
+            "full_name": "Trent Boult",
+            "display_name": "Trent Boult",
+            "role": "Bowler",
+            "is_overseas": true,
+            "is_keeper": false,
+            "natural_batting_position": 10,
+            "has_ipl_history": true
           },
           {
-            "player_id": "12b610c2",
-            "full_name": "Travis Michael Head",
-            "role": "Batter"
+            "player_id": "462411b3",
+            "full_name": "Jasprit Bumrah",
+            "display_name": "Jasprit Bumrah",
+            "role": "Bowler",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 11,
+            "has_ipl_history": true
           },
           {
-            "player_id": "752f7486",
-            "full_name": "Ishan Pranav Kumar Pandey Kishan",
-            "role": "Batter"
-          },
-          {
-            "player_id": "235c2bb6",
-            "full_name": "Heinrich Klaasen",
-            "role": "Batter"
-          },
-          {
-            "player_id": "aad0c365",
-            "full_name": "Kaki Nitish Kumar Reddy",
-            "role": "All-Rounder"
-          },
-          {
-            "player_id": "a3b0600d",
-            "full_name": "Aniket Umashankar Verma",
-            "role": "Batter"
-          },
-          {
-            "player_id": "5750bcb4",
-            "full_name": "Kiribathgala Kankanamalage Eshan Malinga Dharmasena",
-            "role": "Bowler"
-          },
-          {
-            "player_id": "d7423da1",
-            "full_name": "Salil Arora",
-            "role": "Batter"
-          },
-          {
-            "player_id": "ded9240e",
-            "full_name": "Patrick James Cummins",
-            "role": "Bowler"
-          },
-          {
-            "player_id": "7b44eb3e",
-            "full_name": "Shivang Kumar",
-            "role": "Bowler"
-          },
-          {
-            "player_id": "280fff14",
-            "full_name": "Sakib Hussain",
-            "role": "Bowler"
-          }
-        ]
-      },
-      {
-        "team": "Rajasthan Royals",
-        "home_venue": "Sawai Mansingh Stadium, Jaipur",
-        "avg_wins": 7.266667,
-        "avg_points": 14.903333,
-        "avg_nrr": 0.139567,
-        "playoff_prob": 0.5066666666666667,
-        "top2_prob": 0.24333333333333335,
-        "final_prob": 0.23666666666666666,
-        "title_prob": 0.10666666666666667,
-        "key_xi": [
-          {
-            "player_id": "6c19c6e5",
-            "full_name": "Yashasvi Bhupendra Kumar Jaiswal",
-            "role": "Batter"
-          },
-          {
-            "player_id": "470f446b",
-            "full_name": "Vaibhav Suryavanshi",
-            "role": "Batter"
-          },
-          {
-            "player_id": "bcf325d2",
-            "full_name": "Dhruv Chand Jurel",
-            "role": "Batter"
-          },
-          {
-            "player_id": "04a418e8",
-            "full_name": "Riyan Parag",
-            "role": "Batter"
-          },
-          {
-            "player_id": "fe93fd9d",
-            "full_name": "Ravindrasinh Anirudhsinh Jadeja",
-            "role": "All-Rounder"
-          },
-          {
-            "player_id": "48a1d7b7",
-            "full_name": "Shimron Odilon Hetmyer",
-            "role": "Batter"
-          },
-          {
-            "player_id": "f0af99a7",
-            "full_name": "Donovan Ferreira",
-            "role": "All-Rounder"
-          },
-          {
-            "player_id": "133bbd61",
-            "full_name": "Brijesh Sharma",
-            "role": "Bowler"
-          },
-          {
-            "player_id": "46a9bea1",
-            "full_name": "Tushar Uday Deshpande",
-            "role": "Bowler"
-          },
-          {
-            "player_id": "465aa633",
-            "full_name": "Nandre Burger",
-            "role": "All-Rounder"
-          },
-          {
-            "player_id": "5574750c",
-            "full_name": "Jofra Chioke Archer",
-            "role": "Bowler"
+            "player_id": "9ca68676",
+            "full_name": "Allah Ghazanfar",
+            "display_name": "Allah Ghazanfar",
+            "role": "Bowler",
+            "is_overseas": true,
+            "is_keeper": false,
+            "natural_batting_position": 11,
+            "has_ipl_history": true
           }
         ]
       },
       {
         "team": "Delhi Capitals",
         "home_venue": "Arun Jaitley Stadium, Delhi",
-        "avg_wins": 6.92,
-        "avg_points": 14.196667,
-        "avg_nrr": 0.056364,
-        "playoff_prob": 0.41,
-        "top2_prob": 0.23,
-        "final_prob": 0.21666666666666667,
-        "title_prob": 0.10666666666666667,
+        "avg_wins": 7.163333,
+        "avg_points": 14.543333,
+        "avg_nrr": 0.139278,
+        "playoff_prob": 0.4266666666666667,
+        "top2_prob": 0.22,
+        "final_prob": 0.20666666666666667,
+        "title_prob": 0.11333333333333333,
         "key_xi": [
           {
             "player_id": "8ee36b18",
-            "full_name": "Pathum Nissanka Silva",
-            "role": "Batter"
+            "full_name": "Pathum Nissanka",
+            "display_name": "Pathum Nissanka",
+            "role": "Batter",
+            "is_overseas": true,
+            "is_keeper": false,
+            "natural_batting_position": 1,
+            "has_ipl_history": true
           },
           {
             "player_id": "b17e2f24",
-            "full_name": "Kannaur Lokesh Rahul",
-            "role": "Batter"
+            "full_name": "KL Rahul",
+            "display_name": "KL Rahul",
+            "role": "Batter",
+            "is_overseas": false,
+            "is_keeper": true,
+            "natural_batting_position": 2,
+            "has_ipl_history": true
           },
           {
             "player_id": "f89d3b11",
             "full_name": "Sameer Rizvi",
-            "role": "Batter"
-          },
-          {
-            "player_id": "2e171977",
-            "full_name": "Axar Rajeshbhai Patel",
-            "role": "All-Rounder"
+            "display_name": "Sameer Rizvi",
+            "role": "Batter",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 4,
+            "has_ipl_history": true
           },
           {
             "player_id": "d67d5f00",
-            "full_name": "David Andrew Miller",
-            "role": "Batter"
+            "full_name": "David Miller",
+            "display_name": "David Miller",
+            "role": "Batter",
+            "is_overseas": true,
+            "is_keeper": false,
+            "natural_batting_position": 5,
+            "has_ipl_history": true
+          },
+          {
+            "player_id": "2e171977",
+            "full_name": "Axar Patel",
+            "display_name": "Axar Patel",
+            "role": "All-Rounder",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 5,
+            "has_ipl_history": true
           },
           {
             "player_id": "85b3fab2",
             "full_name": "Tristan Stubbs",
-            "role": "Batter"
+            "display_name": "Tristan Stubbs",
+            "role": "Batter",
+            "is_overseas": true,
+            "is_keeper": true,
+            "natural_batting_position": 6,
+            "has_ipl_history": true
           },
           {
             "player_id": "84d9c311",
-            "full_name": "Ashutosh Rambabu Sharma",
-            "role": "Batter"
+            "full_name": "Ashutosh Sharma",
+            "display_name": "Ashutosh Sharma",
+            "role": "Batter",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 7,
+            "has_ipl_history": true
           },
           {
             "player_id": "8d2c70ad",
             "full_name": "Kuldeep Yadav",
-            "role": "Bowler"
-          },
-          {
-            "player_id": "ce794613",
-            "full_name": "Thangarasu Natarajan",
-            "role": "Bowler"
+            "display_name": "Kuldeep Yadav",
+            "role": "Bowler",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 9,
+            "has_ipl_history": true
           },
           {
             "player_id": "f834dcfc",
-            "full_name": "Lungisani True-man Ngidi",
-            "role": "Bowler"
+            "full_name": "Lungi Ngidi",
+            "display_name": "Lungi Ngidi",
+            "role": "Bowler",
+            "is_overseas": true,
+            "is_keeper": false,
+            "natural_batting_position": 10,
+            "has_ipl_history": true
+          },
+          {
+            "player_id": "ce794613",
+            "full_name": "T Natarajan",
+            "display_name": "T Natarajan",
+            "role": "Bowler",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 11,
+            "has_ipl_history": true
           },
           {
             "player_id": "2cffab74",
             "full_name": "Mukesh Kumar",
-            "role": "Bowler"
+            "display_name": "Mukesh Kumar",
+            "role": "Bowler",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 11,
+            "has_ipl_history": true
+          }
+        ]
+      },
+      {
+        "team": "Rajasthan Royals",
+        "home_venue": "Sawai Mansingh Stadium, Jaipur",
+        "avg_wins": 7.0,
+        "avg_points": 14.233333,
+        "avg_nrr": 0.059061,
+        "playoff_prob": 0.43666666666666665,
+        "top2_prob": 0.19666666666666666,
+        "final_prob": 0.18666666666666668,
+        "title_prob": 0.11333333333333333,
+        "key_xi": [
+          {
+            "player_id": "6c19c6e5",
+            "full_name": "Yashasvi Jaiswal",
+            "display_name": "Yashasvi Jaiswal",
+            "role": "Batter",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 1,
+            "has_ipl_history": true
+          },
+          {
+            "player_id": "470f446b",
+            "full_name": "Vaibhav Suryavanshi",
+            "display_name": "Vaibhav Suryavanshi",
+            "role": "Batter",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 2,
+            "has_ipl_history": true
+          },
+          {
+            "player_id": "bcf325d2",
+            "full_name": "Dhruv Jurel",
+            "display_name": "Dhruv Jurel",
+            "role": "Batter",
+            "is_overseas": false,
+            "is_keeper": true,
+            "natural_batting_position": 3,
+            "has_ipl_history": true
+          },
+          {
+            "player_id": "04a418e8",
+            "full_name": "Riyan Parag",
+            "display_name": "Riyan Parag",
+            "role": "Batter",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 4,
+            "has_ipl_history": true
+          },
+          {
+            "player_id": "48a1d7b7",
+            "full_name": "Shimron Hetmyer",
+            "display_name": "Shimron Hetmyer",
+            "role": "Batter",
+            "is_overseas": true,
+            "is_keeper": false,
+            "natural_batting_position": 5,
+            "has_ipl_history": true
+          },
+          {
+            "player_id": "f0af99a7",
+            "full_name": "Donovan Ferreira",
+            "display_name": "Donovan Ferreira",
+            "role": "Batter",
+            "is_overseas": true,
+            "is_keeper": false,
+            "natural_batting_position": 6,
+            "has_ipl_history": true
+          },
+          {
+            "player_id": "fe93fd9d",
+            "full_name": "Ravindra Jadeja",
+            "display_name": "Ravindra Jadeja",
+            "role": "All-Rounder",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 6,
+            "has_ipl_history": true
+          },
+          {
+            "player_id": "5574750c",
+            "full_name": "Jofra Archer",
+            "display_name": "Jofra Archer",
+            "role": "Bowler",
+            "is_overseas": true,
+            "is_keeper": false,
+            "natural_batting_position": 8,
+            "has_ipl_history": true
+          },
+          {
+            "player_id": "46a9bea1",
+            "full_name": "Tushar Deshpande",
+            "display_name": "Tushar Deshpande",
+            "role": "Bowler",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 10,
+            "has_ipl_history": true
+          },
+          {
+            "player_id": "465aa633",
+            "full_name": "Nandre Burger",
+            "display_name": "Nandre Burger",
+            "role": "Bowler",
+            "is_overseas": true,
+            "is_keeper": false,
+            "natural_batting_position": 10,
+            "has_ipl_history": true
+          },
+          {
+            "player_id": "133bbd61",
+            "full_name": "Brijesh Sharma",
+            "display_name": "Brijesh Sharma",
+            "role": "Bowler",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 10,
+            "has_ipl_history": true
           }
         ]
       },
       {
         "team": "Gujarat Titans",
         "home_venue": "Narendra Modi Stadium, Ahmedabad",
-        "avg_wins": 6.47,
-        "avg_points": 13.343333,
-        "avg_nrr": -0.090189,
-        "playoff_prob": 0.30666666666666664,
-        "top2_prob": 0.13333333333333333,
-        "final_prob": 0.15333333333333332,
-        "title_prob": 0.08,
+        "avg_wins": 7.046667,
+        "avg_points": 14.356667,
+        "avg_nrr": 0.013668,
+        "playoff_prob": 0.42,
+        "top2_prob": 0.22333333333333333,
+        "final_prob": 0.21666666666666667,
+        "title_prob": 0.1,
         "key_xi": [
           {
             "player_id": "d5130a30",
-            "full_name": "Bhardwaj Sai Sudharsan",
-            "role": "Batter"
+            "full_name": "Sai Sudharsan",
+            "display_name": "Sai Sudharsan",
+            "role": "Batter",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 1,
+            "has_ipl_history": true
           },
           {
             "player_id": "b4b99816",
             "full_name": "Shubman Gill",
-            "role": "Batter"
+            "display_name": "Shubman Gill",
+            "role": "Batter",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 2,
+            "has_ipl_history": true
           },
           {
             "player_id": "99b75528",
-            "full_name": "Joseph Charles Buttler",
-            "role": "Batter"
+            "full_name": "Jos Buttler",
+            "display_name": "Jos Buttler",
+            "role": "Batter",
+            "is_overseas": true,
+            "is_keeper": true,
+            "natural_batting_position": 3,
+            "has_ipl_history": true
           },
           {
             "player_id": "f19ccfad",
             "full_name": "Washington Sundar",
-            "role": "All-Rounder"
-          },
-          {
-            "player_id": "2f49c897",
-            "full_name": "Mohammed Siraj",
-            "role": "Bowler"
-          },
-          {
-            "player_id": "0f721006",
-            "full_name": "Jason Omar Holder",
-            "role": "All-Rounder"
-          },
-          {
-            "player_id": "e62dd25d",
-            "full_name": "Kagiso Rabada",
-            "role": "Bowler"
+            "display_name": "Washington Sundar",
+            "role": "Batter",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 4,
+            "has_ipl_history": true
           },
           {
             "player_id": "39a2dfa8",
             "full_name": "Rahul Tewatia",
-            "role": "All-Rounder"
+            "display_name": "Rahul Tewatia",
+            "role": "Batter",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 6,
+            "has_ipl_history": true
+          },
+          {
+            "player_id": "0f721006",
+            "full_name": "Jason Holder",
+            "display_name": "Jason Holder",
+            "role": "All-Rounder",
+            "is_overseas": true,
+            "is_keeper": false,
+            "natural_batting_position": 6,
+            "has_ipl_history": true
           },
           {
             "player_id": "5f547c8b",
-            "full_name": "Rashid Khan Arman",
-            "role": "All-Rounder"
-          },
-          {
-            "player_id": "85e0cf10",
-            "full_name": "Muralikrishna Prasidh Krishna",
-            "role": "Bowler"
+            "full_name": "Rashid Khan",
+            "display_name": "Rashid Khan",
+            "role": "Bowler",
+            "is_overseas": true,
+            "is_keeper": false,
+            "natural_batting_position": 8,
+            "has_ipl_history": true
           },
           {
             "player_id": "12314277",
-            "full_name": "Mohd Arshad Khan",
-            "role": "Bowler"
+            "full_name": "Arshad Khan",
+            "display_name": "Arshad Khan",
+            "role": "Bowler",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 8,
+            "has_ipl_history": true
+          },
+          {
+            "player_id": "e62dd25d",
+            "full_name": "Kagiso Rabada",
+            "display_name": "Kagiso Rabada",
+            "role": "Bowler",
+            "is_overseas": true,
+            "is_keeper": false,
+            "natural_batting_position": 9,
+            "has_ipl_history": true
+          },
+          {
+            "player_id": "2f49c897",
+            "full_name": "Mohammed Siraj",
+            "display_name": "Mohammed Siraj",
+            "role": "Bowler",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 10,
+            "has_ipl_history": true
+          },
+          {
+            "player_id": "85e0cf10",
+            "full_name": "Prasidh Krishna",
+            "display_name": "Prasidh Krishna",
+            "role": "Bowler",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 11,
+            "has_ipl_history": true
+          }
+        ]
+      },
+      {
+        "team": "Royal Challengers Bengaluru",
+        "home_venue": "M. Chinnaswamy Stadium, Bengaluru",
+        "avg_wins": 7.243333,
+        "avg_points": 14.77,
+        "avg_nrr": 0.10904,
+        "playoff_prob": 0.49333333333333335,
+        "top2_prob": 0.27,
+        "final_prob": 0.22,
+        "title_prob": 0.09666666666666666,
+        "key_xi": [
+          {
+            "player_id": "ba607b88",
+            "full_name": "Virat Kohli",
+            "display_name": "Virat Kohli",
+            "role": "Batter",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 2,
+            "has_ipl_history": true
+          },
+          {
+            "player_id": "2c25d4f5",
+            "full_name": "Devdutt Padikkal",
+            "display_name": "Devdutt Padikkal",
+            "role": "Batter",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 3,
+            "has_ipl_history": true
+          },
+          {
+            "player_id": "c740ea83",
+            "full_name": "Rajat Patidar",
+            "display_name": "Rajat Patidar",
+            "role": "Batter",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 4,
+            "has_ipl_history": true
+          },
+          {
+            "player_id": "5b8c830e",
+            "full_name": "Krunal Pandya",
+            "display_name": "Krunal Pandya",
+            "role": "All-Rounder",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 5,
+            "has_ipl_history": true
+          },
+          {
+            "player_id": "800d2d97",
+            "full_name": "Jitesh Sharma",
+            "display_name": "Jitesh Sharma",
+            "role": "Batter",
+            "is_overseas": false,
+            "is_keeper": true,
+            "natural_batting_position": 6,
+            "has_ipl_history": true
+          },
+          {
+            "player_id": "f1f99156",
+            "full_name": "Tim David",
+            "display_name": "Tim David",
+            "role": "Batter",
+            "is_overseas": true,
+            "is_keeper": false,
+            "natural_batting_position": 6,
+            "has_ipl_history": true
+          },
+          {
+            "player_id": "c5aef772",
+            "full_name": "Romario Shepherd",
+            "display_name": "Romario Shepherd",
+            "role": "All-Rounder",
+            "is_overseas": true,
+            "is_keeper": false,
+            "natural_batting_position": 8,
+            "has_ipl_history": true
+          },
+          {
+            "player_id": "b8527c3d",
+            "full_name": "Rasikh Salam",
+            "display_name": "Rasikh Salam",
+            "role": "Bowler",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 9,
+            "has_ipl_history": true
+          },
+          {
+            "player_id": "2e81a32d",
+            "full_name": "Bhuvneshwar Kumar",
+            "display_name": "Bhuvneshwar Kumar",
+            "role": "Bowler",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 10,
+            "has_ipl_history": true
+          },
+          {
+            "player_id": "9440ef41",
+            "full_name": "Suyash Sharma",
+            "display_name": "Suyash Sharma",
+            "role": "Bowler",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 11,
+            "has_ipl_history": true
+          },
+          {
+            "player_id": "03806cf8",
+            "full_name": "Josh Hazlewood",
+            "display_name": "Josh Hazlewood",
+            "role": "Bowler",
+            "is_overseas": true,
+            "is_keeper": false,
+            "natural_batting_position": 11,
+            "has_ipl_history": true
           }
         ]
       },
       {
         "team": "Chennai Super Kings",
         "home_venue": "M. A. Chidambaram Stadium, Chennai",
-        "avg_wins": 6.4,
-        "avg_points": 13.26,
-        "avg_nrr": -0.133169,
-        "playoff_prob": 0.32666666666666666,
-        "top2_prob": 0.13666666666666666,
-        "final_prob": 0.12666666666666668,
-        "title_prob": 0.07,
+        "avg_wins": 6.22,
+        "avg_points": 12.75,
+        "avg_nrr": -0.143418,
+        "playoff_prob": 0.29,
+        "top2_prob": 0.11333333333333333,
+        "final_prob": 0.14333333333333334,
+        "title_prob": 0.08333333333333333,
         "key_xi": [
           {
             "player_id": "a4cc73aa",
-            "full_name": "Sanju Viswanath Samson",
-            "role": "Batter"
+            "full_name": "Sanju Samson",
+            "display_name": "Sanju Samson",
+            "role": "Batter",
+            "is_overseas": false,
+            "is_keeper": true,
+            "natural_batting_position": 1,
+            "has_ipl_history": true
           },
           {
             "player_id": "45a43fe2",
-            "full_name": "Ruturaj Dashrat Gaikwad",
-            "role": "Batter"
+            "full_name": "Ruturaj Gaikwad",
+            "display_name": "Ruturaj Gaikwad",
+            "role": "Batter",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 2,
+            "has_ipl_history": true
           },
           {
             "player_id": "b2b4f545",
             "full_name": "Ayush Mhatre",
-            "role": "Batter"
+            "display_name": "Ayush Mhatre",
+            "role": "Batter",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 3,
+            "has_ipl_history": true
           },
           {
             "player_id": "7b679de5",
             "full_name": "Kartik Sharma",
-            "role": "Batter"
+            "display_name": "Kartik Sharma",
+            "role": "Batter",
+            "is_overseas": false,
+            "is_keeper": true,
+            "natural_batting_position": 5,
+            "has_ipl_history": true
           },
           {
             "player_id": "844e79d1",
             "full_name": "Dewald Brevis",
-            "role": "All-Rounder"
+            "display_name": "Dewald Brevis",
+            "role": "Batter",
+            "is_overseas": true,
+            "is_keeper": false,
+            "natural_batting_position": 5,
+            "has_ipl_history": true
           },
           {
             "player_id": "a4e37e47",
             "full_name": "Shivam Dube",
-            "role": "All-Rounder"
-          },
-          {
-            "player_id": "765a4731",
-            "full_name": "Mukesh Choudhary",
-            "role": "Bowler"
-          },
-          {
-            "player_id": "fcc21ace",
-            "full_name": "Anshul Kamboj",
-            "role": "All-Rounder"
+            "display_name": "Shivam Dube",
+            "role": "Batter",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 6,
+            "has_ipl_history": true
           },
           {
             "player_id": "59559bc2",
             "full_name": "Jamie Overton",
-            "role": "All-Rounder"
+            "display_name": "Jamie Overton",
+            "role": "All-Rounder",
+            "is_overseas": true,
+            "is_keeper": false,
+            "natural_batting_position": 8,
+            "has_ipl_history": true
+          },
+          {
+            "player_id": "fcc21ace",
+            "full_name": "Anshul Kamboj",
+            "display_name": "Anshul Kamboj",
+            "role": "Bowler",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 9,
+            "has_ipl_history": true
           },
           {
             "player_id": "efc04be7",
-            "full_name": "Noor Ahmad Lakanwal",
-            "role": "Bowler"
+            "full_name": "Noor Ahmad",
+            "display_name": "Noor Ahmad",
+            "role": "Bowler",
+            "is_overseas": true,
+            "is_keeper": false,
+            "natural_batting_position": 10,
+            "has_ipl_history": true
+          },
+          {
+            "player_id": "765a4731",
+            "full_name": "Mukesh Choudhary",
+            "display_name": "Mukesh Choudhary",
+            "role": "Bowler",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 10,
+            "has_ipl_history": true
           },
           {
             "player_id": "a2f46292",
-            "full_name": "Khaleel Khursheed Ahmed",
-            "role": "Bowler"
+            "full_name": "Khaleel Ahmed",
+            "display_name": "Khaleel Ahmed",
+            "role": "Bowler",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 11,
+            "has_ipl_history": true
           }
         ]
       },
       {
         "team": "Punjab Kings",
         "home_venue": "Maharaja Yadavindra Singh International Cricket Stadium, Mullanpur",
-        "avg_wins": 6.06,
-        "avg_points": 12.58,
-        "avg_nrr": -0.206781,
-        "playoff_prob": 0.27666666666666667,
-        "top2_prob": 0.11333333333333333,
-        "final_prob": 0.12333333333333334,
-        "title_prob": 0.06333333333333334,
+        "avg_wins": 6.693333,
+        "avg_points": 13.673333,
+        "avg_nrr": -0.158417,
+        "playoff_prob": 0.35,
+        "top2_prob": 0.18666666666666668,
+        "final_prob": 0.19,
+        "title_prob": 0.07666666666666666,
         "key_xi": [
           {
             "player_id": "b5797845",
             "full_name": "Priyansh Arya",
-            "role": "Batter"
+            "display_name": "Priyansh Arya",
+            "role": "Batter",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 1,
+            "has_ipl_history": true
           },
           {
             "player_id": "9418198b",
             "full_name": "Prabhsimran Singh",
-            "role": "Batter"
+            "display_name": "Prabhsimran Singh",
+            "role": "Batter",
+            "is_overseas": false,
+            "is_keeper": true,
+            "natural_batting_position": 2,
+            "has_ipl_history": true
           },
           {
             "player_id": "fe366f34",
             "full_name": "Cooper Connolly",
-            "role": "Batter"
+            "display_name": "Cooper Connolly",
+            "role": "Batter",
+            "is_overseas": true,
+            "is_keeper": false,
+            "natural_batting_position": 3,
+            "has_ipl_history": true
           },
           {
             "player_id": "85ec8e33",
-            "full_name": "Shreyas Santosh Iyer",
-            "role": "Batter"
+            "full_name": "Shreyas Iyer",
+            "display_name": "Shreyas Iyer",
+            "role": "Batter",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 4,
+            "has_ipl_history": true
           },
           {
-            "player_id": "d1a60072",
-            "full_name": "Nehal Wadhera",
-            "role": "Batter"
+            "player_id": "d9273ee7",
+            "full_name": "Marcus Stoinis",
+            "display_name": "Marcus Stoinis",
+            "role": "All-Rounder",
+            "is_overseas": true,
+            "is_keeper": false,
+            "natural_batting_position": 5,
+            "has_ipl_history": true
           },
           {
             "player_id": "26989d80",
             "full_name": "Shashank Singh",
-            "role": "All-Rounder"
-          },
-          {
-            "player_id": "d9273ee7",
-            "full_name": "Marcus Peter Stoinis",
-            "role": "All-Rounder"
+            "display_name": "Shashank Singh",
+            "role": "All-Rounder",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 6,
+            "has_ipl_history": true
           },
           {
             "player_id": "81c36ee9",
             "full_name": "Marco Jansen",
-            "role": "All-Rounder"
+            "display_name": "Marco Jansen",
+            "role": "Bowler",
+            "is_overseas": true,
+            "is_keeper": false,
+            "natural_batting_position": 8,
+            "has_ipl_history": true
           },
           {
-            "player_id": "244048f6",
-            "full_name": "Arshdeep Singh",
-            "role": "Bowler"
+            "player_id": "3b53243a",
+            "full_name": "Xavier Bartlett",
+            "display_name": "Xavier Bartlett",
+            "role": "Bowler",
+            "is_overseas": true,
+            "is_keeper": false,
+            "natural_batting_position": 9,
+            "has_ipl_history": true
           },
           {
             "player_id": "54e52590",
             "full_name": "Vijaykumar Vyshak",
-            "role": "Bowler"
+            "display_name": "Vijaykumar Vyshak",
+            "role": "Bowler",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 10,
+            "has_ipl_history": true
+          },
+          {
+            "player_id": "244048f6",
+            "full_name": "Arshdeep Singh",
+            "display_name": "Arshdeep Singh",
+            "role": "Bowler",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 11,
+            "has_ipl_history": true
           },
           {
             "player_id": "57ee1fde",
-            "full_name": "Yuzvendra Singh Chahal",
-            "role": "Bowler"
-          }
-        ]
-      },
-      {
-        "team": "Kolkata Knight Riders",
-        "home_venue": "Eden Gardens, Kolkata",
-        "avg_wins": 6.563333,
-        "avg_points": 13.453333,
-        "avg_nrr": -0.058701,
-        "playoff_prob": 0.34,
-        "top2_prob": 0.15333333333333332,
-        "final_prob": 0.15,
-        "title_prob": 0.06,
-        "key_xi": [
-          {
-            "player_id": "9d430b40",
-            "full_name": "Sunil Philip Narine",
-            "role": "All-Rounder"
-          },
-          {
-            "player_id": "bf74b130",
-            "full_name": "Finnley Hugh Allen",
-            "role": "Batter"
-          },
-          {
-            "player_id": "29e95537",
-            "full_name": "Ajinkya Madhukar Rahane",
-            "role": "Batter"
-          },
-          {
-            "player_id": "d7017798",
-            "full_name": "Angkrish Raghuvanshi",
-            "role": "Batter"
-          },
-          {
-            "player_id": "eaa76d3c",
-            "full_name": "Cameron Donald Green",
-            "role": "All-Rounder"
-          },
-          {
-            "player_id": "0a509d6b",
-            "full_name": "Rinku Khanchand Singh",
-            "role": "Batter"
-          },
-          {
-            "player_id": "be24ead0",
-            "full_name": "Ramandeep Singh",
-            "role": "Batter"
-          },
-          {
-            "player_id": "e4cdf230",
-            "full_name": "Anukul Sudhakar Roy",
-            "role": "All-Rounder"
-          },
-          {
-            "player_id": "7c3b3b78",
-            "full_name": "Vaibhav Gopal Arora",
-            "role": "Bowler"
-          },
-          {
-            "player_id": "5d2eea49",
-            "full_name": "Kartik Tyagi",
-            "role": "Bowler"
-          },
-          {
-            "player_id": "5b7ab5a9",
-            "full_name": "Varun Chakravarthy Vinod",
-            "role": "Bowler"
+            "full_name": "Yuzvendra Chahal",
+            "display_name": "Yuzvendra Chahal",
+            "role": "Bowler",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 11,
+            "has_ipl_history": true
           }
         ]
       },
       {
         "team": "Lucknow Super Giants",
         "home_venue": "BRSABV Ekana Cricket Stadium, Lucknow",
-        "avg_wins": 6.35,
-        "avg_points": 13.126667,
-        "avg_nrr": -0.176651,
-        "playoff_prob": 0.28,
-        "top2_prob": 0.12333333333333334,
-        "final_prob": 0.13666666666666666,
+        "avg_wins": 6.473333,
+        "avg_points": 13.236667,
+        "avg_nrr": -0.098653,
+        "playoff_prob": 0.33,
+        "top2_prob": 0.13666666666666666,
+        "final_prob": 0.15333333333333332,
         "title_prob": 0.04666666666666667,
         "key_xi": [
           {
             "player_id": "3d8feaf8",
-            "full_name": "Mitchell Ross Marsh",
-            "role": "All-Rounder"
-          },
-          {
-            "player_id": "6a26221c",
-            "full_name": "Aiden Kyle Markram",
-            "role": "Batter"
+            "full_name": "Mitchell Marsh",
+            "display_name": "Mitchell Marsh",
+            "role": "Batter",
+            "is_overseas": true,
+            "is_keeper": false,
+            "natural_batting_position": 1,
+            "has_ipl_history": true
           },
           {
             "player_id": "919a3be2",
-            "full_name": "Rishabh Rajendra Pant",
-            "role": "Batter"
+            "full_name": "Rishabh Pant",
+            "display_name": "Rishabh Pant",
+            "role": "Batter",
+            "is_overseas": false,
+            "is_keeper": true,
+            "natural_batting_position": 3,
+            "has_ipl_history": true
+          },
+          {
+            "player_id": "6a26221c",
+            "full_name": "Aiden Markram",
+            "display_name": "Aiden Markram",
+            "role": "Batter",
+            "is_overseas": true,
+            "is_keeper": false,
+            "natural_batting_position": 3,
+            "has_ipl_history": true
           },
           {
             "player_id": "3241e3fd",
             "full_name": "Nicholas Pooran",
-            "role": "Batter"
+            "display_name": "Nicholas Pooran",
+            "role": "Batter",
+            "is_overseas": true,
+            "is_keeper": true,
+            "natural_batting_position": 4,
+            "has_ipl_history": true
           },
           {
             "player_id": "872b03f7",
             "full_name": "Ayush Badoni",
-            "role": "Batter"
+            "display_name": "Ayush Badoni",
+            "role": "Batter",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 4,
+            "has_ipl_history": true
           },
           {
             "player_id": "8e514b4c",
-            "full_name": "Abdul Samad Farooq",
-            "role": "Batter"
+            "full_name": "Abdul Samad",
+            "display_name": "Abdul Samad",
+            "role": "Batter",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 6,
+            "has_ipl_history": true
           },
           {
             "player_id": "1c84109e",
             "full_name": "Mukul Choudhary",
-            "role": "Batter"
+            "display_name": "Mukul Choudhary",
+            "role": "Batter",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 7,
+            "has_ipl_history": true
           },
           {
             "player_id": "8cf9814c",
-            "full_name": "Mohammed Shami Ahmed",
-            "role": "Bowler"
-          },
-          {
-            "player_id": "13fc5c6d",
-            "full_name": "Digvesh Singh Rathi",
-            "role": "Bowler"
+            "full_name": "Mohammed Shami",
+            "display_name": "Mohammed Shami",
+            "role": "Bowler",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 9,
+            "has_ipl_history": true
           },
           {
             "player_id": "eef2536f",
             "full_name": "Avesh Khan",
-            "role": "Bowler"
+            "display_name": "Avesh Khan",
+            "role": "Bowler",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 10,
+            "has_ipl_history": true
           },
           {
             "player_id": "80b2fb19",
             "full_name": "Prince Yadav",
-            "role": "Bowler"
+            "display_name": "Prince Yadav",
+            "role": "Bowler",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 10,
+            "has_ipl_history": true
+          },
+          {
+            "player_id": "13fc5c6d",
+            "full_name": "Digvesh Rathi",
+            "display_name": "Digvesh Rathi",
+            "role": "Bowler",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 10,
+            "has_ipl_history": true
+          }
+        ]
+      },
+      {
+        "team": "Kolkata Knight Riders",
+        "home_venue": "Eden Gardens, Kolkata",
+        "avg_wins": 6.303333,
+        "avg_points": 12.84,
+        "avg_nrr": -0.209899,
+        "playoff_prob": 0.30333333333333334,
+        "top2_prob": 0.1,
+        "final_prob": 0.11666666666666667,
+        "title_prob": 0.04666666666666667,
+        "key_xi": [
+          {
+            "player_id": "29e95537",
+            "full_name": "Ajinkya Rahane",
+            "display_name": "Ajinkya Rahane",
+            "role": "Batter",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 1,
+            "has_ipl_history": true
+          },
+          {
+            "player_id": "4663bd23",
+            "full_name": "Tim Seifert",
+            "display_name": "Tim Seifert",
+            "role": "Batter",
+            "is_overseas": true,
+            "is_keeper": true,
+            "natural_batting_position": 1,
+            "has_ipl_history": true
+          },
+          {
+            "player_id": "bf74b130",
+            "full_name": "Finn Allen",
+            "display_name": "Finn Allen",
+            "role": "Batter",
+            "is_overseas": true,
+            "is_keeper": false,
+            "natural_batting_position": 2,
+            "has_ipl_history": true
+          },
+          {
+            "player_id": "d7017798",
+            "full_name": "Angkrish Raghuvanshi",
+            "display_name": "Angkrish Raghuvanshi",
+            "role": "Batter",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 3,
+            "has_ipl_history": true
+          },
+          {
+            "player_id": "eaa76d3c",
+            "full_name": "Cameron Green",
+            "display_name": "Cameron Green",
+            "role": "All-Rounder",
+            "is_overseas": true,
+            "is_keeper": false,
+            "natural_batting_position": 4,
+            "has_ipl_history": true
+          },
+          {
+            "player_id": "0a509d6b",
+            "full_name": "Rinku Singh",
+            "display_name": "Rinku Singh",
+            "role": "Batter",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 5,
+            "has_ipl_history": true
+          },
+          {
+            "player_id": "e4cdf230",
+            "full_name": "Anukul Roy",
+            "display_name": "Anukul Roy",
+            "role": "All-Rounder",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 8,
+            "has_ipl_history": true
+          },
+          {
+            "player_id": "9d430b40",
+            "full_name": "Sunil Narine",
+            "display_name": "Sunil Narine",
+            "role": "Bowler",
+            "is_overseas": true,
+            "is_keeper": false,
+            "natural_batting_position": 8,
+            "has_ipl_history": true
+          },
+          {
+            "player_id": "5d2eea49",
+            "full_name": "Kartik Tyagi",
+            "display_name": "Kartik Tyagi",
+            "role": "Bowler",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 9,
+            "has_ipl_history": true
+          },
+          {
+            "player_id": "5b7ab5a9",
+            "full_name": "Varun Chakravarthy",
+            "display_name": "Varun Chakravarthy",
+            "role": "Bowler",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 10,
+            "has_ipl_history": true
+          },
+          {
+            "player_id": "7c3b3b78",
+            "full_name": "Vaibhav Arora",
+            "display_name": "Vaibhav Arora",
+            "role": "Bowler",
+            "is_overseas": false,
+            "is_keeper": false,
+            "natural_batting_position": 10,
+            "has_ipl_history": true
           }
         ]
       }
     ],
     "position_probs": {
       "Chennai Super Kings": [
-        0.05,
-        0.08666666666666667,
-        0.10333333333333333,
-        0.08666666666666667,
+        0.03,
+        0.08333333333333333,
+        0.09333333333333334,
+        0.08333333333333333,
         0.11333333333333333,
-        0.11666666666666667,
-        0.10333333333333333,
-        0.09666666666666666,
-        0.13,
-        0.11333333333333333
+        0.09333333333333334,
+        0.09333333333333334,
+        0.11333333333333333,
+        0.14333333333333334,
+        0.15333333333333332
       ],
       "Delhi Capitals": [
-        0.12333333333333334,
+        0.11333333333333333,
         0.10666666666666667,
-        0.07333333333333333,
+        0.09333333333333334,
+        0.11333333333333333,
         0.10666666666666667,
-        0.09666666666666666,
-        0.10333333333333333,
-        0.10666666666666667,
-        0.10333333333333333,
-        0.06333333333333334,
-        0.11666666666666667
+        0.13666666666666666,
+        0.09333333333333334,
+        0.08666666666666667,
+        0.08,
+        0.07
       ],
       "Gujarat Titans": [
-        0.056666666666666664,
+        0.10333333333333333,
+        0.12,
+        0.12,
         0.07666666666666666,
-        0.06333333333333334,
-        0.11,
-        0.11,
-        0.12666666666666668,
-        0.10666666666666667,
-        0.1,
-        0.13666666666666666,
-        0.11333333333333333
+        0.11666666666666667,
+        0.09333333333333334,
+        0.11666666666666667,
+        0.08,
+        0.09,
+        0.08333333333333333
       ],
       "Kolkata Knight Riders": [
-        0.06666666666666667,
+        0.04666666666666667,
+        0.05333333333333334,
+        0.09666666666666666,
+        0.10666666666666667,
+        0.09666666666666666,
         0.08666666666666667,
-        0.07666666666666666,
-        0.11,
-        0.11666666666666667,
-        0.11666666666666667,
+        0.09,
         0.11333333333333333,
-        0.08333333333333333,
-        0.11666666666666667,
-        0.11333333333333333
+        0.17666666666666667,
+        0.13333333333333333
       ],
       "Lucknow Super Giants": [
-        0.07333333333333333,
-        0.05,
-        0.1,
-        0.056666666666666664,
-        0.08333333333333333,
-        0.1,
-        0.13,
-        0.16666666666666666,
-        0.11333333333333333,
-        0.12666666666666668
-      ],
-      "Mumbai Indians": [
-        0.13333333333333333,
-        0.14,
-        0.12,
-        0.08,
-        0.12,
-        0.09666666666666666,
-        0.09666666666666666,
+        0.07,
+        0.06666666666666667,
+        0.11666666666666667,
         0.07666666666666666,
         0.08,
-        0.056666666666666664
+        0.10333333333333333,
+        0.11333333333333333,
+        0.15333333333333332,
+        0.09,
+        0.13
+      ],
+      "Mumbai Indians": [
+        0.13666666666666666,
+        0.13333333333333333,
+        0.07,
+        0.12666666666666668,
+        0.11333333333333333,
+        0.10333333333333333,
+        0.08333333333333333,
+        0.08333333333333333,
+        0.07,
+        0.08
       ],
       "Punjab Kings": [
-        0.06666666666666667,
-        0.04666666666666667,
-        0.08333333333333333,
         0.08,
-        0.08333333333333333,
+        0.10666666666666667,
+        0.07666666666666666,
         0.08666666666666667,
-        0.09,
-        0.1,
-        0.17,
-        0.19333333333333333
+        0.11,
+        0.10666666666666667,
+        0.09666666666666666,
+        0.10333333333333333,
+        0.09333333333333334,
+        0.14
       ],
       "Rajasthan Royals": [
-        0.14,
-        0.10333333333333333,
-        0.14,
-        0.12333333333333334,
-        0.09,
+        0.1,
+        0.09666666666666666,
+        0.14666666666666667,
         0.09333333333333334,
-        0.09,
-        0.09,
-        0.06666666666666667,
-        0.06333333333333334
+        0.056666666666666664,
+        0.12,
+        0.10666666666666667,
+        0.08666666666666667,
+        0.11,
+        0.08333333333333333
       ],
       "Royal Challengers Bengaluru": [
-        0.12666666666666668,
         0.13333333333333333,
+        0.13666666666666666,
+        0.09,
         0.13333333333333333,
-        0.14666666666666667,
-        0.07,
-        0.09333333333333334,
-        0.08,
-        0.09333333333333334,
         0.07333333333333333,
-        0.05
+        0.09666666666666666,
+        0.12,
+        0.1,
+        0.05333333333333334,
+        0.06333333333333334
       ],
       "Sunrisers Hyderabad": [
-        0.16333333333333333,
-        0.17,
-        0.10666666666666667,
-        0.1,
-        0.11666666666666667,
-        0.06666666666666667,
-        0.08333333333333333,
-        0.09,
-        0.05,
-        0.05333333333333334
+        0.18666666666666668,
+        0.09666666666666666,
+        0.09666666666666666,
+        0.10333333333333333,
+        0.13333333333333333,
+        0.06,
+        0.08666666666666667,
+        0.08,
+        0.09333333333333334,
+        0.06333333333333334
       ]
     },
     "bracket_odds": {
       "q1": [
         {
           "team": "Sunrisers Hyderabad",
-          "prob": 0.3333333333333333
+          "prob": 0.2833333333333333
         },
         {
           "team": "Mumbai Indians",
-          "prob": 0.2733333333333333
+          "prob": 0.27
         },
         {
           "team": "Royal Challengers Bengaluru",
-          "prob": 0.26
+          "prob": 0.27
         },
         {
-          "team": "Rajasthan Royals",
-          "prob": 0.24333333333333335
+          "team": "Gujarat Titans",
+          "prob": 0.22333333333333333
         }
       ],
       "eliminator": [
         {
-          "team": "Royal Challengers Bengaluru",
-          "prob": 0.28
-        },
-        {
           "team": "Rajasthan Royals",
-          "prob": 0.2633333333333333
+          "prob": 0.24
         },
         {
-          "team": "Sunrisers Hyderabad",
+          "team": "Royal Challengers Bengaluru",
+          "prob": 0.22333333333333333
+        },
+        {
+          "team": "Delhi Capitals",
           "prob": 0.20666666666666667
         },
         {
-          "team": "Mumbai Indians",
-          "prob": 0.2
+          "team": "Kolkata Knight Riders",
+          "prob": 0.20333333333333334
         }
       ],
       "q2": [
         {
-          "team": "Sunrisers Hyderabad",
-          "prob": 0.2633333333333333
-        },
-        {
-          "team": "Rajasthan Royals",
+          "team": "Royal Challengers Bengaluru",
           "prob": 0.26
         },
         {
-          "team": "Royal Challengers Bengaluru",
+          "team": "Sunrisers Hyderabad",
           "prob": 0.25333333333333335
         },
         {
-          "team": "Mumbai Indians",
+          "team": "Delhi Capitals",
+          "prob": 0.23333333333333334
+        },
+        {
+          "team": "Gujarat Titans",
           "prob": 0.23333333333333334
         }
       ],
       "final": [
         {
           "team": "Sunrisers Hyderabad",
-          "prob": 0.29333333333333333
-        },
-        {
-          "team": "Royal Challengers Bengaluru",
-          "prob": 0.2866666666666667
+          "prob": 0.2966666666666667
         },
         {
           "team": "Mumbai Indians",
-          "prob": 0.27666666666666667
+          "prob": 0.27
         },
         {
-          "team": "Rajasthan Royals",
-          "prob": 0.23666666666666666
+          "team": "Royal Challengers Bengaluru",
+          "prob": 0.22
+        },
+        {
+          "team": "Gujarat Titans",
+          "prob": 0.21666666666666667
         }
       ],
       "champion": [
         {
-          "team": "Royal Challengers Bengaluru",
-          "prob": 0.16333333333333333
+          "team": "Sunrisers Hyderabad",
+          "prob": 0.18
         },
         {
           "team": "Mumbai Indians",
-          "prob": 0.15333333333333332
-        },
-        {
-          "team": "Sunrisers Hyderabad",
-          "prob": 0.15
+          "prob": 0.14333333333333334
         },
         {
           "team": "Delhi Capitals",
-          "prob": 0.10666666666666667
+          "prob": 0.11333333333333333
+        },
+        {
+          "team": "Rajasthan Royals",
+          "prob": 0.11333333333333333
         }
       ]
     },
-    "runtime_ms": 16.06
+    "runtime_ms": 9737.31
   }
 }

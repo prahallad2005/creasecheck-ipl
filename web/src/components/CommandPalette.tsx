@@ -3,21 +3,52 @@ import { ArrowUpRight, LoaderCircle, Search, X } from "lucide-react";
 import { api } from "../lib/api";
 import { fmtProb } from "../lib/format";
 import { useAsync } from "../lib/hooks";
-import { href, parseHash } from "../lib/router";
+import { href, isRouteHash, parseHash, type TabKey } from "../lib/router";
 import type { JevRouteResponse, SearchResponse } from "../types/api";
 import { ReadStrip } from "./ReadStrip";
-import { ErrorBanner, cx } from "./ui";
+import { ErrorBanner, Pill, cx } from "./ui";
 
 const EXAMPLES = [
-  "Best death bowlers at Wankhede since 2023",
-  "Cheapest Bumrah replacement under 8 Cr",
-  "Virat Kohli struggles against left-arm spin",
-  "Compare Gill, Jaiswal and Abhishek",
-  "Replace CSK's overseas death bowler under 6 Cr",
-  "Simulate MI vs RCB",
+  { label: "Who has the highest strike rate against Bumrah?", directHash: href("fact-check", [], { claim: "Who has the highest strike rate against Bumrah?" }) },
+  { label: "Best death bowlers at Wankhede since 2023", directHash: href("statsguru", [], {
+    role: "bowling", discipline: "bowling", phase: "Death", ground: "Wankhede Stadium, Mumbai", season_from: 2023, sort: "economy", order: "asc", min_balls: 24,
+  }) },
+  { label: "Cheapest Bumrah replacement under 8 Cr", directHash: href("moneyball", [], { tab: "twins", player: "462411b3", twins: "cheaper", max_cr: 8 }) },
+  { label: "Virat Kohli struggles against left-arm spin", directHash: href("fact-check", [], { claim: "Virat Kohli struggles against left-arm spin" }) },
+  { label: "Compare Gill, Jaiswal and Abhishek", directHash: href("compare", [], { ids: "b4b99816,6c19c6e5,f29185a1" }) },
+  { label: "Replace CSK's overseas death bowler under 6 Cr", directHash: href("moneyball", [], {
+    tab: "roster", team: "Chennai Super Kings", role: "Bowler", nationality: "overseas", specialty: "death", max_cr: 6,
+  }) },
+  { label: "Simulate MI vs RCB", directHash: href("simulator", [], { mode: "match", team1: "Mumbai Indians", team2: "Royal Challengers Bengaluru" }) },
 ];
 
 const LATEST_ROUTE_KEY = "creasecheck.jev.latestRoute";
+
+const WORKSPACES: { label: string; tab: TabKey; terms: string[]; query?: Record<string, string> }[] = [
+  { label: "War Room", tab: "war-room", terms: ["war room", "tactics", "impact sub"] },
+  { label: "IPL Auction Room", tab: "moneyball", terms: ["auction", "auction room", "draft"], query: { tab: "auction" } },
+  { label: "Statsguru", tab: "statsguru", terms: ["statsguru", "query"] },
+  { label: "Matchup Lab", tab: "matchup", terms: ["matchup", "matchups", "lab"] },
+  { label: "Match Simulator", tab: "simulator", terms: ["simulator", "match simulator"] },
+  { label: "Season Simulator", tab: "simulator", terms: ["season simulator"], query: { mode: "season" } },
+  { label: "Moneyball Board", tab: "moneyball", terms: ["moneyball", "market"] },
+  { label: "Roster Builder", tab: "moneyball", terms: ["roster builder"], query: { tab: "roster" } },
+  { label: "Player Compare", tab: "compare", terms: ["compare", "player compare"] },
+  { label: "Fact-Checker", tab: "fact-check", terms: ["fact check", "fact checker", "desk"] },
+  { label: "Franchise Hub", tab: "teams", terms: ["teams", "franchise"] },
+  { label: "Grounds", tab: "grounds", terms: ["grounds", "venues"] },
+  { label: "Match Archive", tab: "matches", terms: ["matches", "archive"] },
+  { label: "Player Explorer", tab: "players", terms: ["players"] },
+  { label: "Win Probability", tab: "win-prob", terms: ["win prob", "win probability"] },
+];
+
+export function rememberJevRoute(response: JevRouteResponse) {
+  try {
+    window.sessionStorage.setItem(LATEST_ROUTE_KEY, JSON.stringify(response));
+  } catch {
+    // The hash still opens the selected destination.
+  }
+}
 
 export interface CommandPaletteProps {
   onClose: () => void;
@@ -40,15 +71,13 @@ interface PaletteOption {
   id: string;
   label: string;
   detail?: string;
+  badges?: string[];
   action?: string;
   select: () => void;
 }
 
-function isConfident(result: JevRouteResponse) {
-  if (result.status !== "resolved" || !result.target_hash) return false;
-  if (result.decision.source === "rules") return !result.chips.find(chip => chip.key === "destination")?.uncertain;
-  const destination = result.chips.find(chip => chip.key === "destination");
-  return destination?.confidence != null && destination.confidence >= 0.8 && !destination.uncertain;
+export function isConfidentJevRoute(result: JevRouteResponse) {
+  return result.status === "resolved" && isRouteHash(result.target_hash) && !result.chips.some(chip => chip.uncertain);
 }
 
 function retarget(response: JevRouteResponse, targetHash: string) {
@@ -88,7 +117,8 @@ export function CommandPalette({ onClose, initialQuery = "" }: CommandPalettePro
   const [asking, setAsking] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const text = query.trim();
-  const canSearch = text.length >= 2 && text.length <= 100;
+  const question = /^(?:who|which|what|chase|chasing|need)\b/i.test(text);
+  const canSearch = text.length >= 2 && text.length <= 100 && !question;
   const hits = search?.query === text ? search.data : null;
 
   useEffect(() => {
@@ -118,14 +148,8 @@ export function CommandPalette({ onClose, initialQuery = "" }: CommandPalettePro
   }, [asking, canSearch, result, text]);
 
   function open(hash: string, response?: JevRouteResponse) {
-    if (!hash.startsWith("#/")) return;
-    if (response) {
-      try {
-        window.sessionStorage.setItem(LATEST_ROUTE_KEY, JSON.stringify(response));
-      } catch {
-        // Storage can be unavailable. The hash still opens the selected destination.
-      }
-    }
+    if (!isRouteHash(hash)) return;
+    if (response) rememberJevRoute(response);
     onClose();
     window.location.hash = hash;
   }
@@ -140,12 +164,11 @@ export function CommandPalette({ onClose, initialQuery = "" }: CommandPalettePro
     setActive(-1);
   }
 
-  async function ask(value = text) {
-    const command = value.trim();
+  async function ask() {
+    const command = text;
     if (!command || routing.current) return;
     const controller = new AbortController();
     routing.current = controller;
-    setQuery(value);
     setActive(-1);
     setAsking(true);
     setError(null);
@@ -153,10 +176,12 @@ export function CommandPalette({ onClose, initialQuery = "" }: CommandPalettePro
     try {
       const response = await api.jevRoute(command, undefined, controller.signal);
       if (controller.signal.aborted) return;
-      if (!review && isConfident(response)) open(response.target_hash, response);
+      const deskRefusal = response.route_tab === "fact-check" && response.chips.some(chip => chip.key === "unsupported_filter");
+      if (!review && (deskRefusal || isConfidentJevRoute(response))) open(response.target_hash, response);
       else setResult(response);
     } catch (failure) {
-      if (!controller.signal.aborted) setError(failure);
+      if (controller.signal.aborted) return;
+      setError(failure);
     } finally {
       if (routing.current === controller) {
         routing.current = null;
@@ -210,15 +235,35 @@ export function CommandPalette({ onClose, initialQuery = "" }: CommandPalettePro
         select: () => open(alternative.target_hash, routedAlternative(result, alternative)),
       });
     }
-  } else if (!asking && hits) {
-    listLabel = "Entity results";
-    options.push(
-      ...hits.players.map(player => entityOption("players", player.player_id, player.name || player.full_name, "Player")),
+  } else if (!asking && text) {
+    listLabel = "Workspaces and entities";
+    const normalize = (label: string) => label.toLowerCase().replace(/[-_]+/g, " ").trim().replace(/\s+/g, " ");
+    const term = normalize(text);
+    if (term.length >= 2) {
+      options.push(...WORKSPACES.map(workspace => {
+        const labels = [workspace.label, ...workspace.terms].map(normalize);
+        const tokens = term.split(" ");
+        const rank = labels.includes(term) ? 3 : labels.some(alias => alias.startsWith(term)) ? 2
+          : labels.some(alias => tokens.every(token => alias.split(" ").some(word => word.startsWith(token)))) ? 1 : 0;
+        return { workspace, rank };
+      }).filter(({ rank }) => rank > 0)
+        .sort((a, b) => b.rank - a.rank)
+        .map(({ workspace }) => workspace)
+        .map(workspace => ({
+          id: workspace.label, label: workspace.label, detail: "Workspace", action: "Open",
+          select: () => open(href(workspace.tab, [], workspace.query)),
+        })));
+    }
+    if (hits) options.push(
+      ...hits.players.map(player => ({
+        ...entityOption("players", player.player_id, player.display_name || player.full_name, ""),
+        badges: [player.latest_team, player.primary_role].filter((value): value is NonNullable<typeof value> => Boolean(value)),
+      })),
       ...(hits.teams ?? []).map(team => entityOption("teams", team, team, "Team")),
       ...hits.grounds.map(ground => entityOption("grounds", ground.venue_canonical, ground.venue_canonical, "Ground")),
     );
-  } else if (!asking && !text) {
-    options.push(...EXAMPLES.map(example => ({ id: example, label: example, select: () => { void ask(example); } })));
+  } else if (!asking) {
+    options.push(...EXAMPLES.map(({ label, directHash }) => ({ id: label, label, select: () => open(directHash) })));
   }
 
   function onInputKeyDown(event: KeyboardEvent<HTMLInputElement>) {
@@ -232,7 +277,9 @@ export function CommandPalette({ onClose, initialQuery = "" }: CommandPalettePro
       setActive(next);
       document.getElementById(`${listId}-${next}`)?.scrollIntoView({ block: "nearest" });
     } else if (event.key === "Enter") {
-      const option = options[active] ?? (hits && !result ? options[0] : undefined);
+      const first = options[0];
+      const exact = text && first?.label.toLowerCase() === text.toLowerCase();
+      const option = options[active] ?? (result?.route_tab === "fact-check" || !result && exact ? first : undefined);
       if (option || result) event.preventDefault();
       option?.select();
     }
@@ -241,6 +288,8 @@ export function CommandPalette({ onClose, initialQuery = "" }: CommandPalettePro
   return (
     <dialog
       ref={dialogRef}
+      role="dialog"
+      aria-modal="true"
       aria-labelledby={titleId}
       className="fixed inset-x-0 top-[min(9vh,4rem)] mx-auto max-h-[82dvh] w-[min(calc(100%-1.5rem),42rem)] max-w-none overflow-auto rounded-xl border border-hair bg-paper p-0 text-ink shadow-2xl backdrop:bg-night/65"
       onCancel={event => { event.preventDefault(); onClose(); }}
@@ -307,7 +356,10 @@ export function CommandPalette({ onClose, initialQuery = "" }: CommandPalettePro
                   onMouseDown={event => event.preventDefault()}
                   onClick={option.select}
                 >
-                  <span className="min-w-0 flex-1">{option.label}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-semibold">{option.label}</span>
+                    {!!option.badges?.length && <span className="mt-1 flex flex-wrap gap-1">{option.badges.map(badge => <Pill key={badge}>{badge}</Pill>)}</span>}
+                  </span>
                   {option.detail && <span className="shrink-0 text-xs text-muted">{option.detail}</span>}
                   {option.action && <span className="inline-flex items-center gap-1 text-xs font-semibold text-turf-strong">{option.action} <ArrowUpRight size={13} aria-hidden="true" /></span>}
                 </button>

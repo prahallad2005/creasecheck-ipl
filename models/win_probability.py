@@ -43,6 +43,7 @@ from models.common import (
     overs_to_balls,
     rnd,
 )
+from models.player_names import display_name, match_award_display_name
 
 # Innings 1 uses the spec's concepts (balls left, wickets in hand, runs, run rate,
 # venue/era par, pace against par, phase) but feeds the model only the
@@ -71,6 +72,7 @@ INN2_FEATURES = [
     # AUC 0.896 -> 0.901, Brier 0.135 -> 0.129, worst calibration bin 0.17 -> 0.13)
     "need_vs_era_expectation",   # (runs required - era par x share usually still to come) / era par
     "target_vs_era_par",         # (target - era par) / era par
+    "need_vs_chase_expectation",  # same deficit with less era dependence as the chase settles
 ]
 ERA_WINDOW = 60          # recent clean first innings that define "par" for the era
 PRIOR_PAR = 160.0        # par used before any history exists (2008 opener)
@@ -101,8 +103,13 @@ def _spline_transformer(lo: float, hi: float, nk: int) -> SplineTransformer:
 
 def _bspline_basis(x, lo: float, hi: float, nk: int) -> np.ndarray:
     """Cubic B-spline basis of x: nk + 2 non-negative columns that sum to one on every row."""
-    x = np.asarray(x, dtype=float).reshape(-1, 1)
-    return _spline_transformer(float(lo), float(hi), int(nk)).transform(x)
+    x = np.asarray(x, dtype=float).reshape(-1)
+    transformer = _spline_transformer(float(lo), float(hi), int(nk))
+    if not x.size or not np.isfinite(x).all():
+        return transformer.transform(x[:, None])
+    # A one-feature, bias-inclusive transform evaluates this spline at the
+    # clipped input. Reuse the fitted basis directly when the inputs are finite.
+    return transformer.bsplines_[0](np.clip(x, lo, hi))
 
 
 def _ispline_inc(x, lo: float, hi: float, nk: int) -> np.ndarray:
@@ -156,11 +163,12 @@ class MonotoneSplineLogit:
     Picklable by joblib: plain attributes only; the bases are rebuilt from the fixed knot ranges.
     """
 
-    def __init__(self, inn: int, reg: float = 2.0) -> None:
+    def __init__(self, inn: int, reg: float = 2.0, *, chase_pressure: bool = False) -> None:
         if inn not in (1, 2):
             raise ValueError("inn must be 1 or 2")
         self.inn = inn
         self.reg = reg
+        self.chase_pressure = chase_pressure
 
     # Knot ranges cover the real spread of each feature in IPL states (log1p(120) = 4.80,
     # log1p(90) = 4.51, log1p(150) = 5.02); beyond them a feature reads as its edge value.
@@ -190,13 +198,23 @@ class MonotoneSplineLogit:
             nee = _col(X, "need_vs_era_expectation")
             tve = _col(X, "target_vs_era_par")
             vcw = _col(X, "venue_chase_win_rate")
+            if getattr(self, "chase_pressure", False):
+                # Full-match scoring conditions matter most before the chase takes
+                # shape. The actual runs and wickets left carry the late forecast.
+                context_weight = (br / 120) ** 3
+                nee = _col(X, "need_vs_chase_expectation")
+                tve = tve * context_weight
+                vcw = 0.5 + (vcw - 0.5) * context_weight
+                rr_hi = np.log1p(30)
+            else:
+                rr_hi = 4.52
             bu4, bu5 = _bspline_basis(lb, 0.0, 4.8, 4), _bspline_basis(lb, 0.0, 4.8, 5)
             iw4 = _ispline_inc(wih, 0, 10, 4)
-            drr4, drr5 = _ispline_dec(rr, 0, 4.52, 4), _ispline_dec(rr, 0, 4.52, 5)
+            drr4, drr5 = _ispline_dec(rr, 0, rr_hi, 4), _ispline_dec(rr, 0, rr_hi, 5)
             dnee4, dnee5 = _ispline_dec(nee, -1.0, 1.5, 4), _ispline_dec(nee, -1.0, 1.5, 5)
             mono = [
                 _ispline_inc(wih, 0, 10, 5),
-                _ispline_dec(rr, 0, 4.52, 8),
+                _ispline_dec(rr, 0, rr_hi, 8),
                 _ispline_dec(nee, -1.0, 1.5, 8),
                 _ispline_dec(tve, -0.6, 0.7, 5),
                 _ispline_dec(rpw, 0, 5.02, 5),
@@ -373,6 +391,7 @@ class WinProbabilityModel:
         rrr = np.clip(rrr, -36, 36)
         ep = np.broadcast_to(np.asarray(era_par, dtype=float), br.shape)
         rem = self.remaining_share[br.astype(int), wk.astype(int)]
+        chase_par = PRIOR_PAR + (ep - PRIOR_PAR) * (br / 120) ** 3
         return pd.DataFrame({
             "balls_remaining": br,
             "wickets_in_hand": wih,
@@ -384,6 +403,7 @@ class WinProbabilityModel:
             "venue_chase_win_rate": np.broadcast_to(np.asarray(venue_chase, dtype=float), br.shape),
             "target_minus_venue_par": target - np.asarray(venue_par, dtype=float),
             "need_vs_era_expectation": (req - rem * ep) / ep,
+            "need_vs_chase_expectation": req / chase_par - rem,
             "target_vs_era_par": (target - ep) / ep,
         })
 
@@ -495,7 +515,8 @@ class WinProbabilityModel:
             X = self.features(inn, part.balls_remaining, part.runs, part.wickets, part.era_par_score,
                               part.venue_par_score, part.venue_chase_win_rate,
                               part.target if inn == 2 else None)[feats]
-            models[inn] = MonotoneSplineLogit(inn).fit(X, part["y"].to_numpy(), part["match_id"].to_numpy())
+            model = MonotoneSplineLogit(1) if inn == 1 else MonotoneSplineLogit(2, reg=0.25, chase_pressure=True)
+            models[inn] = model.fit(X, part["y"].to_numpy(), part["match_id"].to_numpy())
         return models[1], models[2]
 
     def train(self, db_path: str | Path = DEFAULT_DB, out_dir: str | Path = DEFAULT_MODEL_DIR) -> dict:
@@ -621,12 +642,25 @@ class WinProbabilityModel:
             d = con.execute(
                 """SELECT innings, over_num, ball_in_over, batting_team, batter, bowler, runs_total,
                           is_legal_ball, is_wicket, is_six, is_four, wicket_kind, player_out,
+                          bowler_id, b.full_name AS bowler_full_name, player_out_id, p.full_name AS player_out_full_name,
                           team_runs_before, team_wickets_before, balls_remaining_before, target_runs
-                   FROM deliveries WHERE match_id = ? AND innings IN (1, 2) AND NOT is_super_over
+                   FROM deliveries d LEFT JOIN players b ON b.player_id = d.bowler_id
+                   LEFT JOIN players p ON p.player_id = d.player_out_id
+                   WHERE match_id = ? AND innings IN (1, 2) AND NOT is_super_over
                    ORDER BY innings, over_num, ball_in_over""",
                 [match_id],
             ).df()
-        m = mrow.iloc[0]
+            m = mrow.iloc[0]
+            level = pd.notna(m.innings1_runs) and m.innings1_runs == m.innings2_runs
+            extra = []
+            if m.result_type == "tie" or m.is_super_over or level:
+                extra = con.execute(
+                    """SELECT innings, any_value(batting_team), sum(runs_total), count(*)
+                       FROM deliveries WHERE match_id = ? AND innings >= 3
+                       GROUP BY innings ORDER BY innings""",
+                    [match_id],
+                ).fetchall()
+        super_over = bool(m.is_super_over or extra)
         ep, vp, vc = self.context_for_match(match_id, m.venue_canonical)
         d["runs_after"] = d["team_runs_before"] + d["runs_total"]
         d["wkts_after"] = d["team_wickets_before"] + d["is_wicket"].astype(int)
@@ -657,11 +691,24 @@ class WinProbabilityModel:
                     "team1_win_prob": round(t1, 4), "key_events": events[k],
                 })
         # the last point shows the real result, whatever the model thought
-        if points and pd.notna(m.winner) and points[-1]["innings"] == 2:
-            points[-1]["team1_win_prob"] = 1.0 if m.winner == m.team1 else 0.0
-        elif points and m.result_type == "tie" and points[-1]["innings"] == 2:
-            points[-1]["team1_win_prob"] = 0.5
+        if points and points[-1]["innings"] == 2:
+            if m.result_type == "tie" or (level and super_over):
+                points[-1]["team1_win_prob"] = 0.5
+            elif pd.notna(m.winner):
+                points[-1]["team1_win_prob"] = 1.0 if m.winner == m.team1 else 0.0
 
+        super_over_summary = None
+        if super_over:
+            if pd.notna(m.winner):
+                super_over_summary = f"Level after regulation · {m.winner} won the Super Over"
+                if len(extra) >= 2:
+                    _, batting_team, runs, balls = extra[-1]
+                    if batting_team == m.winner and runs > extra[-2][2]:
+                        super_over_summary += f" in {balls} ball{'s' if balls != 1 else ''}"
+            else:
+                super_over_summary = "Level after regulation · Super Over tied"
+
+        award = match_award_display_name(m.player_of_match) if pd.notna(m.player_of_match) else None
         return {
             "match_id": match_id,
             "season": int(m.season),
@@ -673,8 +720,11 @@ class WinProbabilityModel:
             "toss_decision": m.toss_decision,
             "winner": m.winner,
             "result_type": m.result_type,
+            "super_over": super_over,
+            "super_over_summary": super_over_summary,
             "result_margin": None if pd.isna(m.result_margin) else int(m.result_margin),
-            "player_of_match": m.player_of_match,
+            "player_of_match": award,
+            "player_of_match_display_name": award,
             "innings1_team": m.innings1_team,
             "innings1_score": f"{int(m.innings1_runs)}/{int(m.innings1_wickets)}" if pd.notna(m.innings1_runs) else None,
             "innings2_team": m.innings2_team,
@@ -689,9 +739,11 @@ def _over_events(g: pd.DataFrame) -> list[str]:
     ev = []
     for r in g[g.is_wicket].itertuples(index=False):
         kind = r.wicket_kind or "out"
-        how = f"{kind}, b {r.bowler}" if kind not in ("run out", "retired hurt", "retired out",
-                                                         "obstructing the field") else kind
-        ev.append(f"WICKET: {r.player_out} ({how})")
+        bowler = display_name(r.bowler_id, r.bowler_full_name, r.bowler)
+        batter = display_name(r.player_out_id, r.player_out_full_name, r.player_out)
+        how = f"{kind}, b {bowler}" if kind not in ("run out", "retired hurt", "retired out",
+                                                   "obstructing the field") else kind
+        ev.append(f"WICKET: {batter} ({how})")
     sixes = int(g.is_six.sum())
     if sixes:
         ev.append(f"{sixes} six{'es' if sixes > 1 else ''}")
@@ -699,7 +751,8 @@ def _over_events(g: pd.DataFrame) -> list[str]:
     if over_runs >= 15:
         ev.append(f"Big over: {over_runs} runs")
     elif over_runs == 0 and int(g.is_legal_ball.sum()) >= 6:
-        ev.append(f"Maiden by {g.bowler.iloc[0]}")
+        first = g.iloc[0]
+        ev.append(f"Maiden by {display_name(first.bowler_id, first.bowler_full_name, first.bowler)}")
     return ev
 
 

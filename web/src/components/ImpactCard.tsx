@@ -166,7 +166,7 @@ function ImpactBody({ d, role, compact }: { d: PlayerImpact; role: Role; compact
               <BarChart data={trend} margin={{ top: 8, right: 4, bottom: 0, left: -18 }}>
                 <CartesianGrid vertical={false} stroke={C.grid} />
                 <XAxis dataKey="season" {...axisProps} tick={{ ...axisProps.tick, fontSize: 10 }} />
-                <YAxis {...axisProps} tickFormatter={(v: number) => v.toFixed(1)} />
+                <YAxis {...axisProps} tickFormatter={(v: number) => fmtNum(v, 1)} />
                 <ReferenceLine y={0} stroke={C.muted} />
                 <Tooltip {...tooltipProps} formatter={(v) => [fmtWpa(Number(v)), "WPA (wins)"]} />
                 <Bar dataKey="wpa" radius={[4, 4, 0, 0]} isAnimationActive={false}>

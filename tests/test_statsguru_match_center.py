@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from api import db, main
+from models.player_names import display_name
 
 STATS = "/api/statsguru/query"
 EXPORT = "/api/statsguru/export.csv"
@@ -148,6 +149,51 @@ def test_statsguru_groupings(client, discipline, group, sort):
         assert all(row["label"] and row["key"] is not None and hint["y_key"] in row for row in rows)
 
 
+def test_statsguru_player_row_uses_broadcast_display_name(client):
+    result = get(client, STATS, discipline="bowling", group_by="player", player_id="98ae73b1")
+    assert [row["display_name"] for row in result["rows"]] == ["Piyush Chawla"]
+
+
+@pytest.mark.parametrize(("discipline", "names"), [
+    ("batting", {"Suresh Raina", "Steve Smith", "Mahela Jayawardene", "Dwayne Bravo", "Robin Uthappa", "Kumar Sangakkara"}),
+    ("bowling", {"Dwayne Bravo", "Umesh Yadav", "Praveen Kumar", "Imran Tahir", "Albie Morkel", "Shane Warne"}),
+])
+def test_statsguru_top_100_uses_broadcast_names_in_labels_and_csv(client, discipline, names):
+    params = {"discipline": discipline, "group_by": "player", "limit": 100}
+    rows = get(client, STATS, **params)["rows"]
+    labels = [row["label"] for row in rows]
+    assert len(labels) == 100
+    assert names <= set(labels)
+    assert labels == [row["display_name"] for row in rows]
+    assert set(labels).isdisjoint({"Denagamage Jayawardene", "Steven Smith", "Suresh Kumar Raina", "Dwayne John Bravo"})
+
+    response = client.get(EXPORT, params=params)
+    assert response.status_code == 200
+    exported = csv.DictReader(StringIO(response.text))
+    assert exported.fieldnames == list(rows[0])
+    assert [(row["label"], row["display_name"]) for row in exported] == [(name, name) for name in labels]
+
+
+def test_mahela_jayawardene_broadcast_name():
+    assert display_name(None, "Denagamage Proboth Mahela de Silva Jayawardene", "DPMD Jayawardene") == "Mahela Jayawardene"
+
+
+@pytest.mark.parametrize(("discipline", "group", "field"), [
+    ("batting", "player", "label"),
+    ("batting", "match_innings", "player_name"),
+    ("partnerships", "pair", "label"),
+    ("partnerships", "match_innings", "label"),
+])
+def test_statsguru_sorts_visible_broadcast_names_before_limit(client, discipline, group, field):
+    params = {"discipline": discipline, "group_by": group, "season_from": 2026, "season_to": 2026}
+    rows = get(client, STATS, **params, limit=100)["rows"]
+    ranked = get(client, STATS, **params, sort=field, order="asc", limit=20)["rows"]
+    names = [row[field] for row in ranked]
+    assert len(names) == 20
+    assert names == sorted(names)
+    assert names[-1] <= sorted(row[field] for row in rows)[19]
+
+
 def test_statsguru_batting_summary_and_thresholds(client):
     expected = db.query_one(f"""
         SELECT count(DISTINCT match_id) AS matches, sum(runs_batter) AS runs,
@@ -282,12 +328,61 @@ def test_match_archive_filters_and_pagination(client):
     assert client.get(MATCHES, params={"stage": "invalid"}).status_code == 400
 
 
+def test_match_archive_finds_both_team_orders_at_chepauk(client):
+    csk = "Chennai Super Kings"
+    ground = "M. A. Chidambaram Stadium, Chennai"
+    forward = get(client, MATCHES, team=csk, opponent=MI, ground=ground)
+    reverse = get(client, MATCHES, team="MI", opponent="CSK", ground=ground)
+    assert forward == reverse
+    assert forward["total"] > 0
+    assert all({row["team1"], row["team2"]} == {csk, MI} and row["venue_canonical"] == ground
+               for row in forward["matches"])
+
+
+@pytest.mark.parametrize("match_id,season,raw_name,name", [
+    ("1529281", 2026, "RK Singh", "Rinku Singh"),
+    ("981019", 2016, "BCJ Cutting", "Ben Cutting"),
+])
+def test_match_awards_use_broadcast_names_across_routes(client, match_id, season, raw_name, name):
+    for query in (raw_name, name):
+        archive = get(client, MATCHES, season=season, search=query)["matches"]
+        row = next(row for row in archive if row["match_id"] == match_id)
+        assert row["player_of_match"] == row["player_of_match_display_name"] == name
+    recent = get(client, f"{MATCHES}/recent", season=season, limit=100)["matches"]
+    card = get(client, f"{MATCHES}/{match_id}/scorecard")["match"]
+    curve = get(client, f"{MATCHES}/{match_id}/win-curve")
+    for row in (next(row for row in recent if row["match_id"] == match_id), card, curve):
+        assert row["player_of_match"] == row["player_of_match_display_name"] == name
+
+
+def test_match_scorecard_includes_clean_display_names(client):
+    match_id = db.query_one(
+        "SELECT match_id FROM deliveries WHERE bowler_id = ? AND season = 2026 ORDER BY date DESC LIMIT 1", [BUMRAH],
+    )["match_id"]
+    card = get(client, f"{MATCHES}/{match_id}/scorecard")
+    players = {row["player_id"]: row["display_name"] for innings in card["innings"]
+               for section in ("batting", "bowling") for row in innings[section]}
+    assert players.get(BUMRAH) == "Jasprit Bumrah"
+
+
+def test_scorecard_uses_broadcast_names_for_wickets_and_partnerships(client):
+    card = get(client, f"{MATCHES}/419154/scorecard")
+    innings = next(inn for inn in card["innings"] if any(w["batter_id"] == "3c6ffae8" for w in inn["fall_of_wickets"]))
+    wicket = next(w for w in innings["fall_of_wickets"] if w["batter_id"] == "3c6ffae8")
+    batter = next(p for p in innings["batting"] if p["player_id"] == "3c6ffae8")
+    assert wicket["batter_name"] == batter["display_name"] == "Yusuf Pathan"
+    assert wicket["bowler_name"] == batter["bowler_name"] == "Dale Steyn"
+    assert "Dale Steyn" in batter["dismissal_text"]
+    assert any(stand[f"batter{side}_id"] == "3c6ffae8" and stand[f"batter{side}_name"] == "Yusuf Pathan"
+               for stand in innings["partnerships"] for side in (1, 2))
+
+
 @pytest.mark.parametrize("match_id", ["1535465", "392190", "1527685", "598027"])
 def test_scorecard_invariants(client, match_id):
     result = get(client, f"{MATCHES}/{match_id}/scorecard")
     actual = result["match"]
     expected = db.query_one("SELECT * FROM matches WHERE match_id = ?", [match_id])
-    assert all(actual[key] == expected[key] for key in expected if key != "venue_raw")
+    assert all(actual[key] == expected[key] for key in expected if key not in {"venue_raw", "player_of_match"})
     assert actual["result_text"]
     assert result["has_super_over"] == expected["is_super_over"]
     assert [entry["over"] for entry in result["worm"]] == list(range(1, 21))

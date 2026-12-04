@@ -116,6 +116,18 @@ def test_search_empty_query(client):
     assert body["players"] == [] and body["grounds"] == []
 
 
+def test_player_display_names_in_search_list_and_detail(client):
+    kohli, taruwar = get_ok(client, "/api/search", q="Kohli")["players"][:2]
+    assert (kohli["display_name"], kohli["recent_team"], kohli["primary_role"]) == (
+        "Virat Kohli", "Royal Challengers Bengaluru", "Batter",
+    )
+    assert taruwar["display_name"] == "Taruwar Kohli" and taruwar["recent_team"] != kohli["recent_team"]
+    profile = get_ok(client, f"/api/players/{BUMRAH}")["player"]
+    assert profile["display_name"] == "Jasprit Bumrah"
+    bowlers = get_ok(client, "/api/players", role="bowling", sort="wickets", limit=100)["players"]
+    assert next(row for row in bowlers if row["player_id"] == BUMRAH)["display_name"] == profile["display_name"]
+
+
 # --------------------------------------------------------------------------- leaderboards
 
 
@@ -270,9 +282,46 @@ def test_matchup_batter_vs_bowler(client):
     h2h = body["head_to_head"]
     assert h2h["balls"] > 0
     assert body["batter"]["player_id"] == KOHLI
+    assert body["batter"]["display_name"] == "Virat Kohli"
     assert body["opponent"]["type"] == "bowler"
+    assert body["opponent"]["display_name"] == "Jasprit Bumrah"
     assert body["model_status"] in ("ok", "unavailable")
     assert "by_phase" in body and "breakdown" in body
+
+
+def test_matchup_observed_comparison_uses_exact_filter_slice(client):
+    params = {"batter_id": KOHLI, "bowler_id": BUMRAH}
+    overall = get_ok(client, "/api/matchup", **params, phase="All", innings="Both")
+    assert overall["context"] == {"venue_canonical": None, "phase": None, "innings": None}
+    assert overall["observed_filtered"] == overall["observed_career"] == overall["head_to_head"]
+    specific = get_ok(client, "/api/matchups", **params, phase="Death", innings=2, venue_canonical=WANKHEDE)
+    observed = specific["observed_filtered"]
+    assert specific["observed_career"] == overall["observed_career"]
+    assert observed == specific["head_to_head_in_context"]
+    assert (observed["balls"], observed["runs"], observed["dismissals"], observed["strike_rate"]) == (8, 14, 0, 175)
+    if specific["model_status"] == "ok":
+        assert "Virat Kohli" in specific["summary"] and "Jasprit Bumrah" in specific["summary"]
+
+
+def test_grounds_return_broadcast_names_for_both_leaderboards(client):
+    ground = get_ok(client, "/api/grounds/" + quote(WANKHEDE, safe=""))
+    assert all(row["display_name"] for row in ground["top_batters"] + ground["top_bowlers"])
+    assert next(row for row in ground["top_bowlers"] if row["player_id"] == BUMRAH)["display_name"] == "Jasprit Bumrah"
+
+
+@pytest.mark.parametrize(("registered", "broadcast"), [
+    ("Christopher Henry Gayle", "Chris Gayle"), ("Mahendra Singh Dhoni", "MS Dhoni"),
+    ("Abraham Benjamin de Villiers", "AB de Villiers"), ("Separamadu Lasith Malinga", "Lasith Malinga"),
+    ("Rashid Khan Arman", "Rashid Khan"), ("Joseph Charles Buttler", "Jos Buttler"),
+    ("David Andrew Warner", "David Warner"), ("Jasprit Jasbirsingh Bumrah", "Jasprit Bumrah"),
+    ("Kannaur Lokesh Rahul", "KL Rahul"), ("Suryakumar Ashok Yadav", "Suryakumar Yadav"),
+    ("Naveen-ul-Haq Murid", "Naveen-ul-Haq"), ("Pathum Nissanka Silva", "Pathum Nissanka"),
+    ("Piyush Pramod Chawla", "Piyush Chawla"),
+])
+def test_broadcast_name_for_registered_name_alone(registered, broadcast):
+    from models.player_names import display_name
+
+    assert display_name(None, registered) == broadcast
 
 
 def test_matchup_vs_bowling_type_in_context(client):
@@ -444,13 +493,69 @@ def test_fact_check_claim(client):
     assert r.status_code == 200, r.text
     assert_strict_json(r.text)
     body = r.json()
-    assert body["verdict"] in ("CONFIRMED", "PARTIALLY TRUE", "BUSTED", "UNPROVEN", "SMALL SAMPLE")
+    assert body["verdict"] == "PARTIALLY TRUE"
+    assert body["comparator_label"] == "Matched IPL peers"
+    assert body["statistics"]["sample_size"] == 791
+    assert body["primary_metric"]["actual"] == pytest.approx(114.5)
+    assert body["comparison_lenses"][0]["secondary"]["actual"] == pytest.approx(65.9)
+    assert {c["label"] for c in body["context_breakdown"]["subtype_chips"]} == {
+        "Left-arm Orthodox", "Left-arm Wrist-spin",
+    }
+    assert body["context_breakdown"]["cells"]
+
+
+@models_trained
+def test_left_right_claim_matches_partnership_endpoint(client):
+    summary = get_ok(client, "/api/partnerships/left-right")
+    for style in ("Spin", "Pace"):
+        matched = summary["by_bowling_category"][style]
+        response = client.post("/api/fact-check", json={"claim": f"Left-right pairs score faster against {style.lower()}"})
+        assert response.status_code == 200, response.text
+        r = response.json()
+        assert r["comparator_label"] == "Matched same-hand pairs"
+        assert r["primary_metric"]["actual"] == pytest.approx(matched["matched_left_right_sr"], abs=0.05)
+        assert r["primary_metric"]["baseline"] == pytest.approx(matched["matched_baseline_sr"], abs=0.05)
+        assert r["statistics"]["covered_n"] == matched["matched_left_right_balls"]
+        assert r["statistics"]["p_value"] == pytest.approx(matched["p_value"], abs=0.00005)
+
+
+@models_trained
+def test_player_peer_par_matches_spin_claim(client):
+    splits = get_ok(client, f"/api/players/{SKY}")["splits"]
+    response = client.post("/api/fact-check", json={"claim": "Suryakumar Yadav dominates spin"})
+    assert response.status_code == 200, response.text
+    claim = response.json()
+    spin = splits["bowling_category_peers"]["Spin"]
+    assert spin["peer_sr"] == pytest.approx(claim["primary_metric"]["baseline"], abs=0.05)
+    assert spin["peer_bpd"] == pytest.approx(claim["comparison_lenses"][0]["secondary"]["baseline"], abs=0.051)
+    assert spin["peer_covered_balls"] == claim["statistics"]["covered_n"]
+    assert all("peer_delta" in row for row in splits["by_phase"] if row["role"] == "batting")
+    assert all("peer_sr" in row for row in splits["by_innings"] if row["role"] == "batting")
+    assert all("league_sr" in row for row in splits["by_season"] if row["balls"])
+
+
+@models_trained
+def test_ground_matched_spin_gap_matches_fact_checker(client):
+    venue = "M. A. Chidambaram Stadium, Chennai"
+    ground = get_ok(client, f"/api/grounds/{quote(venue)}")
+    r = client.post("/api/fact-check", json={"claim": "Chepauk is a spinners' paradise"})
+    assert r.status_code == 200, r.text
+    claim = r.json()
+    assert claim["verdict"] == "PARTIALLY TRUE"
+    assert ground["spin_vs_pace_did_rpo"] == pytest.approx(claim["primary_metric"]["actual"], abs=0.01)
+    assert claim["primary_metric"]["actual"] == pytest.approx(-0.20)
+    assert "7.30 vs 8.52" in claim["verdict_line"] and "0.20 runs per over" in claim["verdict_line"]
+    assert ground["spin_economy"] < ground["pace_economy"]
 
 
 @models_trained
 def test_fact_check_featured(client):
     body = get_ok(client, "/api/fact-check/featured")
-    assert isinstance(body, list) and len(body) >= 5
+    assert isinstance(body, list) and len(body) == 12
+    sky = next(r for r in body if r["claim"] == "Suryakumar Yadav dominates spin")
+    assert sky["verdict"] == "PARTIALLY TRUE"
+    assert len(sky["comparison_lenses"]) == 2
+    assert sky["context_breakdown"]["cells"]
 
 
 @models_trained

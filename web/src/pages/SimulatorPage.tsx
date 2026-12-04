@@ -10,6 +10,7 @@ import { api } from "../lib/api";
 import { fmtNum, fmtPct, fmtProb, shortVenue } from "../lib/format";
 import { useAsync, useRunner } from "../lib/hooks";
 import { href, parseHash, type Route } from "../lib/router";
+import { hasIplHistory } from "../lib/roster";
 import type {
   DefaultSquad,
   EntryPointCurvePoint,
@@ -49,7 +50,8 @@ export function readCustomXiHandoff(route: Route): CustomXiHandoff | null {
     if (handoff.label !== undefined && typeof handoff.label !== "string") return null;
     if (typeof handoff.created_at !== "number" || !Number.isFinite(handoff.created_at)) return null;
     const ids = handoff.xi_ids;
-    if (!Array.isArray(ids) || ids.length !== 11 || !ids.every((id) => typeof id === "string" && id.trim()) || new Set(ids).size !== 11) return null;
+    if (!Array.isArray(ids) || ids.length !== 11 || new Set(ids).size !== 11
+      || !ids.every(id => typeof id === "string" && id.trim() && hasIplHistory({ player_id: id }))) return null;
     return { team: handoff.team, xi_ids: ids, source: handoff.source, label: handoff.label, created_at: handoff.created_at };
   } catch {
     return null;
@@ -63,6 +65,22 @@ const ERA_OPTIONS: { value: SimulationEra; label: string }[] = [
 ];
 const ERA_SHORT: Record<SimulationEra, string> = { impact_sub: "Impact Sub Era", pre_impact_sub: "Pre-Impact Sub", all_time: "All-Time" };
 const SEED = 42;
+export const SQUAD_SEASON_OPTIONS = [2026, 2027, ...Array.from({ length: 18 }, (_, i) => 2025 - i)].map(year => ({
+  value: String(year), label: year === 2026 ? "IPL 2026 (Complete)" : year === 2027 ? "2027 Pre-Auction" : `IPL ${year}`,
+}));
+
+export function useSimulatorSquads(season: string, enabled = true) {
+  const request = useAsync(signal => api.simulatorSquads(season, signal), `sim-squads:${season}`, enabled);
+  return { ...request, data: request.data?.season === season ? request.data : null };
+}
+
+const DREAM_MATCHUPS = [
+  { id: "mi-2020-csk-2018", label: "MI 2020 vs CSK 2018", a: "Mumbai Indians", b: "Chennai Super Kings", yearA: "2020", yearB: "2018" },
+  { id: "rcb-2016-srh-2024", label: "RCB 2016 vs SRH 2024", a: "Royal Challengers Bengaluru", b: "Sunrisers Hyderabad", yearA: "2016", yearB: "2024" },
+  { id: "kkr-2024-mi-2020", label: "KKR 2024 vs MI 2020", a: "Kolkata Knight Riders", b: "Mumbai Indians", yearA: "2024", yearB: "2020" },
+  { id: "csk-2023-gt-2022", label: "CSK 2023 vs GT 2022", a: "Chennai Super Kings", b: "Gujarat Titans", yearA: "2023", yearB: "2022" },
+  { id: "mi-2026-rcb-2026", label: "MI 2026 vs RCB 2026", a: "Mumbai Indians", b: "Royal Challengers Bengaluru", yearA: "2026", yearB: "2026" },
+] as const;
 const PRESET_MATCHUPS: Record<string, string> = {
   "mi-2020-csk-2023": "MI 2020 vs CSK 2023",
   "icons-modern": "IPL Icons vs Modern XI",
@@ -97,17 +115,15 @@ export default function SimulatorPage({ route: initialRoute }: { route: Route })
     <div className="min-w-0">
       <header className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-hair pb-2.5">
         <h1 className="editorial-heading text-2xl leading-tight text-ink sm:text-[1.85rem]">Simulator</h1>
-        <div role="group" aria-label="Simulator mode">
-          <Segmented size="sm" value={mode} onChange={setMode} options={[
-            { value: "match", label: "Match" },
-            { value: "entry", label: "Entry point" },
-            { value: "season", label: "Season" },
-          ]} />
-        </div>
+        <Segmented ariaLabel="Simulator mode" size="sm" value={mode} onChange={setMode} options={[
+          { value: "match", label: "Match" },
+          { value: "entry", label: "Entry point" },
+          { value: "season", label: "Season" },
+        ]} />
       </header>
       {seen.has("match") && (
         <div className={mode === "match" ? undefined : "hidden"}>
-          <MatchSimulator route={route} />
+          <MatchSimulator route={route} visible={mode === "match"} />
         </div>
       )}
       {seen.has("entry") && (
@@ -130,39 +146,64 @@ export default function SimulatorPage({ route: initialRoute }: { route: Route })
 
 type XI = Pick<SimulateMatchdayRequest, "team1_name" | "team1_batters" | "team1_bowlers" | "team2_name" | "team2_batters" | "team2_bowlers">;
 type Plans = Partial<Record<SimulationSide, string[]>>;
-type MatchRun = { body: SimulateMatchdayRequest; key: string; lens: "match" | "forecast" };
+type MatchRun = { body: SimulateMatchdayRequest; key: string; lens: "match" | "forecast";
+  defaultForecast?: boolean;
+  squads?: Record<SimulationSide, { team: string; year: string }> };
 type MatchResult<T> = { run: MatchRun; result: T };
+type SquadYears = Record<SimulationSide, string>;
+type DreamMatch = typeof DREAM_MATCHUPS[number];
 const SIDES = ["team1", "team2"] as const;
 
 function squadXI(squad: DefaultSquad) {
   return { name: squad.team, batters: squad.batting_order, bowlers: squad.bowling_options.slice(0, 7) };
 }
 
-function matchupBody(xi: XI, venue: string, era: SimulationEra, first: SimulationBattingOrder, plans: Plans): SimulateMatchdayRequest {
+function matchupBody(xi: XI, venue: string, era: SimulationEra, first: SimulationBattingOrder, plans: Plans, years?: SquadYears): SimulateMatchdayRequest {
+  const label = (team: string, year: string | undefined) => year && year !== "2026" ? `${shortFranchise(team)} ${year}` : team;
   return {
-    team1_name: xi.team1_name, team1_batters: xi.team1_batters, team1_bowlers: xi.team1_bowlers,
-    team2_name: xi.team2_name, team2_batters: xi.team2_batters, team2_bowlers: xi.team2_bowlers,
+    team1_name: label(xi.team1_name, years?.team1), team1_batters: xi.team1_batters, team1_bowlers: xi.team1_bowlers,
+    team2_name: label(xi.team2_name, years?.team2), team2_batters: xi.team2_batters, team2_bowlers: xi.team2_bowlers,
     venue_canonical: venue, era, batting_first: first, bowling_plan_ids: Object.keys(plans).length ? plans : null,
   };
 }
 
-function MatchSimulator({ route }: { route: Route }) {
-  const presets = useAsync((signal) => api.simulatorPresets(signal), "sim-presets");
-  const squads = useAsync((signal) => api.moneyballSquads(signal), "moneyball-squads");
+function MatchSimulator({ route, visible }: { route: Route; visible: boolean }) {
+  const presets = useAsync((signal) => api.simulatorPresets(signal), "sim-presets", true, 15 * 60_000);
   const [handoff] = useState(() => readCustomXiHandoff(route));
+  const [years, setYears] = useState<SquadYears>(() => {
+    const defaultYear = handoff ? "2027" : "2026";
+    const year = (side: SimulationSide) => SQUAD_SEASON_OPTIONS.find(option => option.value === route.query.get(`${side}_season`))?.value ?? defaultYear;
+    return { team1: year("team1"), team2: year("team2") };
+  });
+  const [xiYears, setXiYears] = useState<SquadYears | null>(years);
+  const [dream, setDream] = useState<DreamMatch | null>(null);
+  const [manualYears, setManualYears] = useState(false);
+  const squads = useSimulatorSquads(years.team1);
+  const opponentSquads = useSimulatorSquads(years.team2);
   const [customApplied, setCustomApplied] = useState(false);
+  const team1 = route.query.get("team1");
+  const team2 = route.query.get("team2");
+  const routeVenue = route.query.get("venue");
+  const strategy = route.query.get("strategy");
+  const requestedOrder = route.query.get("batting_first") ?? strategy;
+  const routeFirst: SimulationBattingOrder = requestedOrder === "team2" || requestedOrder === "random" ? requestedOrder : "team1";
+  const [routeError, setRouteError] = useState(false);
+  const [seasonNotice, setSeasonNotice] = useState("");
+  const customKey = handoff?.xi_ids.join(",") ?? "";
   const drafted = useAsync(async (signal) => {
     if (!handoff) return null;
-    const profiles = await Promise.all(handoff.xi_ids.map((id) => api.player(id, { season_from: 2023 }, signal)));
-    const players = profiles.map(({ player, bowling_summary: bowl }) => ({
-      id: player.player_id, name: player.full_name || player.name, recent: bowl.filtered?.balls ?? 0, career: bowl.overall?.balls ?? 0,
+    const { players: profiles } = await api.playerBriefs(handoff.xi_ids, signal);
+    if (profiles.length !== handoff.xi_ids.length) throw new Error("Some drafted players are unavailable.");
+    const players = profiles.map(player => ({
+      id: player.player_id, name: player.display_name || player.full_name, recent: player.recent_bowl_balls, career: player.career_bowl_balls,
     })).sort((a, b) => b.recent - a.recent || b.career - a.career);
     const count = Math.min(6, Math.max(5, players.filter((player) => player.recent >= 24).length));
     return { bowlers: players.slice(0, count).map((player) => player.id), names: Object.fromEntries(players.map(({ id, name }) => [id, name])) };
-  }, handoff?.xi_ids.join(",") ?? "", Boolean(handoff));
-  const meta = useMeta();
+  }, `player-brief:${customKey}`, Boolean(handoff), 15 * 60_000);
+  const metaRequest = useAsync(api.metaFilters, "meta-filters");
+  const meta = metaRequest.data;
   const { defaultEra } = usePrefs();
-  const [eraOverride, setEra] = useState<SimulationEra | null>(null);
+  const [eraOverride, setEra] = useState<SimulationEra | null>(() => ERA_OPTIONS.find(option => option.value === route.query.get("era"))?.value ?? null);
   const era = eraOverride ?? defaultEra;
   const [presetId, setPresetId] = useState<string | null>(null);
   const [xi, setXi] = useState<XI | null>(null);
@@ -183,25 +224,49 @@ function MatchSimulator({ route }: { route: Route }) {
   const booted = useRef(false);
   const matchday = useRunner<MatchResult<SimulateMatchdayResponse>>();
   const forecast = useRunner<MatchResult<SimulateMatchResponse>>();
+  const forecastCache = useRef(new Map<string, Promise<SimulateMatchResponse>>());
   const startForecast = useCallback((request: MatchRun) => {
-    forecast.run(async (signal) => ({ run: request, result: await api.simulateMatch({ ...request.body, n_sims: 2000 }, signal) }));
+    const cache = forecastCache.current;
+    let pending = cache.get(request.key);
+    if (!pending) {
+      const seed = request.defaultForecast ? SEED : request.body.seed;
+      pending = api.simulateMatch({ ...request.body, seed, n_sims: 2000 }).catch(error => {
+        if (cache.get(request.key) === pending) cache.delete(request.key);
+        throw error;
+      });
+      cache.set(request.key, pending);
+      if (cache.size > 8) cache.delete(cache.keys().next().value!);
+    }
+    const projection = pending;
+    forecast.run(async () => ({ run: request, result: await projection }));
   }, [forecast.run]);
   const startMatchday = useCallback((request: MatchRun) => {
     matchday.run(async (signal) => ({ run: request, result: await api.simulateMatchday(request.body, signal) }));
   }, [matchday.run]);
-  const submit = useCallback((body: SimulateMatchdayRequest, lens: MatchRun["lens"]) => {
+  const submit = useCallback((body: SimulateMatchdayRequest, lens: MatchRun["lens"], lineup?: XI,
+    squadYears?: SquadYears, defaultForecast = false) => {
     let seed = 1000 + Math.floor(Math.random() * (lastSeed.current === null ? 9000 : 8999));
     if (lastSeed.current !== null && seed >= lastSeed.current) seed++;
     lastSeed.current = seed;
-    const next = { body: { ...body, seed }, key: JSON.stringify(body), lens };
+    const squads = lineup && squadYears ? {
+      team1: { team: lineup.team1_name, year: squadYears.team1 },
+      team2: { team: lineup.team2_name, year: squadYears.team2 },
+    } : undefined;
+    const { seed: _seed, ...forecastBody } = body;
+    const next = { body: { ...body, seed }, key: JSON.stringify(forecastBody), lens, squads, defaultForecast };
     setRun(next);
     if (lens === "match") startMatchday(next);
-    startForecast(next);
+    if (lens === "forecast" || defaultForecast) startForecast(next);
   }, [startMatchday, startForecast]);
   const applyPreset = useCallback((preset: SimulatorPreset) => {
     booted.current = true;
     setCustomApplied(false);
+    setRouteError(false);
+    setSeasonNotice("");
     setPresetId(preset.id);
+    setDream(null);
+    setManualYears(false);
+    setXiYears(null);
     setXi(preset);
     setVenue(preset.venue_canonical);
     setFirst("team1");
@@ -212,14 +277,69 @@ function MatchSimulator({ route }: { route: Route }) {
   useEffect(() => {
     if (booted.current) return;
     if (!handoff) {
-      const preset = presets.data?.presets[0];
-      if (preset) applyPreset(preset);
-      return;
+      const requestedPreset = route.query.get("preset");
+      if (requestedPreset && !presets.data && !presets.error) return;
+      const restored = presets.data?.presets.find(preset => preset.id === requestedPreset);
+      if (restored) {
+        const ground = routeVenue || restored.venue_canonical;
+        booted.current = true;
+        setPresetId(restored.id);
+        setXiYears(null);
+        setXi(restored);
+        setFirst(routeFirst);
+        setVenue(ground);
+        submit(matchupBody(restored, ground, era, routeFirst, {}), "match");
+        return;
+      }
+      if (!squads.data || !opponentSquads.data) return;
+      const options = Object.values(squads.data.squads);
+      const awayOptions = Object.values(opponentSquads.data.squads);
+      const findSquad = (name: string | null, list = options) => list.find(squad =>
+        squad.team.toLowerCase() === name?.toLowerCase() || shortFranchise(squad.team).toLowerCase() === name?.toLowerCase());
+      const defaultHome = options.find(squad => squad.team === "Mumbai Indians" && squad.team !== findSquad(team2, awayOptions)?.team)
+        ?? options.find(squad => squad.team !== findSquad(team2, awayOptions)?.team) ?? options[0];
+      const home = findSquad(team1) ?? defaultHome;
+      const defaultAway = findSquad(home?.team !== "Royal Challengers Bengaluru" ? "RCB" : "MI", awayOptions)
+        ?? awayOptions.find(squad => squad.team !== home?.team);
+      const away = findSquad(team2, awayOptions) ?? defaultAway;
+      if (!home || !away || home.team === away.team && years.team1 === years.team2) {
+        setRouteError(true);
+        return;
+      }
+      const a = squadXI(home);
+      const b = squadXI(away);
+      const custom: XI = {
+        team1_name: a.name, team1_batters: a.batters, team1_bowlers: a.bowlers,
+        team2_name: b.name, team2_batters: b.batters, team2_bowlers: b.bowlers,
+      };
+      if (routeVenue && !meta && !metaRequest.error) return;
+      const grounds = meta?.grounds ?? options.map(squad => squad.venue_canonical);
+      const requested = routeVenue?.trim().toLowerCase();
+      const matches = requested ? [...new Set(grounds.filter(ground => shortVenue(ground).toLowerCase().startsWith(requested)))] : [];
+      const ground = grounds.find(ground => ground.toLowerCase() === requested)
+        ?? grounds.find(ground => shortVenue(ground).toLowerCase() === requested)
+        ?? (matches.length === 1 ? matches[0] : home.venue_canonical);
+      const start = window.setTimeout(() => {
+        booted.current = true;
+        setXi(custom);
+        setVenue(ground);
+        setFirst(routeFirst);
+        setSeasonNotice([
+          team1 && !findSquad(team1) ? `${team1} did not play in IPL ${years.team1} — switched to ${home.team}` : "",
+          team2 && !findSquad(team2, awayOptions) ? `${team2} did not play in IPL ${years.team2} — switched to ${away.team}` : "",
+        ].filter(Boolean).join(". "));
+        setPresetId(team1 || team2 || routeVenue ? null : "mi-2026-rcb-2026");
+        const defaultMatch = years.team1 === "2026" && years.team2 === "2026"
+          && home.team === "Mumbai Indians" && away.team === "Royal Challengers Bengaluru"
+          && ground === home.venue_canonical && routeFirst === "team1";
+        submit(matchupBody(custom, ground, era, routeFirst, {}, years), "match", custom, years, defaultMatch);
+      }, 0);
+      return () => window.clearTimeout(start);
     }
     const home = squads.data?.squads[handoff.team];
-    const opponents = Object.values(squads.data?.squads ?? {}).filter((squad) => squad.team !== handoff.team);
+    const opponents = Object.values(opponentSquads.data?.squads ?? {}).filter((squad) => squad.team !== handoff.team);
     const overlap = (squad: DefaultSquad) => squad.xi_ids.filter((id) => handoff.xi_ids.includes(id)).length;
-    const away = opponents.sort((a, b) => overlap(a) - overlap(b) || a.team.localeCompare(b.team))[0];
+    const away = opponents.find(squad => squad.team === team2) ?? opponents.sort((a, b) => overlap(a) - overlap(b) || a.team.localeCompare(b.team))[0];
     if (!home || !away || !drafted.data) return;
     const opponent = squadXI(away);
     const custom: XI = {
@@ -228,14 +348,86 @@ function MatchSimulator({ route }: { route: Route }) {
     };
     booted.current = true;
     setXi(custom);
-    setVenue(home.venue_canonical);
+    setVenue(routeVenue || home.venue_canonical);
+    setFirst(routeFirst);
     setNames(drafted.data.names);
     setCustomApplied(true);
-    submit(matchupBody(custom, home.venue_canonical, era, "team1", {}), "match");
-  }, [applyPreset, drafted.data, era, handoff, presets.data, submit, squads.data]);
+    submit(matchupBody(custom, routeVenue || home.venue_canonical, era, routeFirst, {}, years), "match", custom, years);
+  }, [drafted.data, era, handoff, meta, metaRequest.error, opponentSquads.data, presets.data, presets.error, route, routeFirst, routeVenue, submit, squads.data, team1, team2, years]);
+
+  const applyDream = (preset: DreamMatch) => {
+    booted.current = true;
+    setRouteError(false);
+    setSeasonNotice("");
+    setManualYears(false);
+    setCustomApplied(false);
+    setDream(preset);
+    setYears({ team1: preset.yearA, team2: preset.yearB });
+  };
+  useEffect(() => {
+    if (!squads.data || !opponentSquads.data || (!dream && !manualYears)) return;
+    const home = squads.data.squads;
+    const away = opponentSquads.data.squads;
+    const a = dream ? home[dream.a] : home[xi?.team1_name ?? ""] ?? Object.values(home)[0];
+    const b = dream ? away[dream.b] : away[xi?.team2_name ?? ""] ?? Object.values(away)[0];
+    if (!a || !b) return;
+    const opponent = a.team === b.team && years.team1 === years.team2 ? Object.values(away).find(squad => squad.team !== a.team) ?? b : b;
+    if (!dream && xi) {
+      setSeasonNotice([
+        !home[xi.team1_name] ? `${shortFranchise(xi.team1_name)} did not play in IPL ${years.team1} — switched to ${a.team}` : "",
+        !away[xi.team2_name] ? `${shortFranchise(xi.team2_name)} did not play in IPL ${years.team2} — switched to ${opponent.team}` : "",
+        away[xi.team2_name] && opponent.team !== xi.team2_name ? `Switched the opponent to ${opponent.team} for IPL ${years.team2}` : "",
+      ].filter(Boolean).join(". "));
+    }
+    const changedHome = !!dream || years.team1 !== xiYears?.team1 || !xi;
+    const changedAway = !!dream || years.team2 !== xiYears?.team2 || xi?.team2_name === a.team && years.team1 === years.team2 || !xi;
+    const next: XI = {
+      team1_name: changedHome ? a.team : xi.team1_name,
+      team1_batters: changedHome ? a.batting_order : xi.team1_batters,
+      team1_bowlers: changedHome ? a.bowling_options : xi.team1_bowlers,
+      team2_name: changedAway ? opponent.team : xi.team2_name,
+      team2_batters: changedAway ? opponent.batting_order : xi.team2_batters,
+      team2_bowlers: changedAway ? opponent.bowling_options : xi.team2_bowlers,
+    };
+    setXiYears(years);
+    setXi(next);
+    setPlans(previous => {
+      const plans = { ...previous };
+      if (changedHome) delete plans.team1;
+      if (changedAway) delete plans.team2;
+      return plans;
+    });
+    setManualYears(false);
+    if (!dream) {
+      if (changedHome) setCustomApplied(false);
+      if (!venue) setVenue(a.venue_canonical);
+      return;
+    }
+    setDream(null);
+    setPresetId(dream.id);
+    setVenue(a.venue_canonical);
+    setFirst("team1");
+    submit(matchupBody(next, a.venue_canonical, era, "team1", {}, years), "match", next, years);
+  }, [dream, era, manualYears, opponentSquads.data, squads.data, submit, venue, xi, xiYears, years]);
+
+  useEffect(() => {
+    if (!xi || !venue || manualYears || dream) return;
+    const current = parseHash(window.location.hash);
+    if (current.tab !== "simulator") return;
+    const query = Object.fromEntries(current.query);
+    window.history.replaceState(null, "", href("simulator", [], {
+      ...query, team1: xi.team1_name, team2: xi.team2_name,
+      team1_season: xiYears?.team1, team2_season: xiYears?.team2,
+      venue, era, batting_first: first, preset: xiYears === null ? presetId : undefined,
+      handoff: customApplied ? "custom-xi" : undefined,
+    }));
+  }, [xi, xiYears, venue, era, first, manualYears, dream, presetId, customApplied]);
 
   const actual = matchday.data?.run === run ? matchday.data?.result ?? null : null;
-  const projected = forecast.data?.run === run ? forecast.data?.result ?? null : null;
+  const projected = run && forecast.data?.run.key === run.key ? forecast.data.result : null;
+  useEffect(() => {
+    if (run?.lens === "match" && !run.defaultForecast && actual && !projected) startForecast(run);
+  }, [run, actual, projected, startForecast]);
   useEffect(() => {
     const entries = [matchday.data, forecast.data].flatMap((response) => response ? SIDES.flatMap((side) => {
       if (response.run.body.bowling_plan_ids?.[side]) return [];
@@ -246,17 +438,17 @@ function MatchSimulator({ route }: { route: Route }) {
   }, [matchday.data, forecast.data]);
   const knownNames = useMemo(() => {
     const known = { ...names };
-    for (const squad of Object.values(squads.data?.squads ?? {})) {
-      for (const player of squad.key_xi) known[player.player_id] ??= player.full_name;
+    for (const squad of [...Object.values(squads.data?.squads ?? {}), ...Object.values(opponentSquads.data?.squads ?? {})]) {
+      for (const player of [...squad.key_xi, ...squad.reserve_players]) known[player.player_id] ??= player.display_name || player.full_name || player.player_id;
     }
     for (const side of SIDES) {
       const card = matchday.data?.result.scorecards[side];
-      if (card) for (const player of [...card.batting, ...card.bowling]) known[player.player_id] ??= player.full_name;
+      if (card) for (const player of [...card.batting, ...card.bowling]) known[player.player_id] ??= player.display_name || player.full_name;
       const projection = forecast.data?.result[side];
-      if (projection) for (const player of [...projection.batting_projections, ...projection.bowling_projections]) known[player.player_id] ??= player.full_name;
+      if (projection) for (const player of [...projection.batting_projections, ...projection.bowling_projections]) known[player.player_id] ??= player.display_name || player.full_name;
     }
     return known;
-  }, [names, squads.data, matchday.data, forecast.data]);
+  }, [names, squads.data, opponentSquads.data, matchday.data, forecast.data]);
 
   const venues = useMemo(() => {
     const unique = new Set<string>(meta?.grounds ?? []);
@@ -264,12 +456,11 @@ function MatchSimulator({ route }: { route: Route }) {
     for (const squad of Object.values(squads.data?.squads ?? {})) unique.add(squad.venue_canonical);
     return [...unique].sort().map((value) => ({ value, label: shortVenue(value) }));
   }, [meta, presets.data, squads.data]);
-  const body = xi && venue ? matchupBody(xi, venue, era, first, plans) : null;
+  const body = xi && venue && !dream && !manualYears ? matchupBody(xi, venue, era, first, plans, xiYears ?? undefined) : null;
   const haveResult = Boolean(actual || projected);
   const canCollapse = Boolean(matchday.data || forecast.data);
   const changed = run && haveResult && run.key !== JSON.stringify(body);
   const handoffError = handoff && !xi && (drafted.error ?? squads.error ?? (squads.data && !squads.data.squads[handoff.team] ? new Error("The custom XI’s franchise has no current squad.") : null));
-  const franchises = Object.keys(squads.data?.squads ?? {}).sort();
 
   const setPlan = (side: SimulationSide, plan: string[] | null) => setPlans((previous) => {
     const next = { ...previous };
@@ -278,10 +469,12 @@ function MatchSimulator({ route }: { route: Route }) {
     return next;
   });
   const setFranchise = (side: SimulationSide, team: string) => {
-    const squad = squads.data?.squads[team];
+    const squad = (side === "team1" ? squads : opponentSquads).data?.squads[team];
     if (!xi || !squad) return;
     const next = squadXI(squad);
     setPresetId(null);
+    setSeasonNotice("");
+    setXiYears(years);
     if (side === "team1") setCustomApplied(false);
     setXi({ ...xi, [side + "_name"]: next.name, [side + "_batters"]: next.batters, [side + "_bowlers"]: next.bowlers });
     setPlan(side, null);
@@ -291,7 +484,7 @@ function MatchSimulator({ route }: { route: Route }) {
     setTacticsOpen(false);
     if (window.matchMedia("(max-width: 639px)").matches) setupButton.current?.focus();
     setSetupOpen(false);
-    submit(body, "match");
+    submit(body, "match", xi ?? undefined, xiYears ?? undefined);
   };
   const runForecast = () => {
     if (!body) return;
@@ -299,7 +492,7 @@ function MatchSimulator({ route }: { route: Route }) {
       // Keep the completed match and run the comparison against the same setup and seed.
       setHubLens({ run, lens: "forecast" });
       startForecast(run);
-    } else submit(body, "forecast");
+    } else submit(body, "forecast", xi ?? undefined, xiYears ?? undefined);
   };
   const bowlingPlan = (side: SimulationSide) => {
     if (!xi) return { overs: [], provisional: false };
@@ -319,6 +512,13 @@ function MatchSimulator({ route }: { route: Route }) {
 
   return (
     <div className="min-w-0 space-y-3">
+      {routeError && <p role="status" className="text-sm text-amber">This matchup needs two different current IPL franchises. Choose a match preset below.</p>}
+      {seasonNotice && <p role="status" className="text-sm text-amber">{seasonNotice}</p>}
+      {!handoff && squads.error != null && <ErrorBanner error={squads.error} onRetry={squads.reload} compact />}
+      {opponentSquads.error != null && opponentSquads.error !== squads.error && <ErrorBanner error={opponentSquads.error} onRetry={opponentSquads.reload} compact />}
+      {!presetId && !routeError && strategy && ["win_now", "future_3yr", "budget_value"].includes(strategy) && (
+        <span className="text-xs text-muted">Scenario brief · {strategy.replaceAll("_", " ")}</span>
+      )}
       {customApplied && handoff && <div role="status" className="flex flex-wrap items-center gap-2 rounded-lg border border-hair border-l-4 bg-white px-3 py-2 text-xs" style={{ borderLeftColor: franchiseColor(handoff.team) }}>
         <strong>Custom XI · {handoff.label || handoff.team}</strong>
         <span className="text-muted">{handoff.source === "auction" ? "Auction Room" : "Roster Builder"}</span>
@@ -327,30 +527,54 @@ function MatchSimulator({ route }: { route: Route }) {
       {handoffError && <ErrorBanner error={handoffError} onRetry={() => { drafted.reload(); squads.reload(); }} compact />}
       {!handoff && route.query.get("handoff") === "custom-xi" && <p role="status" className="text-sm text-amber">No complete custom XI was available in this session.</p>}
       <Card pad={false} className="p-2.5 sm:p-3">
+        <p className="mb-1 text-xs font-bold text-muted">Dream Matchups</p>
+        <div className="mb-2 flex flex-wrap gap-1.5" role="group" aria-label="Dream Matchups">
+          {DREAM_MATCHUPS.map(preset => <button key={preset.id} type="button" aria-pressed={(dream?.id ?? presetId) === preset.id}
+            onClick={() => applyDream(preset)} className="rounded-full border border-hair bg-paper px-2.5 py-1 text-xs font-semibold hover:border-ink aria-pressed:border-ink aria-pressed:bg-ink aria-pressed:text-white">
+            {preset.label}
+          </button>)}
+        </div>
+        {(dream || manualYears) && !squads.error && !opponentSquads.error && <p role="status" className="mb-2 text-xs text-muted">Loading season squads…</p>}
         {xi && canCollapse && <button ref={setupButton} type="button" aria-expanded={setupOpen} aria-controls={setupId}
           onClick={() => setSetupOpen(!setupOpen)} className="flex w-full min-w-0 items-center justify-between gap-2 text-left text-xs font-semibold sm:hidden">
           <span className="min-w-0 truncate">{shortFranchise(xi.team1_name)} v {shortFranchise(xi.team2_name)} · {shortVenue(venue)}</span>
           <span className="shrink-0">{setupOpen ? "Collapse" : "Edit"}</span>
         </button>}
         <div id={setupId} className={cx("min-w-0 space-y-2", canCollapse && !setupOpen && "hidden sm:block", canCollapse && "max-sm:mt-2")}>
-          {presets.error != null && !presets.data ? <ErrorBanner error={presets.error} onRetry={presets.reload} compact /> :
-            <div className="flex flex-wrap gap-1.5" role="group" aria-label="Match presets">
-              {presets.data?.presets.map((preset) => (
+          <p className="text-xs font-bold text-muted">All-Star XIs</p>
+          <div className="flex flex-wrap gap-1.5" role="group" aria-label="All-Star XIs">
+              {presets.data?.presets.filter(preset => preset.id !== "mi-2020-csk-2023").map((preset) => (
                 <button key={preset.id} type="button" title={preset.name} aria-pressed={presetId === preset.id && venue === preset.venue_canonical}
                   onClick={() => applyPreset(preset)} className="rounded-full border border-hair bg-paper px-2.5 py-1 text-xs font-semibold hover:border-ink aria-pressed:border-ink aria-pressed:bg-ink aria-pressed:text-white">
                   {PRESET_MATCHUPS[preset.id] ?? preset.name}
                 </button>
-              )) ?? <Skeleton className="h-7 w-full max-w-sm rounded-full" />}
-            </div>}
+              ))}
+          </div>
+          {presets.error != null && !presets.data && <ErrorBanner error={presets.error} onRetry={presets.reload} compact />}
           <div className="grid grid-cols-2 items-end gap-2 border-t border-hair pt-2 sm:flex sm:flex-wrap">
-            {xi && SIDES.map((side, i) => {
-              const name = i === 0 ? xi.team1_name : xi.team2_name;
-              const opponent = i === 0 ? xi.team2_name : xi.team1_name;
-              return <Field key={side} label={i === 0 ? "Team A" : "Team B"} className="sm:w-36">
-                <Select value={name} onChange={(team) => setFranchise(side, team)}
-                  options={[...new Set([name, ...franchises])].filter((team) => team !== opponent)
-                    .map((team) => ({ value: team, label: team === name ? shortFranchise(team) : team }))} />
-              </Field>;
+            {SIDES.map((side, i) => {
+              const name = (i === 0 ? xi?.team1_name : xi?.team2_name) ?? "";
+              const opponent = i === 0 ? xi?.team2_name : xi?.team1_name;
+              const roster = (i === 0 ? squads : opponentSquads).data;
+              const franchises = Object.keys(roster?.squads ?? {}).sort();
+              return <div key={side} className="col-span-2 grid min-w-0 gap-2 sm:w-56">
+                <Field label={`Team ${i + 1} season`} className="w-full max-w-56"><Select value={xiYears === null && !dream && !manualYears ? "" : years[side]}
+                  options={SQUAD_SEASON_OPTIONS} placeholder={xiYears === null ? "Choose a squad season" : undefined}
+                  onChange={season => {
+                    if (!season) return;
+                    booted.current = true;
+                    setRouteError(false);
+                    setDream(null);
+                    setPresetId(null);
+                    setManualYears(true);
+                    setYears(current => ({ ...current, [side]: season }));
+                  }} /></Field>
+                <Field label={`Team ${i + 1}`} className="sm:w-40">
+                  <Select value={name} onChange={(team) => setFranchise(side, team)} placeholder={!name ? "Choose a franchise" : undefined}
+                    options={[...new Set([...(name ? [name] : []), ...franchises])]
+                      .filter(team => team === name || years.team1 !== years.team2 || team !== opponent)} />
+                </Field>
+              </div>;
             })}
             <Field label="Venue" className="sm:w-40"><Select value={venue} onChange={setVenue} options={venues} placeholder="Choose a ground" /></Field>
             <Field label="Era" className="sm:w-40"><Select value={era} onChange={(value) => setEra(value as SimulationEra)} options={ERA_OPTIONS} /></Field>
@@ -386,8 +610,9 @@ function MatchSimulator({ route }: { route: Route }) {
       {run && forecast.error != null && <ErrorBanner error={forecast.error} onRetry={() => startForecast(run)} compact />}
       {run && haveResult && <MatchHub key={run.body.seed + "-" + run.key + "-" + initialLens}
         matchday={actual} forecast={projected} forecastLoading={forecast.loading} initialLens={initialLens}
+        squads={run.squads} visible={visible}
         onPlayAnother={body && !matchday.loading ? play : undefined} onRunForecast={() => startForecast(run)} />}
-      {!haveResult && (matchday.loading || forecast.loading || presets.loading || (handoff && !xi && !handoffError)) &&
+      {!haveResult && (matchday.loading || forecast.loading || squads.loading || (handoff && !xi && !handoffError)) &&
         <Card><Skeleton className="mb-2 h-8 w-3/4" /><Skeleton className="h-24 w-full" /></Card>}
     </div>
   );
@@ -503,7 +728,7 @@ function TacticsDrawer({ xi, plans, first, setFirst, setPlan, bowlingPlan, onEdi
                 </div>
                 {swap === i && <div className="mt-1 pl-6">
                   <SearchCombobox autoFocus include={["players"]} placeholder="Find a replacement player" onSelect={(hit) => {
-                    if (hit.kind === "player") replace(i, { id: hit.player.player_id, label: hit.player.full_name || hit.player.name });
+                    if (hit.kind === "player") replace(i, { id: hit.player.player_id, label: hit.player.display_name || hit.player.full_name || hit.player.name });
                   }} />
                   {warning && <p role="alert" className="mt-1 text-xs text-crimson">{warning}</p>}
                 </div>}
@@ -579,8 +804,12 @@ function OverEditor({ plan, over, bowlers, name, onPick }: {
 
 function EntryPointOptimizer({ initialBatter, visible }: { initialBatter: string | null; visible: boolean }) {
   const meta = useMeta();
+  const [season, setSeason] = useState("2026");
+  const [opponent, setOpponent] = useState("Mumbai Indians");
+  const squads = useSimulatorSquads(season);
+  const attack = squads.data?.squads[opponent] ?? Object.values(squads.data?.squads ?? {})[0];
   const [batter, setBatterState] = useState<{ id: string; name: string | null } | null>(() => {
-    if (!initialBatter) return null;
+    if (!initialBatter) return QUICK_PICKS[0];
     return { id: initialBatter, name: QUICK_PICKS.find((q) => q.id === initialBatter)?.name ?? null };
   });
   const [venue, setVenue] = useState("Wankhede Stadium, Mumbai");
@@ -588,7 +817,9 @@ function EntryPointOptimizer({ initialBatter, visible }: { initialBatter: string
   const [selectedEra, setEra] = useState<SimulationEra | null>(null);
   const era = selectedEra ?? defaultEra;
   const [innings, setInnings] = useState<InningsNum>(1);
-  const opt = useRunner<EntryPointResponse>();
+  const [precision, setPrecision] = useState(false);
+  const nSims = precision ? 1000 : 400;
+  const opt = useRunner<{ result: EntryPointResponse; team: string; season: string; settings: string }>();
 
   const venues = useMemo(() => {
     const set = new Set<string>(meta?.grounds ?? []);
@@ -597,11 +828,18 @@ function EntryPointOptimizer({ initialBatter, visible }: { initialBatter: string
   }, [meta, venue]);
 
   const runFor = useCallback(
-    (id: string, v: string, e: SimulationEra, inn: InningsNum) => opt.run((s) => api.optimizeEntryPoint({ batter_id: id, venue_canonical: v, era: e, innings: inn, n_sims: 1000, seed: SEED }, s)),
-    [opt.run],
+    (id: string, v: string, e: SimulationEra, inn: InningsNum) => {
+      if (attack) opt.run(async signal => ({
+        result: await api.optimizeEntryPoint({ batter_id: id, venue_canonical: v, era: e, innings: inn,
+          opposition_bowler_ids: attack.bowling_options.filter(pid => pid !== id), n_sims: nSims, seed: SEED }, signal),
+        team: attack.team, season, settings: JSON.stringify([id, v, e, inn, attack.team, season, nSims]),
+      }));
+    }, [attack, season, nSims, opt.run],
   );
 
+  const booted = useRef(false);
   const setBatter = (b: { id: string; name: string | null } | null) => {
+    booted.current = !b || Boolean(attack);
     setBatterState(b);
     const query = Object.fromEntries(parseHash(window.location.hash).query);
     delete query.player;
@@ -610,20 +848,20 @@ function EntryPointOptimizer({ initialBatter, visible }: { initialBatter: string
   };
 
   // A deep link from a player profile runs straight away.
-  const booted = useRef(false);
   useEffect(() => {
-    if (!batter || booted.current) return;
+    if (!visible || !batter || !attack || booted.current) return;
     const start = window.setTimeout(() => {
       booted.current = true;
       runFor(batter.id, venue, era, innings);
     }, 0);
     return () => window.clearTimeout(start);
-  }, [batter, venue, era, innings, runFor]);
+  }, [visible, batter, attack, venue, era, innings, runFor]);
 
   // Results carry the full name, which fills in the chip for deep-linked ids.
-  const d = opt.data;
+  const d = opt.data?.result;
+  const settingsChanged = opt.data && opt.data.settings !== JSON.stringify([batter?.id, venue, era, innings, attack?.team, season, nSims]);
   useEffect(() => {
-    if (d && batter && d.player_id === batter.id && !batter.name) setBatterState({ id: batter.id, name: d.full_name });
+    if (d && batter && d.player_id === batter.id && !batter.name) setBatterState({ id: batter.id, name: d.display_name || d.full_name });
   }, [d, batter]);
 
   return (
@@ -636,7 +874,7 @@ function EntryPointOptimizer({ initialBatter, visible }: { initialBatter: string
               include={["players"]}
               selectedLabel={batter ? (batter.name ?? "Loading…") : null}
               onClear={() => setBatter(null)}
-              onSelect={(hit) => hit.kind === "player" && setBatter({ id: hit.player.player_id, name: hit.player.full_name })}
+              onSelect={(hit) => hit.kind === "player" && setBatter({ id: hit.player.player_id, name: hit.player.display_name || hit.player.full_name })}
             />
           </Field>
           <Field label="Venue">
@@ -646,7 +884,7 @@ function EntryPointOptimizer({ initialBatter, visible }: { initialBatter: string
             <Select value={era} onChange={(v) => setEra(v as SimulationEra)} options={ERA_OPTIONS} />
           </Field>
           <Field label="Innings">
-            <Segmented
+            <Segmented ariaLabel="Innings"
               value={innings}
               onChange={setInnings}
               options={[
@@ -655,6 +893,19 @@ function EntryPointOptimizer({ initialBatter, visible }: { initialBatter: string
               ]}
             />
           </Field>
+        </div>
+        <div className="mt-3 grid gap-2 sm:grid-cols-2">
+          <Field label="Opposition squad season"><Select value={season} onChange={setSeason} options={SQUAD_SEASON_OPTIONS} /></Field>
+          <Field label="Opposition attack"><Select value={attack?.team ?? ""} onChange={setOpponent}
+            options={Object.keys(squads.data?.squads ?? {}).sort()} placeholder="Choose an attack" /></Field>
+        </div>
+        {squads.error != null && <ErrorBanner error={squads.error} onRetry={squads.reload} compact />}
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <label className="inline-flex items-center gap-1.5 text-xs font-semibold">
+            <input type="checkbox" checked={precision} onChange={event => setPrecision(event.target.checked)} className="accent-turf" />
+            High precision (1,000 sims)
+          </label>
+          {settingsChanged && !opt.loading && <Pill tone="amber">Settings changed — click Find best entry</Pill>}
         </div>
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">Try</span>
@@ -671,7 +922,7 @@ function EntryPointOptimizer({ initialBatter, visible }: { initialBatter: string
             </button>
           ))}
           <button
-            disabled={!batter || opt.loading}
+            disabled={!batter || !attack || opt.loading}
             onClick={() => batter && runFor(batter.id, venue, era, innings)}
             className="ml-auto inline-flex h-[36px] items-center gap-2 rounded-lg bg-turf px-5 text-[13px] font-bold text-white shadow-sm hover:bg-turf/90 disabled:cursor-not-allowed disabled:opacity-50"
           >
@@ -683,11 +934,11 @@ function EntryPointOptimizer({ initialBatter, visible }: { initialBatter: string
 
       {opt.error != null && <ErrorBanner error={opt.error} onRetry={() => batter && runFor(batter.id, venue, era, innings)} />}
 
-      {d ? (
+      {d && opt.data ? (
         <div className={cx("space-y-5 transition-opacity", opt.loading && "opacity-60")}>
-          {visible && <EntryResults d={d} />}
+          {visible && <EntryResults d={d} opponent={opt.data.team} attackSeason={opt.data.season} />}
         </div>
-      ) : opt.loading ? (
+      ) : opt.loading || (squads.loading && batter) ? (
         <Card><Skeleton className="mb-2 h-8 w-3/4" /><Skeleton className="h-24 w-full" /></Card>
       ) : (
         !opt.error && (
@@ -700,7 +951,7 @@ function EntryPointOptimizer({ initialBatter, visible }: { initialBatter: string
   );
 }
 
-function EntryResults({ d }: { d: EntryPointResponse }) {
+function EntryResults({ d, opponent, attackSeason }: { d: EntryPointResponse; opponent: string; attackSeason: string }) {
   const curve = [...d.curve].sort((a, b) => a.entry_over - b.entry_over);
   const best = curve.find((c) => c.entry_over === d.optimal_entry_over);
   // ErrorBar wants offsets from the bar top, not absolute bounds.
@@ -730,7 +981,7 @@ function EntryResults({ d }: { d: EntryPointResponse }) {
           </div>
           <div>
             <div className="flex flex-wrap items-center gap-1.5 text-[12px] text-muted">
-              <span className="text-[15px] font-bold text-ink">{d.full_name}</span>· {shortVenue(d.venue_canonical)} · {d.innings === 1 ? "Setting" : "Chasing"} · <Pill>{ERA_SHORT[d.era]}</Pill>
+              <span className="text-[15px] font-bold text-ink">{d.display_name || d.full_name} vs {opponent} ({attackSeason})</span>· {shortVenue(d.venue_canonical)} · {d.innings === 1 ? "Setting" : "Chasing"} · <Pill>{ERA_SHORT[d.era]}</Pill>
             </div>
             <p className="mt-2 flex gap-2 text-[14px] leading-relaxed text-ink-soft">
               <Sparkles size={16} className="mt-0.5 shrink-0 text-turf" />

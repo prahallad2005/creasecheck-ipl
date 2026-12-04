@@ -5,23 +5,29 @@ Run: ``uv run uvicorn api.main:app --reload --port 8000``
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import json
 import logging
 from contextlib import asynccontextmanager
+from functools import lru_cache
 from typing import Annotated, Any, Literal
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
+import duckdb
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, Response
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ValidationError, ValidatorFunctionWrapHandler, WrapValidator
+from pydantic import BaseModel, BeforeValidator, ValidationError, ValidatorFunctionWrapHandler, WrapValidator
+from starlette.concurrency import run_in_threadpool
 from starlette.routing import Match
 
-from models import jev_router
+from models import jev_router, mvp
+from models.player_names import display_name
 
 from . import compare as cmp
 from . import match_center
@@ -29,16 +35,18 @@ from . import queries as q
 from . import statsguru
 from . import teams as tm
 from .batch_claims import fact_check_batch
-from .db import DB_PATH, MANIFEST_PATH, METRICS_PATH, DatabaseUnavailable, dumps, read_json
+from .db import DB_PATH, MANIFEST_PATH, METRICS_PATH, MODEL_DIR, DatabaseUnavailable, dumps, query, read_json
 from .db import ROOT as REPO_ROOT
 from .model_registry import ModelUnavailable, models_ready, registry
 from .schemas import (
     BatchFactCheckRequest, EntryPointRequest, FactCheckRequest, ImpactSubRequest, JevStatsguruRequest,
     JevTextRequest, JevTranscriptRequest, PlayerAwareWinProbRequest, RecommendBowlerRequest, RosterEvalRequest,
     SeasonCustomXiOverride, SeasonSaveAdvanceRequest, SeasonSaveFixtureRequest, SeasonSaveInitRequest,
-    SimulateMatchdayRequest, SimulateMatchRequest, SimulateSeasonRequest, SquadGapsRequest, WinProbRequest,
+    SimulateInningsRequest, SimulateMatchdayRequest, SimulateMatchRequest, SimulateOverRequest,
+    SimulateSeasonRequest, SquadGapsRequest, SquadSeason, WinProbRequest,
+    MatchImpact, MvpLeaderboard, WarRoomState,
 )
-from .search import search as run_search
+from .search import norm, search as run_search, search_grounds, warm_player_index
 
 log = logging.getLogger("creasecheck.api")
 
@@ -50,9 +58,52 @@ class SafeJSONResponse(JSONResponse):
         return dumps(content)
 
 
+async def _warm_analytics() -> None:
+    async def warm(name: str, load, *args) -> None:
+        try:
+            await run_in_threadpool(load, *args)
+        except (DatabaseUnavailable, ModelUnavailable, HTTPException, duckdb.Error, OSError) as exc:
+            log.warning("Skipping %s warmup: %s", name, exc)
+
+    async def warm_simulators() -> None:
+        await warm("Match Sim", _warm_match_simulator)
+        await warm("Season Sim", lambda: registry.get("season").warm_forecasts())
+
+    await asyncio.gather(
+        warm("Desk", registry.get, "claims"),
+        warm("Compare", cmp.warm_compare),
+        warm("Home team", tm.team_detail, "Mumbai Indians"),
+        warm("Home replay", _win_curve, "1529281"),
+        warm_simulators(),
+    )
+
+
 @asynccontextmanager
 async def _lifespan(_: FastAPI):
     registry.precomputed_response("season", "simulate_season")
+    analytics = asyncio.create_task(_warm_analytics())
+    try:
+        await run_in_threadpool(warm_player_index)
+    except DatabaseUnavailable as exc:
+        log.warning("Skipping search warmup: %s", exc)
+    try:
+        from models.season_simulator import warm_historical_squads
+
+        await run_in_threadpool(warm_historical_squads, DB_PATH, MODEL_DIR)
+    except (DatabaseUnavailable, duckdb.Error, OSError, ValueError) as exc:
+        log.warning("Skipping squad warmup: %s", exc)
+    try:
+        await run_in_threadpool(moneyball_highlights)
+    except ModelUnavailable as exc:
+        log.warning("Skipping highlights warmup: %s", exc)
+    try:
+        from models.ball_simulator import _chase_pressure_probabilities, warm_ball_simulator_artifact
+
+        await run_in_threadpool(warm_ball_simulator_artifact, MODEL_DIR)
+        await run_in_threadpool(_chase_pressure_probabilities, str(DB_PATH.resolve()))
+    except (FileNotFoundError, DatabaseUnavailable, duckdb.Error) as exc:
+        log.warning("Skipping simulator warmup: %s", exc)
+    await analytics
     yield
 
 
@@ -70,6 +121,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(GZipMiddleware, minimum_size=1000)
 
 
 # --------------------------------------------------------------------------- errors
@@ -126,9 +178,26 @@ def _require_player(player_id: str, label: str = "player") -> dict[str, Any]:
     return meta
 
 
+def _require_players(players: dict[str, str]) -> None:
+    known = {row["player_id"] for row in query("SELECT player_id FROM players WHERE player_id IN (SELECT unnest(?))", [list(players)])}
+    for player, label in players.items():
+        if player not in known:
+            raise HTTPException(404, detail=f"Unknown {label} id '{player}'")
+
+
 def _canonical_ground(venue: str) -> str | None:
-    wanted = venue.strip().lower()
-    return next((g["venue_canonical"] for g in q.grounds_list() if g["venue_canonical"].lower() == wanted), None)
+    wanted = norm(venue)
+    if not wanted:
+        return None
+    names = [g["venue_canonical"] for g in q.grounds_list()]
+    for name in names:
+        if norm(name) == wanted:
+            return name
+    short = [name for name in names if norm(name.split(",", 1)[0]) == wanted]
+    if len(short) == 1:
+        return short[0]
+    matches = search_grounds(venue, 2)
+    return matches[0]["venue_canonical"] if len(matches) == 1 else None
 
 
 def _require_ground(venue: str) -> str:
@@ -214,15 +283,38 @@ def players_compare(
     phase: str | None = None,
     season_from: int | None = None,
     season_to: int | None = None,
-) -> dict[str, Any]:
+) -> Response:
     player_ids = cmp.parse_ids(ids)
     role = role.strip().lower()
-    if role not in ("batting", "bowling"):
-        raise HTTPException(400, detail="role must be 'batting' or 'bowling'")
+    if role not in ("batting", "bowling", "overall"):
+        raise HTTPException(400, detail="role must be 'batting', 'bowling' or 'overall'")
     f = _filters(ground=ground, bowling_type=bowling_type, bowling_category=bowling_category, innings=innings,
                  phase=phase, season_from=season_from, season_to=season_to)
-    metas = [_require_player(pid) for pid in player_ids]
-    return cmp.compare(metas, role, f)
+    return Response(cmp.compare_response(tuple(player_ids), role, f), media_type="application/json")
+
+
+@app.get("/api/players/brief")
+def player_briefs(ids: Annotated[str, Query(min_length=1, max_length=1200)]) -> dict[str, Any]:
+    player_ids = list(dict.fromkeys(pid.strip() for pid in ids.split(",") if pid.strip()))
+    if not 1 <= len(player_ids) <= 50:
+        raise HTTPException(422, "Choose between 1 and 50 player IDs")
+    rows = query("""
+        WITH requested AS (SELECT unnest(?::VARCHAR[]) AS player_id),
+             bowling AS (
+                 SELECT bowler_id AS player_id, count(*) AS recent_bowl_balls
+                 FROM deliveries JOIN requested ON bowler_id = requested.player_id
+                 WHERE season >= 2023 AND is_legal_ball AND innings IN (1, 2) AND NOT is_super_over
+                 GROUP BY bowler_id
+             )
+        SELECT p.player_id, p.full_name, p.name,
+               coalesce(b.recent_bowl_balls, 0) AS recent_bowl_balls,
+               coalesce(p.total_balls_bowled, 0) AS career_bowl_balls
+        FROM requested JOIN players p USING (player_id) LEFT JOIN bowling b USING (player_id)
+    """, [player_ids])
+    by_id = {row["player_id"]: row for row in rows}
+    for row in rows:
+        row["display_name"] = display_name(row["player_id"], row["full_name"], row.pop("name"))
+    return {"players": [by_id[pid] for pid in player_ids if pid in by_id]}
 
 
 @app.get("/api/players/{player_id}")
@@ -259,8 +351,13 @@ class StatsguruParams(BaseModel):
     discipline: str = "batting"
     group_by: str | None = None
     player_id: str | None = None
+    vs_bowler_id: str | None = None
+    vs_batter_id: str | None = None
+    left_arm_spin: bool = False
+    decided_only: bool = False
     min_balls: int = 0
     min_innings: int = 0
+    min_matches: int = 0
     sort: str | None = None
     order: str = "desc"
     limit: int = 100
@@ -354,8 +451,25 @@ def simulator_presets() -> dict[str, Any]:
     return {"presets": _model_call("ball_sim", "get_presets")}
 
 
+@app.get("/api/simulator/squads")
+def simulator_squads(season: SquadSeason = "2026") -> Response:
+    from models.season_simulator import simulator_squads_response
+
+    try:
+        payload = simulator_squads_response(season, DB_PATH, MODEL_DIR)
+    except (OSError, ValueError, KeyError) as exc:
+        raise ModelUnavailable(f"Could not load season squads: {exc}") from exc
+    return Response(payload, media_type="application/json")
+
+
 @app.post("/api/simulator/match")
 def simulator_match(req: SimulateMatchRequest) -> dict[str, Any]:
+    return _match_forecast(req.model_dump_json())
+
+
+@lru_cache(maxsize=8)
+def _match_forecast(request_body: str) -> dict[str, Any]:
+    req = SimulateMatchRequest.model_validate_json(request_body)
     return _model_call("ball_sim", "simulate_match", **_simulator_match_args(req))
 
 
@@ -365,10 +479,24 @@ def simulator_matchday(req: SimulateMatchdayRequest) -> dict[str, Any]:
     return _model_call("ball_sim", "simulate_matchday", **args, wp_model=registry.get("win_prob"))
 
 
+def _warm_match_simulator() -> None:
+    from models.ball_simulator import SIMULATION_ERAS
+
+    simulator_presets()
+    squads = json.loads(simulator_squads("2026").body)["squads"]
+    home, away = squads["Mumbai Indians"], squads["Royal Challengers Bengaluru"]
+    params = {"venue_canonical": home["venue_canonical"]}
+    for side, squad in (("team1", home), ("team2", away)):
+        params.update({f"{side}_name": squad["team"], f"{side}_batters": squad["batting_order"],
+                       f"{side}_bowlers": squad["bowling_options"][:7]})
+    simulator_matchday(SimulateMatchdayRequest(era="all_time", **params))
+    for era in SIMULATION_ERAS:
+        simulator_match(SimulateMatchRequest(era=era, **params))
+
+
 def _simulator_match_args(req: SimulateMatchdayRequest) -> dict[str, Any]:
     venue = _require_ground(req.venue_canonical)
-    for player_id in dict.fromkeys(req.team1_batters + req.team1_bowlers + req.team2_batters + req.team2_bowlers):
-        _require_player(player_id)
+    _require_players(dict.fromkeys(req.team1_batters + req.team1_bowlers + req.team2_batters + req.team2_bowlers, "player"))
     args = req.model_dump()
     plans = args.pop("bowling_plan_ids") or {}
     if plans.keys() - {"team1", "team2"}:
@@ -380,9 +508,7 @@ def _simulator_match_args(req: SimulateMatchdayRequest) -> dict[str, Any]:
 @app.post("/api/simulator/entry-point")
 def simulator_entry_point(req: EntryPointRequest) -> dict[str, Any]:
     venue = _require_ground(req.venue_canonical)
-    _require_player(req.batter_id, "batter")
-    for bowler_id in dict.fromkeys(req.opposition_bowler_ids or []):
-        _require_player(bowler_id, "bowler")
+    _require_players(dict.fromkeys(req.opposition_bowler_ids or [], "bowler") | {req.batter_id: "batter"})
     return _model_call("ball_sim", "optimize_entry_point", **(req.model_dump() | {"venue_canonical": venue}))
 
 
@@ -411,6 +537,7 @@ def _validate_season_override(override) -> None:
             _require_player(override.replacement_player_id, "replacement player")
 
 
+@app.post("/api/simulator/season-save/init", operation_id="initialize_squad_season_save")
 @app.post("/api/simulator/season/save/init")
 def simulator_season_save_init(req: SeasonSaveInitRequest) -> dict[str, Any]:
     _validate_season_override(req.overrides)
@@ -419,7 +546,33 @@ def simulator_season_save_init(req: SeasonSaveInitRequest) -> dict[str, Any]:
 
 @app.post("/api/simulator/season/save/advance")
 def simulator_season_save_advance(req: SeasonSaveAdvanceRequest) -> dict[str, Any]:
-    return _model_call("season", "advance_season_save", **req.model_dump())
+    if not req.until_user_fixture:
+        return _model_call("season", "advance_season_save", req.save, req.count)
+    return advance_to_user_fixture(req.save, req.focus_team)
+
+
+def advance_to_user_fixture(save: dict[str, Any], focus_team: str | None) -> dict[str, Any]:
+    model = registry.get("season")
+    try:
+        cursor = model._save_context(save)._validate_save(save)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    team = focus_team or save.get("user_team")
+    if team not in {row["team"] for row in save["standings"]}:
+        raise HTTPException(400, "Choose a season team before simulating to its next fixture")
+    while cursor < len(save["fixtures"]):
+        pending = save["fixtures"][cursor:]
+        # Bracket opponents become known after the preceding fixture.
+        count = next((i for i, fixture in enumerate(pending)
+                      if team in (fixture["home"], fixture["away"]) or not fixture["home"] or not fixture["away"]),
+                     len(pending))
+        if count == 0:
+            if team in (pending[0]["home"], pending[0]["away"]):
+                break
+            count = 1
+        save = _model_call("season", "advance_season_save", save, count)
+        cursor = save["next_fixture_index"]
+    return save
 
 
 @app.post("/api/simulator/season/save/fixture")
@@ -436,17 +589,17 @@ def teams() -> dict[str, Any]:
     return {"total": len(rows), "teams": rows}
 
 
-def _parse_ipl_season(value: Any, handler: ValidatorFunctionWrapHandler) -> int | None:
+def _parse_ipl_season(value: Any, handler: ValidatorFunctionWrapHandler) -> int | Literal["latest"] | None:
     try:
         return handler(value)
     except ValidationError as exc:
-        raise HTTPException(400, detail="IPL season must be an integer") from exc
+        raise HTTPException(400, detail="IPL season must be an integer or 'latest'") from exc
 
 
 @app.get("/api/teams/power-tiers")
 def team_power_tiers(
     era: Literal["impact_sub", "all_time"] = "impact_sub",
-    season: Annotated[int | None, Query(), WrapValidator(_parse_ipl_season)] = None,
+    season: Annotated[int | Literal["latest"] | None, Query(), WrapValidator(_parse_ipl_season)] = None,
     cycle: str | None = None,
 ) -> dict[str, Any]:
     try:
@@ -468,24 +621,43 @@ def team_detail(team_name: str) -> dict[str, Any]:
 # --------------------------------------------------------------------------- matchups
 
 
+def _both_innings(value: Any) -> Any:
+    return None if isinstance(value, str) and value.strip().lower() in ("all", "both", "") else value
+
+
+@app.get("/api/matchup", include_in_schema=False)
 @app.get("/api/matchups")
-def matchups(
+def matchups_route(
     batter_id: str = Query(..., min_length=1),
     bowler_id: str | None = None,
     bowling_type: str | None = None,
     venue_canonical: str | None = None,
     phase: str | None = None,
-    innings: int | None = None,
+    innings: Annotated[int | None, BeforeValidator(_both_innings)] = None,
+) -> dict[str, Any]:
+    if phase and phase.strip().lower() == "all":
+        phase = None
+    return matchups(batter_id, bowler_id, bowling_type, venue_canonical, phase, innings, aggregate_context=True)
+
+
+def matchups(
+    batter_id: str, bowler_id: str | None = None, bowling_type: str | None = None,
+    venue_canonical: str | None = None, phase: str | None = None, innings: int | None = None,
+    *, aggregate_context: bool = False,
 ) -> dict[str, Any]:
     batter = _require_player(batter_id, "batter")
     bowler = _require_player(bowler_id, "bowler") if bowler_id else None
     f = _filters(bowling_type=bowling_type, phase=phase, innings=innings, ground=venue_canonical)
+    if not bowler and not f.bowling_type:
+        raise q.BadRequest("pass bowler_id or bowling_type")
     history = q.matchup_history(batter_id, bowler_id, f.bowling_type, f.ground, f.phase, f.innings)
+    # The CLI directly calls this function and describes its original defaults.
+    model_phase, model_innings = (f.phase, f.innings) if aggregate_context else (f.phase or "Middle", f.innings or 1)
     try:
         prediction = _model_call(
             "matchup", "predict_matchup",
             batter_id=batter_id, bowler_id=bowler_id, bowling_type=None if bowler_id else f.bowling_type,
-            venue_canonical=f.ground, phase=f.phase or "Middle", innings=f.innings or 1,
+            venue_canonical=f.ground, phase=model_phase, innings=model_innings,
         )
         model_status = "ok"
         model_error = None
@@ -494,13 +666,14 @@ def matchups(
     if prediction is None:
         hist = history["in_context"]
         prediction = {
-            "batter": {"player_id": batter_id, "full_name": batter["full_name"], "batting_hand": batter["batting_hand"]},
+            "batter": {key: batter[key] for key in ("player_id", "full_name", "display_name", "batting_hand")},
             "opponent": (
-                {"type": "bowler", "id": bowler_id, "label": bowler["full_name"], "bowling_type": bowler["bowling_type"]}
+                {"type": "bowler", "id": bowler_id, "label": bowler["full_name"], "display_name": bowler["display_name"],
+                 "bowling_type": bowler["bowling_type"]}
                 if bowler else {"type": "bowling_type", "id": f.bowling_type, "label": f.bowling_type or "All bowling",
-                                "bowling_type": f.bowling_type}
+                                "display_name": f.bowling_type, "bowling_type": f.bowling_type}
             ),
-            "context": {"venue_canonical": f.ground, "phase": f.phase or "Middle", "innings": f.innings or 1},
+            "context": {"venue_canonical": f.ground, "phase": model_phase, "innings": model_innings},
             "historical": {k: hist.get(k) for k in ("balls", "runs", "dismissals", "strike_rate", "average", "dot_pct", "boundary_pct")},
             "predicted": None,
             "league_baseline": q.league_batting_baseline(),
@@ -509,6 +682,8 @@ def matchups(
         **prediction,
         "model_status": model_status,
         "model_error": model_error,
+        "observed_filtered": history["in_context"],
+        "observed_career": history["overall"],
         "head_to_head": history["overall"],
         "head_to_head_in_context": history["in_context"],
         "by_phase": history["by_phase"],
@@ -523,15 +698,16 @@ def matchups(
 
 @app.post("/api/fact-check")
 def fact_check(req: FactCheckRequest) -> Any:
-    return _model_call("claims", "verify_claim", req.claim)
+    return _model_call("claims", "verify_claim", req.claim, min_balls=req.min_balls)
 
 
 @app.post("/api/fact-check/batch")
 def fact_check_batch_route(req: BatchFactCheckRequest) -> Any:
-    registry.get("claims")  # 503 before training, even for text with no candidate sentences
+    verifier = registry.get("claims")
     # Direct call, not _model_call: a ValueError on one sentence marks it untested
     # inside fact_check_batch instead of failing the whole passage with a 400.
-    return fact_check_batch(req.text, lambda s: registry.call("claims", "verify_claim", s))
+    return fact_check_batch(req.text, lambda text: registry.call("claims", "verify_claim", text),
+                            is_claim=verifier.can_verify)
 
 
 @app.get("/api/fact-check/featured")
@@ -544,7 +720,24 @@ def fact_check_featured() -> Any:
 
 @app.post("/api/jev/route")
 def jev_route(req: JevTextRequest) -> dict[str, Any]:
-    return jev_router.route_command(req.text, req.context)
+    from models.leaderboard_qa import parse_open_question
+
+    route = jev_router.route_command(req.text, req.context)
+    if route["route_tab"] != "fact-check" or route["summary"] == "Unable to test":
+        return route
+    try:
+        verifier = registry.get("claims")
+    except ModelUnavailable:
+        return route
+    claim = route["route_query"].get("claim")
+    if not claim:
+        return route
+    parsed = parse_open_question(claim, verifier) or verifier.parse(claim)
+    if problem := parsed.get("unsupported_filter"):
+        return jev_router.archive_refusal(req.text, problem, route["entities"], route["decision"])
+    if parsed.get("untestable"):
+        return jev_router.archive_refusal(req.text, None, route["entities"], route["decision"])
+    return route
 
 
 @app.post("/api/jev/statsguru")
@@ -559,7 +752,11 @@ def jev_scenario(req: JevTextRequest) -> dict[str, Any]:
 
 @app.post("/api/jev/triage-transcript")
 def jev_triage_transcript(req: JevTranscriptRequest) -> dict[str, Any]:
-    return jev_router.triage_transcript_with_jev(req.lines)
+    try:
+        verifier = registry.get("claims")
+    except ModelUnavailable:
+        verifier = None
+    return jev_router.triage_transcript_with_jev(req.lines, is_claim=verifier.can_verify if verifier else None)
 
 
 # --------------------------------------------------------------------------- matches & win probability
@@ -571,14 +768,15 @@ def matches(
     season_from: int | None = None,
     season_to: int | None = None,
     team: str | None = None,
+    opponent: str | None = None,
     ground: str | None = None,
     stage: str | None = None,
     search: str | None = None,
     limit: int = 40,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> dict[str, Any]:
-    return match_center.archive(season=season, season_from=season_from, season_to=season_to, team=team, ground=ground,
-                                stage=stage, search=search, limit=limit, offset=offset)
+    return match_center.archive(season=season, season_from=season_from, season_to=season_to, team=team,
+                                opponent=opponent, ground=ground, stage=stage, search=search, limit=limit, offset=offset)
 
 
 @app.get("/api/matches/recent")
@@ -598,14 +796,47 @@ def match_scorecard(match_id: str) -> dict[str, Any]:
     return card
 
 
+@app.get("/api/matches/{match_id}/war-room-state", response_model=WarRoomState)
+def match_war_room_state(match_id: str, innings: int = Query(..., ge=1, le=2),
+                         over: int = Query(..., ge=1, le=20)) -> dict[str, Any]:
+    state = match_center.war_room_state(match_id, innings, over)
+    if state is None:
+        raise HTTPException(404, detail=f"Match '{match_id}' has no regulation innings {innings}, over {over}")
+    return state
+
+
 @app.get("/api/matches/{match_id}/win-curve")
 def win_curve(match_id: str) -> Any:
+    return _win_curve(match_id)
+
+
+@lru_cache(maxsize=64)
+def _win_curve(match_id: str) -> Any:
     if not q.match_exists(match_id):
         raise HTTPException(404, detail=f"Unknown match id '{match_id}'")
     curve = _model_call("win_prob", "predict_match_curve", str(DB_PATH), match_id)
     if isinstance(curve, dict):
         curve.setdefault("match_id", match_id)
     return curve
+
+
+@app.get("/api/matches/{match_id}/impact", response_model=MatchImpact)
+def match_impact(match_id: str) -> dict[str, Any]:
+    rows = query("""
+        SELECT match_id, season, team1, team2, winner, player_of_match FROM matches WHERE match_id = ?
+    """, [match_id])
+    if not rows:
+        raise HTTPException(404, detail=f"Unknown match id '{match_id}'")
+    impact = _mvp_model()
+    dismissed = None
+    if "out" not in impact.t["impact_match_phase"]:
+        # Older impact bundles took outs from faced deliveries and missed some non-striker run-outs.
+        dismissed = {r["player_out_id"] for r in query("""
+            SELECT DISTINCT player_out_id FROM deliveries
+            WHERE match_id = ? AND innings IN (1, 2) AND NOT is_super_over
+              AND player_out_id IS NOT NULL AND wicket_kind NOT IN ('retired hurt', 'retired not out')
+        """, [match_id])}
+    return impact.mvp.match(rows[0], impact.players, dismissed)
 
 
 @app.post("/api/models/win-prob")
@@ -621,10 +852,9 @@ def win_prob(req: WinProbRequest) -> Any:
 @app.post("/api/models/win-prob-player-aware")
 def win_prob_player_aware(req: PlayerAwareWinProbRequest) -> dict[str, Any]:
     venue = _require_ground(req.venue_canonical)
-    players = [req.striker_id, req.non_striker_id, *(req.remaining_batter_ids or []), *(req.remaining_bowler_ids or [])]
-    for player_id in dict.fromkeys(players):
-        if player_id is not None:
-            _require_player(player_id)
+    players = [req.striker_id, req.non_striker_id, req.next_bowler_id, *(req.remaining_batter_ids or []),
+               *(req.remaining_bowler_ids or []), *(req.bowler_overs_left or {})]
+    _require_players(dict.fromkeys((pid for pid in players if pid is not None), "player"))
     return _model_call("player_wp", "predict_state_player_aware", **(req.model_dump() | {"venue_canonical": venue}))
 
 
@@ -638,6 +868,51 @@ def model_metrics() -> Any:
 # --------------------------------------------------------------------------- impact & tactics
 
 IMPACT_SORTS = {"total_wpa", "clutch_wpa", "raa", "true_sr_delta", "true_econ_delta", "impact_rating"}
+
+
+def _mvp_model():
+    impact = registry.get("impact")
+    if not impact.mvp.available:
+        raise ModelUnavailable("MVP data is unavailable. Train impact with `uv run python -m models.impact_model`.")
+    return impact
+
+
+@app.get("/api/impact/mvp", response_model=MvpLeaderboard)
+def impact_mvp(
+    season: int | None = None,
+    season_from: int | None = None,
+    season_to: int | None = None,
+    phase: str | None = None,
+    min_matches: int | None = Query(None, ge=1, le=2000),
+    sort: str = "mvp_points",
+    limit: int = Query(50, ge=1, le=500),
+    player_id: str | None = None,
+) -> dict[str, Any]:
+    if season is not None and (season_from is not None or season_to is not None):
+        raise HTTPException(400, detail="Choose either season or a season range")
+    f = _filters(season_from=season if season is not None else season_from,
+                 season_to=season if season is not None else season_to, phase=phase)
+    sort = sort.strip().lower()
+    if sort not in mvp.SORTS:
+        raise HTTPException(400, detail=f"Unknown sort '{sort}'. Expected one of: {', '.join(mvp.SORTS)}")
+    model = _mvp_model().mvp
+    lo, hi = model.bounds(f.season_from, f.season_to)
+    if lo > hi:
+        raise HTTPException(400, detail="season_from must be <= season_to")
+    result = model.leaderboard(lo, hi, f.phase, min_matches or mvp.min_mvp_matches(lo, hi), sort, limit, player_id)
+    if result["spotlight_match_id"]:
+        finish = query("""
+            SELECT runs_batter FROM (
+                SELECT batter_id, runs_batter, target_runs, team_runs_before, balls_remaining_before, is_legal_ball
+                FROM deliveries WHERE match_id = ? AND innings = 2 AND NOT is_super_over
+                ORDER BY over_num DESC, ball_in_over DESC LIMIT 1
+            )
+            WHERE batter_id = ? AND is_legal_ball AND balls_remaining_before = 1
+              AND target_runs - team_runs_before BETWEEN 1 AND runs_batter
+        """, [result["spotlight_match_id"], result["leader"]["player_id"]])
+        if finish:
+            result["spotlight_finish_runs"] = finish[0]["runs_batter"]
+    return result
 
 
 @app.get("/api/impact/leaderboard")
@@ -680,7 +955,11 @@ def recommend_bowler(req: RecommendBowlerRequest) -> Any:
     _require_player(req.striker_id, "striker")
     if req.non_striker_id:
         _require_player(req.non_striker_id, "non-striker")
-    for b in req.bowler_ids:
+    bowlers = [pid for pid in req.bowler_ids if pid != req.last_bowler_id
+               and (req.bowler_overs_left is None or req.bowler_overs_left.get(pid, 0) > 0)]
+    if not bowlers:
+        raise HTTPException(400, detail="No eligible next-over bowlers")
+    for b in bowlers:
         _require_player(b, "bowler")
     venue = _require_ground(req.venue_canonical)
     return _model_call(
@@ -689,7 +968,7 @@ def recommend_bowler(req: RecommendBowlerRequest) -> Any:
         win_prob_model=registry.get("win_prob"),
         striker_id=req.striker_id,
         non_striker_id=req.non_striker_id,
-        bowler_ids=req.bowler_ids,
+        bowler_ids=bowlers,
         venue_canonical=venue,
         innings=req.innings,
         over=req.over,
@@ -697,6 +976,20 @@ def recommend_bowler(req: RecommendBowlerRequest) -> Any:
         wickets=req.wickets,
         target=req.target,
     )
+
+
+@app.post("/api/tactics/simulate-over")
+def simulate_tactical_over(req: SimulateOverRequest) -> dict[str, Any]:
+    return _model_call("ball_sim", "simulate_over", **(req.model_dump() | {
+        "venue_canonical": _require_ground(req.venue_canonical),
+    }))
+
+
+@app.post("/api/tactics/simulate-innings")
+def simulate_tactical_innings(req: SimulateInningsRequest) -> dict[str, Any]:
+    return _model_call("ball_sim", "simulate_innings", **(req.model_dump() | {
+        "venue_canonical": _require_ground(req.venue_canonical),
+    }))
 
 
 @app.get("/api/tactics/impact-sub/history")
@@ -707,9 +1000,19 @@ def impact_sub_history() -> list[dict[str, Any]]:
 @app.post("/api/tactics/impact-sub")
 def impact_sub(req: ImpactSubRequest) -> dict[str, Any]:
     venue = _require_ground(req.venue_canonical)
-    for player_id in dict.fromkeys(req.batting_team_batters + req.bowling_team_bowlers + req.sub_candidates):
+    players = [*req.batting_team_batters, *req.bowling_team_bowlers, *(req.bowling_team_xi or [])]
+    players.extend(pid for pid in (req.batting_captain_id, req.bowling_captain_id) if pid is not None)
+    for player_id in dict.fromkeys(players):
         _require_player(player_id)
-    return _model_call("season", "recommend_impact_sub", **(req.model_dump() | {"venue_canonical": venue}))
+    candidate_lists = req.candidate_lists()
+    requested = {pid for ids in candidate_lists.values() for pid in ids}
+    known = {pid for pid in requested if pid.startswith("ipl2027:") or q.player_meta(pid) is not None}
+    if not known:
+        raise HTTPException(404, detail="No known Impact Sub candidates")
+    candidates = {field: [pid for pid in ids if pid in known] for field, ids in candidate_lists.items()}
+    return _model_call("season", "recommend_impact_sub", **(req.model_dump() | {
+        "venue_canonical": venue,
+    } | candidates))
 
 
 # --------------------------------------------------------------------------- bowling & partnerships
@@ -767,14 +1070,24 @@ def moneyball_war(
             "total": len(rows), "players": rows}
 
 
+@app.get("/api/moneyball/highlights")
+def moneyball_highlights() -> dict[str, Any]:
+    from models.ipl_moneyball import war_highlights
+
+    try:
+        return war_highlights(MODEL_DIR)
+    except FileNotFoundError as exc:
+        raise ModelUnavailable("Moneyball WAR is unavailable. Train with `uv run python -m models.ipl_moneyball`.") from exc
+
+
 @app.get("/api/moneyball/twins/{player_id}")
 def moneyball_twins(
     player_id: str, limit: Annotated[int, Query(ge=1, le=100)] = 5, cheaper_only: bool = False,
-    domestic_only: bool = False,
+    domestic_only: bool = False, max_cr: Annotated[float | None, Query(ge=0, allow_inf_nan=False)] = None,
 ) -> dict[str, Any]:
     return _model_call(
         "moneyball", "get_statistical_twins", player_id, limit=limit,
-        cheaper_only=cheaper_only, domestic_only=domestic_only,
+        cheaper_only=cheaper_only, domestic_only=domestic_only, max_cr=max_cr,
     )
 
 
@@ -787,7 +1100,7 @@ def moneyball_auction_pool() -> dict[str, Any]:
 def moneyball_roster_eval(req: RosterEvalRequest) -> dict[str, Any]:
     if req.impact_sub_id is not None:
         _require_player(req.impact_sub_id, "impact substitute")
-    return _model_call("moneyball", "evaluate_roster", **req.model_dump())
+    return _model_call("moneyball", "evaluate_roster", **req.model_dump(), baseline_xis=registry.season_baseline_xis())
 
 
 @app.get("/api/moneyball/age-curves")
@@ -796,8 +1109,12 @@ def moneyball_age_curves() -> dict[str, Any]:
 
 
 @app.get("/api/moneyball/squads")
-def moneyball_squads() -> dict[str, Any]:
-    return {"squads": _model_call("moneyball", "get_default_squads")}
+async def moneyball_squads() -> Response:
+    """Return the serialized roster cache without rebuilding or encoding it on each request."""
+    content = registry.cached_squads_response
+    if content is None:
+        content = await run_in_threadpool(registry.moneyball_squads_response)
+    return Response(content, media_type="application/json")
 
 
 @app.post("/api/moneyball/squad-gaps")
@@ -806,6 +1123,20 @@ def moneyball_squad_gaps(req: SquadGapsRequest) -> dict[str, Any]:
     for player_id in dict.fromkeys(req.current_xi_ids):
         _require_player(player_id)
     return _model_call("moneyball", "optimize_squad_gaps", **(req.model_dump() | {"venue_canonical": venue}))
+
+
+def _spa_redirect(request: Request) -> RedirectResponse:
+    path = quote(request.url.path, safe="/")
+    query = request.url.query
+    return RedirectResponse(f"/#{path}" + (f"?{query}" if query else ""), status_code=307)
+
+
+for _spa_route in (
+    "/fact-check", "/compare", "/simulator", "/war-room", "/matches", "/matches/{rest:path}",
+    "/teams", "/teams/{rest:path}", "/players", "/players/{rest:path}", "/grounds", "/grounds/{rest:path}",
+    "/statsguru", "/matchups", "/lab", "/win-prob",
+):
+    app.add_api_route(_spa_route, _spa_redirect, methods=["GET", "HEAD"], include_in_schema=False)
 
 
 WEB_DIST = REPO_ROOT / "web" / "dist"

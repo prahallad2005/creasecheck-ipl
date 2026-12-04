@@ -6,6 +6,7 @@ import { AsyncBlock, C, Card, ChartLegend, DataTable, EmptyState, ErrorBanner, P
 import { ApiError, api } from "../lib/api";
 import { fmtInt, fmtNum, fmtPct, fmtSigned, isNum } from "../lib/format";
 import { useAsync } from "../lib/hooks";
+import { PitchIllustration } from "../components/PitchIllustration";
 import { href, navigate, replaceRoute, type Route } from "../lib/router";
 import type { GroundDetail, GroundEra, GroundEraBlock, GroundEraComparison, GroundPaceSpin, GroundRow, GroundTopPlayer } from "../types/api";
 import { PHASES } from "../types/api";
@@ -33,7 +34,7 @@ export default function GroundsPage({ route }: { route: Route }) {
 }
 
 function EraToggle({ era, setEra }: { era: GroundEra; setEra: (e: GroundEra) => void }) {
-  return <Segmented size="sm" value={era} onChange={setEra} options={ERA_OPTIONS} />;
+  return <Segmented ariaLabel="Grounds era" size="sm" value={era} onChange={setEra} options={ERA_OPTIONS} />;
 }
 
 /** Positive = runs come faster than the league in the same seasons (a batting track). */
@@ -54,7 +55,8 @@ function GroundDirectory({ era, setEra }: { era: GroundEra; setEra: (e: GroundEr
       label: "Ground",
       sortValue: (r) => r.venue_canonical,
       render: (r) => (
-        <span className="flex items-center gap-2.5">
+        <a className="flex items-center gap-2.5 hover:underline" href={href("grounds", [r.venue_canonical], { era })}
+          onClick={event => event.stopPropagation()}>
           <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-turf-soft text-turf">
             <MapPin size={13} />
           </span>
@@ -62,7 +64,7 @@ function GroundDirectory({ era, setEra }: { era: GroundEra; setEra: (e: GroundEr
             <span className="block font-semibold text-ink">{r.venue_canonical.split(",")[0]}</span>
             <span className="block text-[11px] text-muted">{r.city ?? r.venue_canonical.split(",").slice(1).join(",").trim()}</span>
           </span>
-        </span>
+        </a>
       ),
     },
     { key: "matches", label: "Matches", align: "right", sortValue: (r) => r.matches, render: (r) => fmtInt(r.matches) },
@@ -71,21 +73,14 @@ function GroundDirectory({ era, setEra }: { era: GroundEra; setEra: (e: GroundEr
     { key: "vsl", label: "vs League", align: "right", sortValue: (r) => r.rpo_vs_league, render: (r) => <RpoVsLeagueBadge v={r.rpo_vs_league} /> },
     { key: "chase", label: "Chase win %", align: "right", sortValue: (r) => r.chase_win_pct, render: (r) => <PctCell v={r.chase_win_pct} /> },
     { key: "toss", label: "Toss → field %", align: "right", sortValue: (r) => r.toss_field_pct, render: (r) => fmtPct(r.toss_field_pct, 0) },
-    { key: "pace", label: "Pace econ", align: "right", sortValue: (r) => r.pace_economy, render: (r) => <span style={{ color: C.pace }}>{fmtNum(r.pace_economy, 2)}</span> },
-    { key: "spin", label: "Spin econ", align: "right", sortValue: (r) => r.spin_economy, render: (r) => <span style={{ color: C.spin }}>{fmtNum(r.spin_economy, 2)}</span> },
+    { key: "pace", label: "Pace econ (raw)", align: "right", sortValue: (r) => r.pace_economy, render: (r) => <span style={{ color: C.pace }}>{fmtNum(r.pace_economy, 2)}</span> },
+    { key: "spin", label: "Spin econ (raw)", align: "right", sortValue: (r) => r.spin_economy, render: (r) => <span style={{ color: C.spin }}>{fmtNum(r.spin_economy, 2)}</span> },
     {
       key: "edge",
-      label: "Cheaper",
+      label: "Matched spin vs pace",
       align: "right",
-      sortValue: (r) => (isNum(r.pace_economy) && isNum(r.spin_economy) ? r.pace_economy - r.spin_economy : null),
-      render: (r) =>
-        isNum(r.pace_economy) && isNum(r.spin_economy) ? (
-          <span className={cx("rounded px-1.5 py-0.5 font-sans text-[11px] font-semibold", r.spin_economy < r.pace_economy ? "bg-amber-soft text-amber" : "bg-turf-soft text-turf")}>
-            {r.spin_economy < r.pace_economy ? "Spin" : "Pace"} by {Math.abs(r.pace_economy - r.spin_economy).toFixed(2)}
-          </span>
-        ) : (
-          "—"
-        ),
+      sortValue: (r) => r.spin_vs_pace_did_rpo,
+      render: (r) => <span className="num" title="Change in the spin-minus-pace economy gap compared with other grounds">{fmtSigned(r.spin_vs_pace_did_rpo, 2, " RPO")}</span>,
     },
   ];
 
@@ -94,7 +89,7 @@ function GroundDirectory({ era, setEra }: { era: GroundEra; setEra: (e: GroundEr
       <PageHeader
         eyebrow="Grounds"
         title="Venue intelligence"
-        subtitle="How each IPL ground plays: par scores, chasing bias, what captains do at the toss, and whether pace or spin goes for less. 'vs League' is the ground's runs per over minus the league's in the same seasons, so a ground isn't flattered by hosting high-scoring years."
+        subtitle="See par scores, chasing bias and toss decisions. The matched spin–pace gap shows how spin’s economy relative to pace changes here versus other venues in the same phases and seasons. A negative gap favours spin."
       />
       <Card className="mb-4">
         <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -263,7 +258,7 @@ function PitchDnaQuadrant({ rows, era }: { rows: GroundRow[]; era: GroundEra }) 
   ];
   return <Card className="min-w-0">
     <SectionTitle title="Pitch DNA quadrant" subtitle={economy ? "Below the diagonal, spin concedes fewer runs per over." : "Above the 50% line, chasing sides win more often."}
-      right={<Segmented size="sm" value={mode} onChange={setMode} options={[{ value: "scoring", label: "Scoring vs chase bias" }, { value: "economy", label: "Pace vs spin economy" }]} />} />
+      right={<Segmented ariaLabel="Venue quadrant metric" size="sm" value={mode} onChange={setMode} options={[{ value: "scoring", label: "Scoring vs chase bias" }, { value: "economy", label: "Pace vs spin economy" }]} />} />
     {points.length ? <div className="min-w-0">
       <div className="flex justify-between px-1 text-xs text-muted"><span>{yLabel}</span><span>Select a venue to open its profile</span></div>
       <ResponsiveContainer width="100%" height={290}>
@@ -345,14 +340,14 @@ function GroundDetailView({ venue, era, setEra }: { venue: string; era: GroundEr
           </div>
         }
       >
-        {(d) => <GroundBody d={d} />}
+        {(d) => <GroundBody d={d} era={era} />}
       </AsyncBlock>
       )}
     </div>
   );
 }
 
-function GroundBody({ d }: { d: GroundDetail }) {
+function GroundBody({ d, era }: { d: GroundDetail; era: GroundEra }) {
   const g = d.ground;
   const [name, ...cityParts] = g.venue_canonical.split(",");
   const chase = g.chase_win_pct;
@@ -375,11 +370,14 @@ function GroundBody({ d }: { d: GroundDetail }) {
   const paceEconomy = pace?.economy ?? g.pace_economy;
   const spinEconomy = spin?.economy ?? g.spin_economy;
   const economyMax = Math.max(10, Math.ceil(Math.max(paceEconomy ?? 0, spinEconomy ?? 0)));
+  const before = d.era_comparison?.pre_impact?.chase_win_pct;
+  const after = d.era_comparison?.impact_sub?.chase_win_pct;
+  const tossField = g.toss_field_pct;
 
   return (
     <>
       <Card className="profile-header relative overflow-hidden">
-
+        <div className="grid items-center gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(270px,43%)]">
         <div className="relative flex flex-wrap items-start justify-between gap-4">
           <div>
             <div className="eyebrow">Ground profile</div>
@@ -395,6 +393,27 @@ function GroundBody({ d }: { d: GroundDetail }) {
           </div>
           {bias && <Pill tone={bias === "Chasing ground" ? "turf" : bias === "Defending ground" ? "crimson" : "slate"} className="px-3 py-1 text-xs">{bias}</Pill>}
         </div>
+        <div className="mx-auto w-full max-w-md overflow-hidden rounded-xl">
+          <PitchIllustration venueName={name} parScore={g.avg_first_innings_score ?? g.avg_first_innings} chaseWinPct={chase}
+            tossFieldPct={tossField} spinAdvantage={isNum(g.spin_vs_pace_did_rpo) ? -g.spin_vs_pace_did_rpo : null}
+            matches={g.matches} eraLabel={ERA_OPTIONS.find(option => option.value === era)?.label ?? "All seasons"} />
+        </div>
+        </div>
+        <div className="mt-4 flex flex-wrap gap-2">
+          <a className="cc-action" href={href("matches", [], { ground: g.venue_canonical,
+            season_from: era === "impact_sub" ? IMPACT_SUB_START : undefined, season_to: era === "pre_impact" ? IMPACT_SUB_START - 1 : undefined,
+          })}>Matches at this ground →</a>
+          <a className="cc-action" href={href("simulator", [], { venue: g.venue_canonical, era: era === "all" ? "all_time" : era === "pre_impact" ? "pre_impact_sub" : era })}>Simulate at this ground →</a>
+          <a className="cc-action" href={href("war-room", [], { venue: g.venue_canonical, era: era === "all" ? "all_time" : era === "pre_impact" ? "pre_impact_sub" : era })}>Open in War Room →</a>
+        </div>
+        {(isNum(before) && isNum(after) || isNum(tossField)) && <div className="mt-4 grid gap-2 text-sm sm:grid-cols-2">
+          {isNum(before) && isNum(after) && <p className="rounded-lg border border-turf/20 bg-turf-soft/60 px-3 py-2 font-semibold text-turf-strong">
+            Chase wins <strong className="num">{fmtPct(before, 0)} → {fmtPct(after, 0)}</strong> across the Impact Sub rule change
+          </p>}
+          {isNum(tossField) && <p className="rounded-lg border border-hair bg-chalk px-3 py-2 font-semibold text-ink-soft">
+            <strong className="num">{fmtPct(tossField, 0)}</strong> of toss winners chose to field
+          </p>}
+        </div>}
         <div className="relative mt-6 grid grid-cols-2 gap-5 border-t border-hair pt-5 sm:grid-cols-3 lg:grid-cols-6">
           <Stat label="Matches" value={fmtInt(g.matches)} />
           <Stat label="Avg 1st innings" value={fmtNum(g.avg_first_innings_score, 0)} sub="par-ish total" />
@@ -450,7 +469,11 @@ function GroundBody({ d }: { d: GroundDetail }) {
           )}
         </Card>
         <Card>
-          <SectionTitle title="Pace vs spin" subtitle={`Economy on the same 0–${economyMax} runs-per-over scale.`} />
+          <SectionTitle title="Pace vs spin" subtitle="Raw economy reflects which overs each style bowled." />
+          <div className="mb-3 rounded-lg border border-hair bg-chalk p-3 text-sm text-ink-soft">
+            <strong className="text-ink">Matched spin–pace gap <span className="num">{fmtSigned(g.spin_vs_pace_did_rpo, 2, " RPO")}</span></strong>
+            <p className="mt-1 text-xs text-muted">Change in the spin-minus-pace gap compared with other venues in the same phases and seasons. A negative gap favours spin.</p>
+          </div>
           <div className="grid gap-3 sm:grid-cols-2">
             <PaceSpinCard label="Pace" color={C.pace} r={pace} economy={paceEconomy} sr={pace?.strike_rate ?? g.pace_strike_rate} scaleMax={economyMax} />
             <PaceSpinCard label="Spin" color={C.spin} r={spin} economy={spinEconomy} sr={spin?.strike_rate ?? g.spin_strike_rate} scaleMax={economyMax} />
@@ -550,7 +573,7 @@ function PitchEvolutionStudio({ seasons }: { seasons: GroundDetail["season_trend
   return <Card className="min-w-0">
     <SectionTitle icon={<TrendingUp size={16} />} title="Pitch evolution studio"
       subtitle={relative ? "Ground runs per over minus the league rate for the same season." : totals ? "Average innings totals at this ground in each season." : "Ground runs per over compared with the IPL rate in each season."}
-      right={<Segmented size="sm" value={view} onChange={setView} options={[
+      right={<Segmented ariaLabel="Venue chart view" size="sm" value={view} onChange={setView} options={[
         { value: "rate", label: "Ground vs league" }, { value: "relative", label: "Relative RPO" }, { value: "totals", label: "Innings totals" },
       ]} />} />
     {data.length ? <>
@@ -600,14 +623,14 @@ function TopPlayers({ title, rows, kind }: { title: string; rows: GroundTopPlaye
   const cols: Column<GroundTopPlayer>[] =
     kind === "bat"
       ? [
-          { key: "p", label: "Batter", sortValue: (r) => r.full_name, render: (r) => <span className="font-semibold text-ink">{r.full_name || r.name}</span> },
+          { key: "p", label: "Batter", sortValue: (r) => r.display_name || r.full_name || r.name, render: (r) => <span className="font-semibold text-ink">{r.display_name || r.full_name || r.name}</span> },
           { key: "inn", label: "Inns", align: "right", sortValue: (r) => r.innings ?? r.matches, render: (r) => fmtInt(r.innings ?? r.matches) },
           { key: "runs", label: "Runs", align: "right", sortValue: (r) => r.runs, render: (r) => <span className="font-semibold">{fmtInt(r.runs)}</span> },
           { key: "avg", label: "Avg", align: "right", sortValue: (r) => r.average, render: (r) => fmtNum(r.average) },
           { key: "sr", label: "SR", align: "right", sortValue: (r) => r.strike_rate, render: (r) => <span className="text-turf">{fmtNum(r.strike_rate)}</span> },
         ]
       : [
-          { key: "p", label: "Bowler", sortValue: (r) => r.full_name, render: (r) => <span className="font-semibold text-ink">{r.full_name || r.name}</span> },
+          { key: "p", label: "Bowler", sortValue: (r) => r.display_name || r.full_name || r.name, render: (r) => <span className="font-semibold text-ink">{r.display_name || r.full_name || r.name}</span> },
           { key: "inn", label: "Inns", align: "right", sortValue: (r) => r.innings ?? r.matches, render: (r) => fmtInt(r.innings ?? r.matches) },
           { key: "w", label: "Wkts", align: "right", sortValue: (r) => r.wickets, render: (r) => <span className="font-semibold">{fmtInt(r.wickets)}</span> },
           { key: "avg", label: "Avg", align: "right", sortValue: (r) => r.average, render: (r) => fmtNum(r.average) },

@@ -8,9 +8,10 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from scipy.stats import t
 
+from models.claim_verifier import LEFT_RIGHT_STRATA, _Cmp
 from models.common import BOWLING_TYPES, DEFAULT_DB, DEFAULT_MODEL_DIR, PHASES, load_deliveries, load_players
+from models.player_names import display_name
 from models.impact_model import _clean, _expected, _wickets_bucket
 
 INNINGS_KEY = ["match_id", "innings"]
@@ -111,7 +112,7 @@ def _bowler_table(bowl: pd.DataFrame, players: pd.DataFrame) -> pd.DataFrame:
 
 def _partnership_balls(d: pd.DataFrame, players: pd.DataFrame) -> pd.DataFrame:
     hands = players.set_index("player_id").batting_hand
-    striker, partner = d.batter_id.map(hands), d.non_striker_id.map(hands)
+    striker, partner = d.batter_hand, d.non_striker_id.map(hands)
     known = striker.isin(["Left-hand", "Right-hand"]) & partner.isin(["Left-hand", "Right-hand"])
     balls = d.loc[d.is_batter_ball & known, [
         "match_id", "season", "phase", "bowling_type", "bowling_category", "runs_batter", "is_boundary",
@@ -119,6 +120,8 @@ def _partnership_balls(d: pd.DataFrame, players: pd.DataFrame) -> pd.DataFrame:
     ]].copy()
     left = striker.loc[balls.index] == "Left-hand"
     mixed = striker.loc[balls.index] != partner.loc[balls.index]
+    balls["batter_hand"] = striker.loc[balls.index]
+    balls["mcode"] = pd.factorize(balls.match_id)[0]
     balls["combo"] = np.where(mixed, "Left-Right", "Same-Hand")
     balls["hand_pair"] = np.select([mixed, left], ["LR", "LL"], default="RR")
     balls["dot"] = balls.runs_batter == 0
@@ -135,37 +138,20 @@ def _batting_rates(balls: pd.DataFrame) -> dict:
 
 
 def _matched_comparison(balls: pd.DataFrame) -> dict:
-    """Standardize the same-hand baseline to LR's phase/season distribution."""
-    cells = ["phase", "season"]
+    """Standardize the same-hand baseline to the left-right balls' batting context."""
     lr = balls[balls.combo == "Left-Right"]
     same = balls[balls.combo == "Same-Hand"]
-    left_sizes = lr.groupby(cells).runs_batter.size().rename("n_lr")
-    baseline = same.groupby(cells).runs_batter.agg(n_same="size", mean_same="mean").join(left_sizes, how="inner")
-    observed = lr.join(baseline, on=cells, how="inner")
-    control = same.join(baseline, on=cells, how="inner")
-    estimate = {"matched_left_right_balls": len(observed), "matched_same_hand_balls": len(control),
-                "matched_left_right_sr": None, "matched_baseline_sr": None, "delta_sr": None,
-                "match_clusters": 0, "clustered_se": None, "p_value": None}
-    if len(observed):
-        delta = float((observed.runs_batter - observed.mean_same).mean())
-        # Each match contributes to both means. The matched same-hand balls
-        # contribute in proportion to the LR sample size of their stratum.
-        left_score = observed.runs_batter - observed.mean_same - delta
-        right_score = -(control.n_lr / control.n_same) * (control.runs_batter - control.mean_same)
-        influence = pd.concat([left_score.set_axis(observed.match_id), right_score.set_axis(control.match_id)])
-        score = influence.groupby(level=0).sum().to_numpy()
-        clusters = len(score)
-        estimate.update(matched_left_right_sr=round(float(100 * observed.runs_batter.mean()), 4),
-                        matched_baseline_sr=round(float(100 * observed.mean_same.mean()), 4),
-                        delta_sr=round(100 * delta, 4), match_clusters=clusters)
-        if clusters > 1:
-            se = np.sqrt(clusters / (clusters - 1) * (score @ score)) / len(observed)
-            p_value = 2 * t.sf(abs(delta / se), df=clusters - 1) if se > 0 else float(delta == 0)
-            estimate.update(clustered_se=round(float(100 * se), 6), p_value=float(p_value))
+    c = _Cmp(lr[lr.bowling_type.isin(BOWLING_TYPES)], same[same.bowling_type.isin(BOWLING_TYPES)],
+             "runs_batter", LEFT_RIGHT_STRATA)
     return {
         "left_right": _batting_rates(lr), "same_hand": _batting_rates(same),
         "rr": _batting_rates(same[same.hand_pair == "RR"]), "ll": _batting_rates(same[same.hand_pair == "LL"]),
-        **estimate,
+        "matched_left_right_balls": c.covered_n, "matched_same_hand_balls": c.reference_n,
+        "matched_left_right_sr": round(100 * c.a, 4) if c.n else None,
+        "matched_baseline_sr": round(100 * c.b, 4) if c.n else None,
+        "delta_sr": round(100 * (c.a - c.b), 4) if c.n else None,
+        "match_clusters": c.units, "clustered_se": round(100 * c.se, 6) if np.isfinite(c.se) else None,
+        "p_value": c.p if c.n else None,
     }
 
 
@@ -239,13 +225,17 @@ class BowlingAnalyticsModel:
         ascending = sort in {"raw_econ", "expected_econ", "true_econ_delta", "raw_sr", "expected_sr",
                              "true_sr_delta", "econ_over_1", "econ_over_4", "spell_fade_econ"}
         selected = bowlers.sort_values(sort, ascending=ascending, kind="stable").head(max(limit, 0))
-        return _clean(selected.to_dict("records"))
+        rows = _clean(selected.to_dict("records"))
+        for row in rows:
+            row["display_name"] = display_name(row["player_id"], row["full_name"], row["name"])
+        return rows
 
     def get_bowler_profile(self, player_id: str) -> dict:
         rows = self.bowlers[self.bowlers.player_id == player_id]
         if rows.empty:
             raise KeyError(f"no bowling data for {player_id}")
         profile = _clean(rows.iloc[0].to_dict())
+        profile["display_name"] = display_name(player_id, profile["full_name"], profile["name"])
         profile["spell_overs"] = json.loads(profile["spell_overs_json"])
         return profile
 

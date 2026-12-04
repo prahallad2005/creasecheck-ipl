@@ -6,11 +6,12 @@ import re
 import unicodedata
 from difflib import SequenceMatcher
 from functools import lru_cache
+from pathlib import Path
 from typing import NamedTuple
 
-from api.db import query
+from api.db import DB_PATH, query, read_cursor
 from api.search import GROUND_ALIASES, PLAYER_ALIASES
-from api.teams import ABBREVIATIONS
+from .player_names import display_name
 
 
 class _Player(NamedTuple):
@@ -32,9 +33,16 @@ _WORD = re.compile(r"[a-z0-9]+")
 _DASHES = str.maketrans(dict.fromkeys("‐‑‒–—−", "-"))
 # These overlap with real names or nicknames in free-form cricket questions.
 _COMMON_NAMES = set(
-    "ab ash back bang best bill bowl broad cook cool dale dave day dean deep dev don drew "
-    "field finn high hope india jay john king lee long mark marsh max mike pat phil ray rich "
-    "ro rock root salt short smith star strong tom trade turn watts west white will wood young".split()
+    "ab ash back ball bang bell best bill bowl broad cook cool curran cutting dale dave day dean deep dev don drew "
+    "field finn green head high holder hope hopes india jay john king lee little long love mark marsh max mike more pat phil "
+    "ray rich ro rock root salt short smith star stone strong tom trade turn turner watts west white will wood young".split()
+)
+_TEAM_UPPER_ONLY = {"mi", "rr", "dc", "dd", "gt"}
+_WORDPLAY = re.compile(
+    r"\b(?:green[ -](?:tops?|pitches?|surfaces?|tracks?)|rank[ -]turners?|"
+    r"(?:short|long)[ -](?:balls?|pitched|boundar\w*|on|off|leg)|head[ -]to[ -]head|"
+    r"deep[ -](?:mid[ -]?wicket|cover|point|square)|(?:white|new|old) ball|"
+    r"(?:the|his|their) (?:best|wood|king)|record holder)\b", re.I
 )
 _FUZZY_STOP = _COMMON_NAMES | set(
     "across against alltime almost average basher batter batters batting behind below best biggest "
@@ -50,12 +58,7 @@ _FUZZY_STOP = _COMMON_NAMES | set(
     "totals under value venue wickets winning worst yearly years".split()
 )
 _PLAYER_ALIASES = PLAYER_ALIASES | {"varun": "CV Varun", "varun chakravarthy": "CV Varun"}
-_GROUND_ALIASES = GROUND_ALIASES | {"jaipur": ["sawai mansingh"], "narendra modi": ["narendra modi"]}
-_DISPLAY_NAMES = {
-    "AB de Villiers": "AB de Villiers", "B Kumar": "Bhuvneshwar Kumar",
-    "CV Varun": "Varun Chakravarthy", "KL Rahul": "KL Rahul", "MS Dhoni": "MS Dhoni",
-    "RA Jadeja": "Ravindra Jadeja",
-}
+_GROUND_ALIASES = GROUND_ALIASES | {"chennai": ["chidambaram"], "jaipur": ["sawai mansingh"], "narendra modi": ["narendra modi"]}
 
 
 def _fold(text: str) -> str:
@@ -67,21 +70,25 @@ def _name(text: str) -> str:
     return " ".join(_WORD.findall(_fold(text)))
 
 
-def _display_name(full: str, scorecard: str) -> str:
-    parts = full.split()
-    if scorecard in _DISPLAY_NAMES:
-        return _DISPLAY_NAMES[scorecard]
-    if len(parts) > 2 and scorecard.split()[-1].lower() == parts[-1].lower():
-        surname = scorecard.split()[1:]
-        if len(surname) == 1:
-            surname = parts[-1:]
-        return " ".join([parts[0], *surname])
-    return full
+def _directory(db_path: str | Path = DB_PATH) -> _Directory:
+    return _load_directory(Path(db_path).resolve())
 
 
-@lru_cache(maxsize=1)
-def _directory() -> _Directory:
-    rows = query(
+@lru_cache(maxsize=4)
+def _load_directory(db_path: Path) -> _Directory:
+    from api.teams import ABBREVIATIONS
+
+    from .claim_verifier import GROUND_ALIASES as DESK_GROUND_ALIASES, PLAYER_ALIASES as DESK_PLAYER_ALIASES, TEAM_ALIAS_LIST
+
+    def rows_for(sql):
+        if db_path == DB_PATH:
+            return query(sql)
+        with read_cursor(db_path) as cursor:
+            result = cursor.execute(sql)
+            columns = [column[0] for column in result.description]
+            return [dict(zip(columns, row)) for row in result.fetchall()]
+
+    rows = rows_for(
         """SELECT player_id, name, full_name, unique_name FROM players
            ORDER BY coalesce(total_balls_faced, 0) + coalesce(total_balls_bowled, 0) DESC, player_id"""
     )
@@ -90,7 +97,7 @@ def _directory() -> _Directory:
     for row in rows:
         scorecard = row["unique_name"] or row["name"]
         full = row["full_name"] or row["name"] or scorecard or row["player_id"]
-        player = _Player(row["player_id"], _display_name(full, scorecard or full), full)
+        player = _Player(row["player_id"], display_name(row["player_id"], full, scorecard or full), full)
         by_unique[scorecard] = player
         names = {_name(value) for value in (full, player.display_name, row["name"], scorecard) if value}
         for name in names:
@@ -100,18 +107,24 @@ def _directory() -> _Directory:
                     players.setdefault(token, player)
         players[player.player_id] = player
     players.update({alias: by_unique[name] for alias, name in _PLAYER_ALIASES.items() if name in by_unique})
+    for player in by_unique.values():
+        for alias in DESK_PLAYER_ALIASES.get(player.player_id, ()):
+            players[_name(alias)] = player
     fuzzy_tokens: dict[int, list[tuple[str, _Player]]] = {}
     for name, player in players.items():
         if len(name) >= 4 and name.isalpha() and name not in _FUZZY_STOP:
             fuzzy_tokens.setdefault(len(name), []).append((name, player))
 
-    match_teams = query("SELECT team1 AS team FROM matches UNION SELECT team2 FROM matches")
+    match_teams = rows_for("SELECT team1 AS team FROM matches UNION SELECT team2 FROM matches")
     teams = {_name(row["team"]): row["team"] for row in match_teams if row["team"]}
     canonical_teams = set(teams.values())
     teams.update({alias: team for alias, team in ABBREVIATIONS.items() if team in canonical_teams})
+    for alias, team in TEAM_ALIAS_LIST:
+        if team in canonical_teams:
+            teams.setdefault(alias, team)
 
     # The IPL directory defines grounds by canonical venue in the matches table.
-    venues = query(
+    venues = rows_for(
         """SELECT venue_canonical FROM matches WHERE venue_canonical IS NOT NULL
            GROUP BY venue_canonical ORDER BY count(*) DESC, venue_canonical"""
     )
@@ -124,7 +137,11 @@ def _directory() -> _Directory:
         hit = next((venue for name, venue in grounds.items() if any(part in name for part in fragments)), None)
         if hit:
             grounds.setdefault(alias, hit)
-    seasons = query("SELECT min(season) AS first, max(season) AS last FROM matches")[0]
+    for prefix, aliases in DESK_GROUND_ALIASES.items():
+        if hit := next((row["venue_canonical"] for row in venues if row["venue_canonical"].startswith(prefix)), None):
+            for alias in aliases:
+                grounds.setdefault(alias, hit)
+    seasons = rows_for("SELECT min(season) AS first, max(season) AS last FROM matches")[0]
     return _Directory(players, teams, grounds, fuzzy_tokens, seasons["first"], seasons["last"])
 
 
@@ -146,13 +163,14 @@ def _fuzzy_player(word: str, index: _Directory, *, allow_looser: bool) -> _Playe
     return None
 
 
-def _mentions(text: str, index: _Directory) -> tuple[list, list, list, str | None]:
+def _mentions(text: str, index: _Directory, *, fuzzy: bool = True) -> tuple[list, list, list, str | None]:
     folded = _fold(text)
     # Search offsets are needed for raw match text and for team/opposition cues.
     # Strip combining marks on the original string only for matching when offsets differ.
     original = text if len(folded) == len(text) else folded
     tokens = list(_WORD.finditer(folded))
     words = [token.group() for token in tokens]
+    idioms = [match.span() for match in _WORDPLAY.finditer(folded)]
     matches: dict[str, list] = {"players": [], "teams": [], "grounds": []}
     names = (("teams", index.teams), ("grounds", index.grounds), ("players", index.players))
     exact = None
@@ -167,16 +185,27 @@ def _mentions(text: str, index: _Directory) -> tuple[list, list, list, str | Non
                 continue
             for kind, directory in names:
                 value = directory.get(phrase)
+                if (value is None and kind == "players" and i == 0 and end < len(tokens)
+                        and phrase.endswith("s") and phrase[:-1] not in _COMMON_NAMES):
+                    value = directory.get(phrase[:-1]) if len(phrase) >= 5 else None
                 if value is None:
                     continue
-                if kind == "players" and i + 1 == end and len(words) > 1:
-                    if phrase == "head" and (
-                        words[i:i + 3] == ["head", "to", "head"] or words[max(0, i - 2):i] == ["head", "to"]
-                    ):
+                if kind == "teams" and phrase in _TEAM_UPPER_ONLY and len(words) > 1 and not raw.isupper():
+                    continue
+                if kind == "teams" and phrase == "punjab" and words[end:end + 1] == ["cricket"]:
+                    continue
+                if kind == "players" and i + 1 == end:
+                    if phrase in {"more", "best", "king"} or any(a <= start_pos < b for a, b in idioms):
                         continue
                     ambiguous = phrase in _COMMON_NAMES or len(phrase) < 4 and phrase not in _PLAYER_ALIASES
                     player_cue = i > 0 and words[i - 1] in {"v", "vs", "versus", "compare", "against", "with", "for", "and"}
-                    if ambiguous and not (raw[:1].isupper() or player_cue and phrase in _PLAYER_ALIASES):
+                    direct_stat = i == 0 and re.match(
+                        r"(?:'s|’s)?\s+(?:batting |bowling )?(?:strike[ -]rate|average|economy)\b", folded[end_pos:]
+                    )
+                    if ambiguous and not (len(words) == 1 or direct_stat
+                                          or i > 0 and raw[:1].isupper() and not text.isupper()
+                                          and not original[tokens[i - 1].start():tokens[i - 1].end()][:1].isupper()
+                                          or player_cue and (phrase in _PLAYER_ALIASES or raw[:1].isupper())):
                         continue
                 matches[kind].append((value, raw, start_pos))
                 if i == 0 and end == len(tokens):
@@ -190,14 +219,45 @@ def _mentions(text: str, index: _Directory) -> tuple[list, list, list, str | Non
             unresolved.append(i)
             i += 1
 
-    for i in unresolved:
+    for i in unresolved if fuzzy else ():
         token = tokens[i]
+        if any(a <= token.start() < b for a, b in idioms):
+            continue
         raw = original[token.start():token.end()]
         # The start of a sentence alone is weak evidence that a word is a name.
         allow_looser = len(tokens) == 1 or (i > 0 and raw[:1].isupper())
         if player := _fuzzy_player(words[i], index, allow_looser=allow_looser):
             matches["players"].append((player, raw, token.start()))
     return matches["players"], matches["teams"], matches["grounds"], exact
+
+
+def entity_mentions(text: str, index: _Directory | None = None) -> tuple[list, list, list]:
+    """Return exact mentions with source spans for the Desk parser and archive guard."""
+    if len(_fold(text)) != len(text):
+        # Map folded offsets back to the source for decomposed Unicode names.
+        offsets = [i for i, char in enumerate(text) for _ in _fold(char)]
+    else:
+        offsets = range(len(text))
+    def spans(mentions):
+        return [(value, *source_span(written, start)) for value, written, start in mentions]
+
+    def source_span(written, start):
+        start, end = offsets[start], offsets[start + len(written) - 1] + 1
+        if possessive := re.match(r"['’]s\b", text[end:], re.I):
+            end += possessive.end()
+        return start, end
+
+    players, teams, grounds, _ = _mentions(text, index or _directory(), fuzzy=False)
+    return spans(players), spans(teams), spans(grounds)
+
+
+def mask_entity_mentions(text: str, index: _Directory | None = None) -> str:
+    """Mask directory mentions without letting a fuzzy guess consume a qualifier."""
+    masked = list(text)
+    for group in entity_mentions(text, index):
+        for _, start, end in group:
+            masked[start:end] = "#" * (end - start)
+    return "".join(masked)
 
 
 _PHASES = {
@@ -222,28 +282,6 @@ def _first(text: str, patterns: dict):
     return next((value for pattern, value in patterns.items() if re.search(pattern, text)), None)
 
 
-def _season_range(text: str, index: _Directory) -> tuple[int | None, int | None]:
-    if match := re.search(rf"\b{_YEAR}\s*(?:-|to|through|and)\s*{_YEAR}\b", text):
-        return tuple(map(int, match.groups()))
-    if match := re.search(rf"\b(?:since|from|starting(?: in)?)\s+(?:ipl\s+)?{_YEAR}\b", text):
-        return int(match[1]), None
-    if match := re.search(rf"\b(?:until|through|before|up to)\s+(?:ipl\s+)?{_YEAR}\b", text):
-        return None, int(match[1]) - int(match[0].startswith("before"))
-    if match := re.search(rf"\b{_YEAR}\b", text):
-        return int(match[1]), int(match[1])
-    if re.search(r"\b(?:pre[ -]impact|before (?:the )?impact)\b", text):
-        return index.first_season, 2022
-    if re.search(r"\bimpact(?:[ -]+(?:sub(?:stitute)?|player))?[ -]+era\b", text):
-        return 2023, index.last_season
-    if match := re.search(r"\b(?:last|past|recent)\s+(\d+|one|two|three|four|five)\s+seasons?\b", text):
-        counts = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5}
-        count = counts[match[1]] if match[1] in counts else int(match[1])
-        return max(index.first_season, index.last_season - max(1, count) + 1), index.last_season
-    if re.search(r"\b(?:this|latest|current|last) season\b", text):
-        return index.last_season, index.last_season
-    return None, None
-
-
 def _constraints(text: str, index: _Directory) -> dict:
     phase, over_from, over_to = _first(text, _PHASES) or (None, None, None)
     over = re.search(r"\bovers?\s+(\d{1,3})(?:\s*(?:-|to|through|and)\s*(\d{1,3}))?\b", text)
@@ -251,12 +289,22 @@ def _constraints(text: str, index: _Directory) -> dict:
         over_from, over_to = int(over[1]), int(over[2] or over[1])
     elif over := re.search(r"\b(\d{1,2})(?:st|nd|rd|th)\s+over\b", text):
         over_from = over_to = int(over[1])
+    from .delivery_filters import BOWLING_GROUPS, bowling_mentions, season_mentions
+
+    style = next((style for _, style in bowling_mentions(text)), None)
     bowling_type, bowling_category = _first(text, _BOWLING_TYPES) or (None, None)
+    if style:
+        bowling_type = None if style in {"Pace", "Spin"} else style
+        bowling_category = style if style in {"Pace", "Spin"} else "Spin" if style in BOWLING_GROUPS or "Pace" not in style else "Pace"
     bowling_category = bowling_category or _first(text, {
         r"\b(?:pace(?:rs?)?|seam(?:ers?)?|fast[ -]+bowl(?:ers?|ing)|quicks?)\b": "Pace",
         r"\bspin(?:ners?|ning)?\b": "Spin",
     })
-    season_from, season_to = _season_range(text, index)
+    periods = season_mentions(text, index.first_season, index.last_season)
+    season_from, season_to = (periods[0][2] if periods else None) or (None, None)
+    if periods and "impact" in periods[0][3]:
+        season_from = season_from or index.first_season
+        season_to = season_to or index.last_season
     price = re.search(rf"(?:\b(?:under|below|up to|within|less than|max(?:imum)?|budget(?: of)?)\s*|[<≤]\s*)"
                       rf"(?:₹\s*|rs\.?\s*|inr\s*)?{_NUMBER}\s*(?:cr(?:ore)?s?)\b", text)
     age = re.search(r"\b(?:under[ -]*|u)(\d{1,2})\b(?!\s*(?:\.\d+|cr(?:ore)?s?|balls?|innings|runs?|wickets?|overs?)\b)", text)
@@ -267,7 +315,7 @@ def _constraints(text: str, index: _Directory) -> dict:
         "batter_hand": _first(text, {r"\bleft[ -]hand(?:ed|ers?)?\b|\blefties\b|\blhb\b": "Left-hand",
                                     r"\bright[ -]hand(?:ed|ers?)?\b|\brhb\b": "Right-hand"}),
         "innings": _first(text, {r"\b(?:(?:1st|first|opening) innings|innings 1|bat(?:ting)? first|defend(?:ing)?)\b": 1,
-                                 r"\b(?:(?:2nd|second) innings|innings 2|chas(?:e|es|ing))\b": 2}),
+                                 r"\b(?:(?:2nd|second) innings|innings 2|chas(?:e[rs]?|ers|ing))\b": 2}),
         "stage": _first(text, {r"\b(?:play[ -]?offs?|qualifiers?|eliminators?|knockouts?)\b": "playoffs",
                                r"\bfinals?\b": "final", r"\b(?:league(?: stage| games| matches)?|group stage)\b": "league"}),
         "result": _first(text, {r"\b(?:won|wins?|winning|successful chases?)\b": "won",
@@ -286,10 +334,10 @@ def _constraints(text: str, index: _Directory) -> dict:
     }
 
 
-def extract_entities(text: str) -> dict:
+def extract_entities(text: str, *, fuzzy: bool = True) -> dict:
     """Return canonical mentions in text order and constraints phrased in the query."""
     index = _directory()
-    players, teams, grounds, exact = _mentions(text, index)
+    players, teams, grounds, exact = _mentions(text, index, fuzzy=fuzzy)
     players_by_id = {}
     for player, raw, _ in sorted(players, key=lambda mention: mention[2]):
         players_by_id.setdefault(player.player_id, dict(player._asdict(), match_text=raw))

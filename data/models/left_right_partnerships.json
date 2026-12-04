@@ -28,14 +28,14 @@
       "dot_pct": 37.8242,
       "dismissal_rate_per_100": 4.6688
     },
-    "matched_left_right_balls": 144532,
-    "matched_same_hand_balls": 141118,
-    "matched_left_right_sr": 134.1848,
-    "matched_baseline_sr": 131.7856,
-    "delta_sr": 2.3993,
-    "match_clusters": 1243,
-    "clustered_se": 0.797861,
-    "p_value": 0.0026903503656930693
+    "matched_left_right_balls": 141351,
+    "matched_same_hand_balls": 140795,
+    "matched_left_right_sr": 133.8738,
+    "matched_baseline_sr": 133.0418,
+    "delta_sr": 0.832,
+    "match_clusters": 1242,
+    "clustered_se": 1.036785,
+    "p_value": 0.42241273545870517
   },
   "by_phase": {
     "Powerplay": {
@@ -67,14 +67,14 @@
         "dot_pct": 47.7359,
         "dismissal_rate_per_100": 3.641
       },
-      "matched_left_right_balls": 48369,
-      "matched_same_hand_balls": 41146,
-      "matched_left_right_sr": 127.4577,
-      "matched_baseline_sr": 125.0816,
-      "delta_sr": 2.3761,
-      "match_clusters": 1243,
-      "clustered_se": 1.339919,
-      "p_value": 0.07642122037834514
+      "matched_left_right_balls": 47096,
+      "matched_same_hand_balls": 41053,
+      "matched_left_right_sr": 126.8961,
+      "matched_baseline_sr": 127.7117,
+      "delta_sr": -0.8156,
+      "match_clusters": 1189,
+      "clustered_se": 1.886778,
+      "p_value": 0.6656409972974114
     },
     "Middle": {
       "left_right": {
@@ -105,14 +105,14 @@
         "dot_pct": 33.8688,
         "dismissal_rate_per_100": 4.3104
       },
-      "matched_left_right_balls": 67002,
-      "matched_same_hand_balls": 64875,
-      "matched_left_right_sr": 128.3857,
-      "matched_baseline_sr": 125.4344,
-      "delta_sr": 2.9513,
-      "match_clusters": 1241,
-      "clustered_se": 1.081579,
-      "p_value": 0.0064477667834225505
+      "matched_left_right_balls": 66070,
+      "matched_same_hand_balls": 64772,
+      "matched_left_right_sr": 128.3215,
+      "matched_baseline_sr": 125.7809,
+      "delta_sr": 2.5405,
+      "match_clusters": 1195,
+      "clustered_se": 1.419276,
+      "p_value": 0.07370298763119275
     },
     "Death": {
       "left_right": {
@@ -143,14 +143,14 @@
         "dot_pct": 29.6841,
         "dismissal_rate_per_100": 7.2521
       },
-      "matched_left_right_balls": 29161,
-      "matched_same_hand_balls": 35097,
-      "matched_left_right_sr": 158.6674,
-      "matched_baseline_sr": 157.4982,
-      "delta_sr": 1.1692,
-      "match_clusters": 1226,
-      "clustered_se": 1.758047,
-      "p_value": 0.5061321051597236
+      "matched_left_right_balls": 28185,
+      "matched_same_hand_balls": 34970,
+      "matched_left_right_sr": 158.5489,
+      "matched_baseline_sr": 158.9688,
+      "delta_sr": -0.4199,
+      "match_clusters": 1140,
+      "clustered_se": 2.065934,
+      "p_value": 0.8389577505085681
     }
   },
   "by_bowling_category": {
@@ -183,14 +183,14 @@
         "dot_pct": 35.7839,
         "dismissal_rate_per_100": 4.2866
       },
-      "matched_left_right_balls": 51506,
-      "matched_same_hand_balls": 50274,
-      "matched_left_right_sr": 128.9112,
-      "matched_baseline_sr": 123.9184,
-      "delta_sr": 4.9928,
-      "match_clusters": 1239,
-      "clustered_se": 1.14477,
-      "p_value": 1.3998164445324852e-05
+      "matched_left_right_balls": 48556,
+      "matched_same_hand_balls": 49965,
+      "matched_left_right_sr": 127.667,
+      "matched_baseline_sr": 124.7133,
+      "delta_sr": 2.9537,
+      "match_clusters": 1202,
+      "clustered_se": 1.569463,
+      "p_value": 0.06008041630628742
     },
     "Pace": {
       "left_right": {
@@ -221,14 +221,14 @@
         "dot_pct": 38.8715,
         "dismissal_rate_per_100": 4.865
       },
-      "matched_left_right_balls": 93025,
-      "matched_same_hand_balls": 90838,
-      "matched_left_right_sr": 137.1019,
-      "matched_baseline_sr": 136.0665,
-      "delta_sr": 1.0354,
-      "match_clusters": 1243,
-      "clustered_se": 0.953646,
-      "p_value": 0.2778219834864672
+      "matched_left_right_balls": 92795,
+      "matched_same_hand_balls": 90830,
+      "matched_left_right_sr": 137.1216,
+      "matched_baseline_sr": 137.3998,
+      "delta_sr": -0.2782,
+      "match_clusters": 1239,
+      "clustered_se": 1.246925,
+      "p_value": 0.8235135619895908
     }
   },
   "by_bowling_type": {
@@ -264,11 +264,11 @@
       "matched_left_right_balls": 72083,
       "matched_same_hand_balls": 71058,
       "matched_left_right_sr": 136.9116,
-      "matched_baseline_sr": 135.5905,
-      "delta_sr": 1.3211,
-      "match_clusters": 1243,
-      "clustered_se": 1.07825,
-      "p_value": 0.22071347071482394
+      "matched_baseline_sr": 136.8294,
+      "delta_sr": 0.0822,
+      "match_clusters": 1238,
+      "clustered_se": 1.334426,
+      "p_value": 0.950870014817677
     },
     "Left-arm Pace": {
       "left_right": {
@@ -299,14 +299,14 @@
         "dot_pct": 40.4212,
         "dismissal_rate_per_100": 5.2222
       },
-      "matched_left_right_balls": 20942,
-      "matched_same_hand_balls": 19780,
-      "matched_left_right_sr": 137.7567,
-      "matched_baseline_sr": 137.6574,
-      "delta_sr": 0.0992,
-      "match_clusters": 1076,
-      "clustered_se": 1.870934,
-      "p_value": 0.9577111523676114
+      "matched_left_right_balls": 20712,
+      "matched_same_hand_balls": 19772,
+      "matched_left_right_sr": 137.8525,
+      "matched_baseline_sr": 139.3849,
+      "delta_sr": -1.5324,
+      "match_clusters": 972,
+      "clustered_se": 2.8259,
+      "p_value": 0.5877514059497306
     },
     "Off-spin": {
       "left_right": {
@@ -337,14 +337,14 @@
         "dot_pct": 36.7623,
         "dismissal_rate_per_100": 3.75
       },
-      "matched_left_right_balls": 17656,
-      "matched_same_hand_balls": 13224,
-      "matched_left_right_sr": 122.423,
-      "matched_baseline_sr": 119.9088,
-      "delta_sr": 2.5142,
-      "match_clusters": 1031,
-      "clustered_se": 1.980891,
-      "p_value": 0.2046506606141369
+      "matched_left_right_balls": 17453,
+      "matched_same_hand_balls": 13201,
+      "matched_left_right_sr": 122.128,
+      "matched_baseline_sr": 119.4306,
+      "delta_sr": 2.6974,
+      "match_clusters": 903,
+      "clustered_se": 2.074505,
+      "p_value": 0.1938440546591216
     },
     "Leg-spin": {
       "left_right": {
@@ -375,14 +375,14 @@
         "dot_pct": 35.4455,
         "dismissal_rate_per_100": 4.7921
       },
-      "matched_left_right_balls": 18932,
-      "matched_same_hand_balls": 17988,
-      "matched_left_right_sr": 132.5586,
-      "matched_baseline_sr": 126.5518,
-      "delta_sr": 6.0068,
-      "match_clusters": 1048,
-      "clustered_se": 1.984142,
-      "p_value": 0.0025268935354334525
+      "matched_left_right_balls": 18276,
+      "matched_same_hand_balls": 17960,
+      "matched_left_right_sr": 131.9982,
+      "matched_baseline_sr": 128.4429,
+      "delta_sr": 3.5553,
+      "match_clusters": 926,
+      "clustered_se": 2.910881,
+      "p_value": 0.22225213684210024
     },
     "Left-arm Orthodox": {
       "left_right": {
@@ -413,14 +413,14 @@
         "dot_pct": 30.3548,
         "dismissal_rate_per_100": 4.9934
       },
-      "matched_left_right_balls": 12392,
-      "matched_same_hand_balls": 17046,
-      "matched_left_right_sr": 131.1975,
-      "matched_baseline_sr": 122.0486,
-      "delta_sr": 9.149,
-      "match_clusters": 1031,
-      "clustered_se": 2.110833,
-      "p_value": 1.60559275386683e-05
+      "matched_left_right_balls": 10719,
+      "matched_same_hand_balls": 16977,
+      "matched_left_right_sr": 128.1183,
+      "matched_baseline_sr": 126.3903,
+      "delta_sr": 1.728,
+      "match_clusters": 783,
+      "clustered_se": 3.587759,
+      "p_value": 0.630191707617398
     },
     "Left-arm Wrist-spin": {
       "left_right": {
@@ -451,14 +451,14 @@
         "dot_pct": 36.3897,
         "dismissal_rate_per_100": 6.5903
       },
-      "matched_left_right_balls": 2484,
-      "matched_same_hand_balls": 1966,
-      "matched_left_right_sr": 134.9034,
-      "matched_baseline_sr": 133.4263,
-      "delta_sr": 1.4771,
-      "match_clusters": 199,
-      "clustered_se": 5.63364,
-      "p_value": 0.7934449787189505
+      "matched_left_right_balls": 2108,
+      "matched_same_hand_balls": 1827,
+      "matched_left_right_sr": 133.6812,
+      "matched_baseline_sr": 127.5889,
+      "delta_sr": 6.0923,
+      "match_clusters": 165,
+      "clustered_se": 6.701097,
+      "p_value": 0.364602816723032
     }
   },
   "by_era": {
@@ -491,14 +491,14 @@
         "dot_pct": 38.7729,
         "dismissal_rate_per_100": 4.4853
       },
-      "matched_left_right_balls": 108395,
-      "matched_same_hand_balls": 110377,
-      "matched_left_right_sr": 128.8002,
-      "matched_baseline_sr": 126.1289,
-      "delta_sr": 2.6713,
+      "matched_left_right_balls": 105551,
+      "matched_same_hand_balls": 110114,
+      "matched_left_right_sr": 128.3503,
+      "matched_baseline_sr": 127.279,
+      "delta_sr": 1.0713,
       "match_clusters": 950,
-      "clustered_se": 0.882748,
-      "p_value": 0.0025441757692099788
+      "clustered_se": 1.171236,
+      "p_value": 0.36060027868975386
     },
     "Impact Sub Era": {
       "left_right": {
@@ -529,14 +529,14 @@
         "dot_pct": 35.3918,
         "dismissal_rate_per_100": 5.1391
       },
-      "matched_left_right_balls": 36137,
-      "matched_same_hand_balls": 30741,
-      "matched_left_right_sr": 150.3362,
-      "matched_baseline_sr": 148.7529,
-      "delta_sr": 1.5833,
-      "match_clusters": 293,
-      "clustered_se": 1.783598,
-      "p_value": 0.37541933128680344
+      "matched_left_right_balls": 35800,
+      "matched_same_hand_balls": 30681,
+      "matched_left_right_sr": 150.1592,
+      "matched_baseline_sr": 150.0326,
+      "delta_sr": 0.1266,
+      "match_clusters": 292,
+      "clustered_se": 2.202296,
+      "p_value": 0.9541956446932912
     }
   }
 }

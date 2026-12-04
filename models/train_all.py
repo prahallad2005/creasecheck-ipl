@@ -14,10 +14,11 @@ import argparse
 import json
 import time
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from api.db import clean
-from api.model_registry import roster_file_sha256
 from models.common import DEFAULT_DB, DEFAULT_MODEL_DIR, connect
+from models.season_baselines import DEFAULT_FORECAST, FILENAME, SCHEMA_VERSION, roster_file_sha256
 
 
 def _data_through(db_path):
@@ -40,16 +41,37 @@ def write_featured_claims(db_path=DEFAULT_DB, out_dir=DEFAULT_MODEL_DIR, *, veri
 
 
 def write_season_baseline(db_path=DEFAULT_DB, out_dir=DEFAULT_MODEL_DIR, *, season_model=None):
-    from models.season_simulator import BASELINE_SCHEMA_VERSION, SeasonAndImpactSubModel
+    from models.ball_simulator import SIMULATION_ERAS
+    from models.season_simulator import SQUAD_SEASONS, SeasonAndImpactSubModel, _encode_pairs
 
     season = season_model if season_model is not None else SeasonAndImpactSubModel.load(out_dir, db_path)
-    simulation = season.simulate_season()
+    simulations = {}
+    pair_samples = {}
+    for year in SQUAD_SEASONS:
+        context = season._season_context(year)
+        for era in SIMULATION_ERAS:
+            if year != "2027" or era not in context.pairs:
+                context.pairs[era] = context._build_pair_cache(era)
+        simulation = context._simulate_season(season=year, **DEFAULT_FORECAST)
+        simulations[year] = simulation | {"runtime_ms": 0}
+        pair_samples[year] = {era: _encode_pairs(context.pairs[era]) for era in SIMULATION_ERAS}
+        # Release the delivery tables between seasons to keep peak training memory down.
+        season._tables.cache_clear()
+        season._plan.cache_clear()
     path = Path(out_dir)
-    payload = {"schema_version": BASELINE_SCHEMA_VERSION, "data_through": _data_through(db_path),
+    payload = {"schema_version": SCHEMA_VERSION, "data_through": _data_through(db_path),
                "rosters_sha256": roster_file_sha256(path / "season_rosters.json"),
-               "simulation": simulation}
-    (path / "season_baseline.json").write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-    return simulation
+               "simulations": simulations, "pair_samples": pair_samples}
+    output = NamedTemporaryFile(mode="w", encoding="utf-8", dir=path, delete=False)
+    temporary = Path(output.name)
+    try:
+        with output:
+            json.dump(clean(payload), output, separators=(",", ":"), allow_nan=False)
+            output.write("\n")
+        temporary.replace(path / FILENAME)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return simulations
 
 
 def main(db_path: str | Path = DEFAULT_DB, out_dir: str | Path = DEFAULT_MODEL_DIR) -> dict:

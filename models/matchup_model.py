@@ -10,17 +10,19 @@ layers, each estimated with empirical-Bayes shrinkage toward the layer above:
 
 Shrinkage uses Gamma-Poisson conjugacy on "observed vs expected" counts: a
 layer's multiplier is (O + m) / (E + m), with the prior strength m fitted by
-method of moments from how much the multipliers really vary across players. So a
-6-ball head-to-head barely moves the estimate while 60+ balls carry real weight.
+method of moments from how much the multipliers vary across players.
 
 A small calibrated GLM stacker then learns how much to trust each layer. It is
 fitted on 2022-2023 balls using layers estimated only from 2008-2021, so the
 weights it learns are out-of-sample weights, then scored on 2024-2026.
+Matchup Lab uses the stacker as a prior and updates it with phase-weighted
+observations. Prior strength and sample weight are expressed in balls faced.
 """
 
 from __future__ import annotations
 
 import json
+from functools import lru_cache
 from pathlib import Path
 
 import joblib
@@ -34,10 +36,12 @@ from models.common import (
     DEFAULT_MODEL_DIR,
     PHASES,
     TRAIN_LAST_SEASON,
+    connect,
     load_deliveries,
     player_lookup,
     rnd,
 )
+from models.player_names import player_label
 
 OUTCOMES = ("runs", "dis", "bnd", "dot")
 # Var/mean of the per-ball outcome; runs per ball are over-dispersed relative
@@ -47,6 +51,12 @@ CONTEXT_HALF_LIFE = 3.0   # seasons; scoring conditions drift fast (Impact Playe
 PLAYER_HALF_LIFE = 6.0    # seasons; skill drifts slower
 STACK_FIT_SEASONS = (2022, 2023)
 WICKET_RUN_VALUE = 8.0    # runs a dismissal costs a batting side mid-innings, for edge scoring
+HEAD_TO_HEAD_PRIOR_BALLS = 80
+BOWLING_TYPE_PRIOR_BALLS = 110
+OTHER_PHASE_WEIGHT = 0.5
+PHASE_BALLS = dict(zip(PHASES, (36, 54, 30)))
+WICKET_PRIOR_BALLS = 120
+WICKET_MATCHUP_PRIOR_BALLS = 240
 
 
 def _ball_frame(db_path) -> pd.DataFrame:
@@ -211,6 +221,7 @@ class MatchupPredictor:
         self.vs_type: dict = {}
         self.players: dict = {}
         self.metrics: dict = {}
+        self.db_path = DEFAULT_DB
 
     # ----------------------------------------------------------------- training
     def _fit_stackers(self, comp: dict, df: pd.DataFrame) -> dict:
@@ -238,6 +249,7 @@ class MatchupPredictor:
         out = Path(out_dir)
         out.mkdir(parents=True, exist_ok=True)
         balls = _ball_frame(db_path)
+        self.db_path = db_path
 
         # Stage A: layers from 2008-2021, stacker learns trust weights on 2022-2023
         lo_fit = balls[balls.season < STACK_FIT_SEASONS[0]]
@@ -324,10 +336,12 @@ class MatchupPredictor:
         (out / "matchup_metrics.json").write_text(json.dumps(self.metrics, indent=2))
 
     @classmethod
-    def load(cls, model_dir: str | Path = DEFAULT_MODEL_DIR) -> "MatchupPredictor":
+    def load(cls, model_dir: str | Path = DEFAULT_MODEL_DIR,
+             db_path: str | Path = DEFAULT_DB) -> "MatchupPredictor":
         d = Path(model_dir)
         blob = joblib.load(d / "matchup_model.joblib")
         m = cls()
+        m.db_path = db_path
         m.layers, m.stackers = blob["layers"], blob["stackers"]
         m.h2h, m.vs_type, m.players = blob["h2h"], blob["vs_type"], blob["players"]
         mp = d / "matchup_metrics.json"
@@ -336,32 +350,86 @@ class MatchupPredictor:
 
     # -------------------------------------------------------------- inference
     def _rates(self, batter_id: str, bowler_id: str | None, bowling_type: str, hand: str,
-               venue: str | None, phase: str, innings: int) -> tuple[np.ndarray, dict, np.ndarray]:
+               venue: str | None, phase: str, innings: int, *, matchup_prior: bool = False) -> tuple[np.ndarray, dict, np.ndarray]:
         row = pd.DataFrame([{
             "phase": phase, "innings": innings, "bowling_type": bowling_type,
             "venue": venue or "__none__", "batter_id": batter_id,
             "bowler_id": bowler_id or "__none__", "hand": hand,
         }])
         comp = self.layers.components(row, use_bowler=bowler_id is not None)
+        if matchup_prior:
+            if bowler_id is not None:
+                comp["h"] = np.ones_like(comp["h"])
+            else:
+                comp["fbt"] = self.layers.f_b.reindex([batter_id]).fillna(1.0).to_numpy()
         pred = self._predict_with(comp, self.stackers)[0]
         return pred, {k: v[0] for k, v in comp.items()}, comp["ctx"][0]
 
-    def _strength(self, table_E: pd.DataFrame, table_O: pd.DataFrame, key, m: list[float]):
-        try:
-            E = table_E.loc[key].to_numpy(dtype=float)
-            O = table_O.loc[key].to_numpy(dtype=float)
-        except KeyError:
-            E = np.zeros(4)
-            O = np.zeros(4)
-        return E, O, np.asarray(m)
+    @lru_cache(maxsize=2048)
+    def _observed(self, batter_id: str, bowler_id: str | None, bowling_type: str,
+                  phase: str | None, innings: int | None = None, venue: str | None = None) -> tuple:
+        opponent = "bowler_id" if bowler_id is not None else "bowling_type"
+        with connect(self.db_path) as con:
+            return con.execute(f"""
+                SELECT count(*), coalesce(sum(runs_batter), 0),
+                       count(*) FILTER (WHERE is_bowler_wicket AND player_out_id = batter_id),
+                       count(*) FILTER (WHERE is_four), count(*) FILTER (WHERE is_six),
+                       count(*) FILTER (WHERE runs_batter = 0)
+                FROM deliveries WHERE NOT is_super_over AND innings IN (1, 2) AND is_batter_ball
+                  AND batter_id = ? AND {opponent} = ?
+                  AND phase = coalesce(?, phase) AND innings = coalesce(?, innings)
+                  AND (? IS NULL OR venue_canonical = ?)
+            """, [batter_id, bowler_id or bowling_type, phase, innings, venue, venue]).fetchone()
+
+    @lru_cache(maxsize=16)
+    def _phase_wicket_counts(self, phase: str, innings: int, tail_exposed: bool) -> dict:
+        with connect(self.db_path) as con:
+            rows = con.execute("""
+                SELECT bowler_id, count(*), count(*) FILTER (WHERE is_bowler_wicket AND player_out_id = batter_id)
+                FROM deliveries WHERE NOT is_super_over AND is_legal_ball AND bowler_id IS NOT NULL
+                  AND phase = ? AND innings = ? AND (team_wickets_before >= 6) = ?
+                GROUP BY GROUPING SETS ((bowler_id), ())
+            """, [phase, innings, tail_exposed]).fetchall()
+        return {pid: (balls, wickets) for pid, balls, wickets in rows}
+
+    def _matchup_posterior(self, prior, raw, batter_id, bowler_id, bowling_type, phase):
+        """Blend the contextual prior and observed matchup in units of balls faced."""
+        prior_balls = HEAD_TO_HEAD_PRIOR_BALLS if bowler_id is not None else BOWLING_TYPE_PRIOR_BALLS
+        evidence = np.zeros(5)
+        if raw:
+            balls, runs, outs, fours, sixes, dots = raw
+            total = np.array([balls, runs, outs, fours + sixes, dots])
+            if phase is None:
+                evidence = total
+            else:
+                b, r, d, f4, s6, dot = self._observed(batter_id, bowler_id, bowling_type, phase)
+                same_phase = np.minimum(total, [b, r, d, f4 + s6, dot])
+                evidence = same_phase + OTHER_PHASE_WEIGHT * (total - same_phase)
+        sample_balls = evidence[0]
+        posterior_balls = sample_balls + prior_balls
+        posterior = (evidence[1:] + prior * prior_balls) / posterior_balls
+        return posterior, sample_balls / posterior_balls, posterior_balls
+
+    @staticmethod
+    def _observed_metrics(raw: tuple | None) -> dict:
+        b, r, dis, f4, s6, dots = raw or (0,) * 6
+        return {
+            "balls": b, "runs": r, "dismissals": dis,
+            "strike_rate": rnd(100 * r / b, 1) if b else None,
+            "average": rnd(r / dis, 1) if dis else None,
+            "dot_pct": rnd(100 * dots / b, 1) if b else None,
+            "boundary_pct": rnd(100 * (f4 + s6) / b, 1) if b else None,
+            "fours": f4, "sixes": s6,
+        }
 
     def predict_matchup(self, batter_id: str, bowler_id: str | None = None, bowling_type: str | None = None,
-                        venue_canonical: str | None = None, phase: str = "Middle", innings: int = 1) -> dict:
+                        venue_canonical: str | None = None, phase: str | None = None,
+                        innings: int | None = None) -> dict:
         if batter_id not in self.players:
             raise KeyError(f"unknown batter_id {batter_id}")
-        if phase not in PHASES:
+        if phase is not None and phase not in PHASES:
             raise ValueError(f"phase must be one of {PHASES}")
-        if innings not in (1, 2):
+        if innings is not None and innings not in (1, 2):
             raise ValueError("innings must be 1 or 2")
         if bowler_id is None and bowling_type is None:
             raise ValueError("pass bowler_id or bowling_type")
@@ -373,66 +441,59 @@ class MatchupPredictor:
             bw = self.players[bowler_id]
             btype = bw["bowling_type"] if bw["bowling_type"] != "Unknown" else (bowling_type or "Right-arm Pace")
             opponent = {"type": "bowler", "id": bowler_id, "label": bw["full_name"], "bowling_type": btype,
+                        "display_name": player_label(self.players, bowler_id),
                         "bowling_category": bw["bowling_category"]}
             raw = self.h2h.get((batter_id, bowler_id))
         else:
             btype = bowling_type
             opponent = {"type": "bowling_type", "id": btype, "label": btype, "bowling_type": btype,
+                        "display_name": btype,
                         "bowling_category": "Spin" if "spin" in btype.lower() or "Orthodox" in btype else "Pace"}
             raw = self.vs_type.get((batter_id, btype))
 
-        pred, comp, ctx = self._rates(batter_id, bowler_id, btype, hand, venue_canonical, phase, innings)
+        priors, contexts, league, weights = [], [], [], []
+        for ph in (phase,) if phase else PHASES:
+            for inn in (innings,) if innings else (1, 2):
+                p, _, c = self._rates(batter_id, bowler_id, btype, hand, venue_canonical, ph, inn, matchup_prior=True)
+                priors.append(p)
+                contexts.append(c)
+                league.append(self.layers.ctx1.loc[(ph, inn)].to_numpy())
+                weights.append(PHASE_BALLS[ph])
+        prior, ctx, lg = (np.average(values, axis=0, weights=weights) for values in (priors, contexts, league))
+        pred, shrink_w, posterior_balls = self._matchup_posterior(prior, raw, batter_id, bowler_id, btype, phase)
         rpb, pdis, pbnd, pdot = (float(x) for x in pred)
         pdis = float(np.clip(pdis, 1e-3, 0.5))
         pbnd = float(np.clip(pbnd, 1e-3, 0.6))
         pdot = float(np.clip(pdot, 1e-3, 1 - pbnd))
 
-        L = self.layers
-        if bowler_id is not None:
-            E, O, m = self._strength(L.E_h, L.O_h, (batter_id, bowler_id), L.m_h)
-            E_p, O_p, m_p = self._strength(L.E_bt, L.O_bt, (batter_id, btype), L.m_bt)
-            E_q, O_q, m_q = self._strength(L.E_bh, L.O_bh, (bowler_id, hand), L.m_bh)
-            rel_var = PHI[0] * (1 / (O[0] + m[0]) + 1 / (O_p[0] + m_p[0]) + 1 / (O_q[0] + m_q[0]))
-            hi_n, med_n = 60, 24
-        else:
-            E, O, m = self._strength(L.E_bt, L.O_bt, (batter_id, btype), L.m_bt)
-            E_p, O_p, m_p = self._strength(L.E_b, L.O_b, batter_id, L.m_b)
-            rel_var = PHI[0] * (1 / (O[0] + m[0]) + 1 / (O_p[0] + m_p[0]))
-            hi_n, med_n = 300, 100
-        shrink_w = float(np.mean(E / (E + m)))
-        sd = rpb * np.sqrt(rel_var)
+        hi_n, med_n = (60, 24) if bowler_id is not None else (300, 100)
+        sd = np.sqrt(PHI[0] * rpb / posterior_balls)
         ci = [round(100 * max(rpb - 1.96 * sd, 0), 1), round(100 * (rpb + 1.96 * sd), 1)]
 
         balls = raw[0] if raw else 0
         reliability = "Prior Only" if balls == 0 else "High" if balls >= hi_n else "Medium" if balls >= med_n else "Low"
-        value = rpb - WICKET_RUN_VALUE * pdis
-        ctx_value = ctx[0] - WICKET_RUN_VALUE * ctx[1]
-        score = float(np.clip((value - ctx_value) / max(ctx[0], 1e-6), -1, 1))
+        # A style comparison describes scoring pace; head-to-head also values wickets.
+        edge = rpb - ctx[0]
+        if bowler_id is not None:
+            edge -= WICKET_RUN_VALUE * (pdis - ctx[1])
+        score = float(np.clip(edge / max(ctx[0], 1e-6), -1, 1))
         label = ("Strong Batter Edge" if score > 0.15 else "Slight Batter Edge" if score > 0.05 else
                  "Strong Bowler Edge" if score < -0.15 else "Slight Bowler Edge" if score < -0.05 else
                  "Even Contest")
 
-        if raw:
-            b, r, dis, f4, s6, dots = raw
-            historical = {
-                "balls": b, "runs": r, "dismissals": dis,
-                "strike_rate": rnd(100 * r / b, 1) if b else None,
-                "average": rnd(r / dis, 1) if dis else None,
-                "dot_pct": rnd(100 * dots / b, 1) if b else None,
-                "boundary_pct": rnd(100 * (f4 + s6) / b, 1) if b else None,
-                "fours": f4, "sixes": s6,
-            }
-        else:
-            historical = {"balls": 0, "runs": 0, "dismissals": 0, "strike_rate": None, "average": None,
-                          "dot_pct": None, "boundary_pct": None, "fours": 0, "sixes": 0}
-
-        lg = self.layers.ctx1.loc[(phase, innings)].to_numpy() if (phase, innings) in self.layers.ctx1.index \
-            else self.layers.league
+        career = self._observed_metrics(self._observed(batter_id, bowler_id, btype, None))
+        filtered = (self._observed_metrics(self._observed(batter_id, bowler_id, btype, phase, innings, venue_canonical))
+                    if phase or innings or venue_canonical else career)
+        batter_display = player_label(self.players, batter_id)
         return {
-            "batter": {"player_id": batter_id, "full_name": bat["full_name"], "batting_hand": bat["batting_hand"]},
+            "batter": {"player_id": batter_id, "full_name": bat["full_name"], "display_name": batter_display,
+                       "batting_hand": bat["batting_hand"]},
             "opponent": opponent,
             "context": {"venue_canonical": venue_canonical, "phase": phase, "innings": innings},
-            "historical": historical,
+            "historical": self._observed_metrics(raw),
+            "observed_filtered": filtered,
+            "observed_career": career,
+            "summary": f"{batter_display} projects to strike at {100 * rpb:.1f} against {opponent['display_name']}.",
             "predicted": {
                 "expected_runs_per_ball": round(rpb, 3),
                 "expected_strike_rate": round(100 * rpb, 1),
@@ -443,6 +504,7 @@ class MatchupPredictor:
                 "dot_prob": round(pdot, 4),
                 "advantage_label": label,
                 "advantage_score": round(score, 3),
+                "advantage_basis": "scoring_and_dismissals" if bowler_id is not None else "scoring_rate",
                 "sample_reliability": reliability,
                 "shrinkage_weight": round(shrink_w, 3),
             },
@@ -456,13 +518,24 @@ class MatchupPredictor:
             },
         }
 
-    def ball_rates(self, batter_id: str, bowler_id: str, venue: str | None, phase: str, innings: int) -> dict:
+    def ball_rates(self, batter_id: str, bowler_id: str, venue: str | None, phase: str, innings: int,
+                   *, wickets_down: int = 0) -> dict:
         """Per-ball runs / dismissal rates for simulation (War Room)."""
         bat = self.players.get(batter_id, {})
         bw = self.players.get(bowler_id, {})
         hand = bat.get("batting_hand") if bat.get("batting_hand") in ("Right-hand", "Left-hand") else "Right-hand"
         btype = bw.get("bowling_type") if bw.get("bowling_type") not in (None, "Unknown") else "Right-arm Pace"
         known_bat = batter_id in self.players
-        pred, _, _ = self._rates(batter_id if known_bat else "__none__", bowler_id, btype, hand, venue, phase, innings)
-        return {"runs": float(pred[0]), "dis": float(np.clip(pred[1], 1e-3, 0.5)),
+        pred, _, ctx = self._rates(batter_id if known_bat else "__none__", bowler_id, btype, hand, venue, phase, innings)
+        # Use legal-ball wickets from comparable innings and wicket states.
+        # The pooled phase prior is shared by all candidates, independent of
+        # their runs projections and how often they get to bowl at the tail.
+        counts = self._phase_wicket_counts(phase, innings, wickets_down >= 6)
+        league_balls, league_wickets = counts[None]
+        phase_mean = league_wickets / league_balls if league_balls else ctx[1]
+        balls, wickets = counts.get(bowler_id, (0, 0))
+        phase_rate = (wickets + WICKET_PRIOR_BALLS * phase_mean) / (balls + WICKET_PRIOR_BALLS)
+        h2h_balls, _, h2h_wickets, *_ = self._observed(batter_id, bowler_id, btype, phase, innings)
+        wicket_rate = (h2h_wickets + WICKET_MATCHUP_PRIOR_BALLS * phase_rate) / (h2h_balls + WICKET_MATCHUP_PRIOR_BALLS)
+        return {"runs": float(pred[0]), "dis": float(np.clip(wicket_rate, 1e-3, 0.5)),
                 "bnd": float(pred[2]), "dot": float(pred[3])}

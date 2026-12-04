@@ -22,6 +22,12 @@ function chipValue(value: JevChip["value"]) {
   return typeof value === "string" ? words(value) : String(value);
 }
 
+function formatConstraint(key: string, value: JevChip["value"]): string | undefined {
+  if (key === "nationality" && value === "india") return "India";
+  if (key === "nationality" && value === "overseas") return "Overseas";
+  if (key === "max_cr" && (typeof value === "number" || typeof value === "string")) return `Max price: ₹${value} Cr`;
+}
+
 function closeDisclosureOnEscape(event: KeyboardEvent<HTMLDetailsElement>) {
   if (event.key !== "Escape" || !event.currentTarget.open) return;
   event.preventDefault();
@@ -85,21 +91,27 @@ export function JevInspector({ decision }: { decision: JevDecision }) {
 export function ReadStrip({ decision, chips, summary, onChipSelect, className }: ReadStripProps) {
   const group = useId();
   const isJev = decision.source === "jev";
+  const model = decision.model_returned ?? decision.model_requested;
   const meta = isJev
-    ? `Jev (${decision.model_returned ?? decision.model_requested}) · ${decision.question_count} questions · 1 request · ${Math.round(decision.elapsed_ms)} ms`
-    : "Keyword parser · deterministic fallback";
+    ? decision.cache_hit ? `Cached Jev decision (${model})`
+      : `Jev (${model}) · ${decision.question_count} questions · 1 request · ${Math.round(decision.elapsed_ms)} ms`
+    : decision.reason === "precomputed_claim" ? "Verified archive reading" : "Rules parser";
 
   return (
     <section aria-label="Read as" className={cx("surface-strip space-y-2 p-3", className)}>
       <div className="flex flex-wrap items-start gap-1.5">
-        <span className="mr-1 py-1 font-mono text-[11px] font-semibold uppercase tracking-wider text-muted">Read as</span>
+        <span className="mr-1 py-1 font-mono text-xs font-semibold uppercase tracking-wider text-muted">Read as</span>
         {chips.map(chip => {
           const tone = chip.uncertain ? "border-dashed border-amber bg-amber-soft text-amber" : "border-hair bg-paper text-ink-soft";
           const chipClass = cx("inline-flex max-w-full items-baseline gap-x-1 rounded-md border px-2 py-1 text-left text-xs", tone);
+          const constraint = formatConstraint(chip.key, chip.value);
           const content = (
             <>
               {chip.uncertain && <TriangleAlert size={13} role="img" aria-label="Uncertain" className="shrink-0 self-center" />}
-              <span className="min-w-0 break-words">{chip.label}: <strong>{chipValue(chip.value)}</strong>{chip.defaulted && " (default)"}</span>
+              <span className="min-w-0 break-words">
+                {constraint ? <strong>{constraint}</strong> : <>{chip.label}: <strong>{chipValue(chip.value)}</strong></>}
+                {chip.defaulted && " (default)"}
+              </span>
               {isJev && chip.confidence != null && <span className="num shrink-0">{percent(chip.confidence)}</span>}
             </>
           );
@@ -123,12 +135,12 @@ export function ReadStrip({ decision, chips, summary, onChipSelect, className }:
                         }
                         onChipSelect(chip.key, alt.value);
                       }}>
-                        <span>{alt.label}</span>
+                        <span>{formatConstraint(chip.key, alt.value) ?? alt.label}</span>
                         {isJev && <span className="num text-muted">{percent(alt.prob)}</span>}
                       </button>
                     ) : (
                       <div className="flex justify-between gap-3 px-2 py-1.5">
-                        <span>{alt.label}</span>
+                        <span>{formatConstraint(chip.key, alt.value) ?? alt.label}</span>
                         {isJev && <span className="num text-muted">{percent(alt.prob)}</span>}
                       </div>
                     )}
@@ -140,7 +152,7 @@ export function ReadStrip({ decision, chips, summary, onChipSelect, className }:
         })}
       </div>
       {summary != null && <div className="text-sm font-medium text-ink">{summary}</div>}
-      <p className="num break-words text-[11px] text-muted">{meta}</p>
+      <p className="num break-words text-xs text-muted">{meta}</p>
       <JevInspector decision={decision} />
     </section>
   );

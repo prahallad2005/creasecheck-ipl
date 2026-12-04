@@ -20,6 +20,7 @@ DEFAULT_DB = ROOT / "data" / "unified" / "ipl.duckdb"
 DEFAULT_MODEL_DIR = ROOT / "data" / "models"
 
 TRAIN_LAST_SEASON = 2023
+IMPACT_SUB_START = 2023
 PHASES = ("Powerplay", "Middle", "Death")
 PHASE_ID = {"Powerplay": 0, "Middle": 1, "Death": 2}
 BOWLING_TYPES = (
@@ -30,7 +31,32 @@ BOWLING_TYPES = (
     "Left-arm Orthodox",
     "Left-arm Wrist-spin",
 )
-ERA_BUCKETS = ((2008, 2012), (2013, 2017), (2018, 2022), (2023, 2026))
+ERA_BUCKETS = ((2008, 2012), (2013, 2017), (2018, IMPACT_SUB_START - 1), (IMPACT_SUB_START, 2026))
+
+# Both ends count as soon as a player appears, including on an illegal delivery.
+# The scorecard uses the same entry tuple and player-ID tie breaker.
+BATTING_ORDER_CTES = """
+    appearances AS (
+        SELECT match_id, innings, batter_id AS player_id, (over_num, ball_in_over, 0) AS entry
+        FROM deliveries WHERE innings IN (1, 2) AND NOT is_super_over
+        UNION ALL
+        SELECT match_id, innings, non_striker_id, (over_num, ball_in_over, 1)
+        FROM deliveries WHERE innings IN (1, 2) AND NOT is_super_over
+    ), entries AS (
+        SELECT match_id, innings, player_id, min(entry) AS entry
+        FROM appearances WHERE player_id IS NOT NULL GROUP BY ALL
+    ), batting_order AS (
+        SELECT match_id, innings, player_id,
+               row_number() OVER (PARTITION BY match_id, innings ORDER BY entry, player_id)::TINYINT AS bat_pos
+        FROM entries
+    )
+"""
+ORDER_BRACKETS = ("Top 1-3", "Middle 4-6", "Lower 7+")
+ORDER_BRACKET_SQL = f"""
+    CASE WHEN bat_pos BETWEEN 1 AND 3 THEN '{ORDER_BRACKETS[0]}'
+         WHEN bat_pos BETWEEN 4 AND 6 THEN '{ORDER_BRACKETS[1]}'
+         WHEN bat_pos >= 7 THEN '{ORDER_BRACKETS[2]}' END
+"""
 
 
 def connect(db_path: str | Path | None = None) -> duckdb.DuckDBPyConnection:

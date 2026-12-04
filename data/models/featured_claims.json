@@ -1,117 +1,342 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "data_through": "2026-05-31",
-  "rosters_sha256": "1966be127eaf6059fef704ac379b8f028595bbf13016da2d05ea803d2dd2e8e1",
+  "rosters_sha256": "e81ba3988b55fafb6255b77c7774cb95bcb6114590f56aafb205f5e2a99aa778",
   "claims": [
     {
-      "claim": "Virat Kohli struggles against left-arm spin in the middle overs",
+      "claim": "Suryakumar Yadav dominates spin",
       "parsed_intent": {
         "claim_type": "player_vs_bowling_type",
         "entities": {
-          "player": "Virat Kohli",
-          "player_id": "ba607b88",
-          "bowling_type": "Left-arm Orthodox",
+          "player": "Suryakumar Ashok Yadav",
+          "player_id": "271f83cd",
+          "bowling_type": "Spin",
           "ground": null,
-          "phase": "Middle",
-          "innings": null
+          "role": "batting",
+          "phase": null,
+          "innings": null,
+          "display_name": "Suryakumar Yadav"
         },
-        "hypothesis": "negative",
+        "hypothesis": "positive",
         "router": "deterministic"
       },
       "verdict": "PARTIALLY TRUE",
       "confidence": "Medium",
-      "headline": "Partially True: Virat Kohli strikes at 110.8 against left-arm orthodox in the middle overs, vs 129.5 against other bowling (677 balls).",
-      "explanation": "Across 677 balls against left-arm orthodox in the middle overs, Virat Kohli scores at a strike rate of 110.8 with 10 dismissals (run-outs not counted); against other bowling types in the same phases the expected rate is 129.5 (z = -3.18, p = 0.002). Dismissal rate is one every 68 balls vs 34 otherwise; the league as a whole strikes at 122.1 against left-arm orthodox in this split.",
+      "headline": "Partially True: Suryakumar Yadav scores around peer par against spin and lasts 60% longer per dismissal, with +8.5 SR at #4\u20136 in the middle overs.",
+      "explanation": "Suryakumar Yadav struck at 134.1 against spin, compared with 130.6 for matched IPL peers. The comparison covers 1,401 balls and 39 bowler-credited dismissals (run-outs not counted). The verdict weighs scoring and how often the batter gets out.",
       "primary_metric": {
         "label": "Strike Rate",
-        "actual": 110.8,
-        "baseline": 129.5,
-        "delta": -18.7,
+        "actual": 134.1,
+        "baseline": 130.6,
+        "delta": 3.5,
         "unit": ""
       },
       "secondary_metrics": [
         {
           "label": "Average",
-          "actual": 75.0,
-          "baseline": 44.2,
-          "delta": 30.8,
+          "actual": 48.2,
+          "baseline": 29.3,
+          "delta": 18.9,
           "unit": ""
         },
         {
           "label": "Dot Ball %",
-          "actual": 31.2,
-          "baseline": 26.2,
-          "delta": 5.0,
+          "actual": 28.3,
+          "baseline": 31.3,
+          "delta": -3.0,
           "unit": "%"
         },
         {
           "label": "Boundary %",
-          "actual": 9.5,
-          "baseline": 13.3,
-          "delta": -3.8,
+          "actual": 16.5,
+          "baseline": 14.6,
+          "delta": 1.9,
           "unit": "%"
         },
         {
-          "label": "Balls per Dismissal",
-          "actual": 67.7,
-          "baseline": 34.1,
-          "delta": 33.6,
-          "unit": ""
+          "label": "Balls per dismissal",
+          "actual": 35.9,
+          "baseline": 22.5,
+          "delta": 13.4,
+          "unit": "",
+          "relative_delta_pct": 60
         }
       ],
       "statistics": {
-        "sample_size": 677,
+        "sample_size": 1401,
         "sample_unit": "balls",
-        "p_value": 0.002,
-        "z_score": -3.18,
-        "ci_low": 100.7,
-        "ci_high": 120.9
+        "p_value": 0.4025,
+        "z_score": 0.84,
+        "ci_low": 126.1,
+        "ci_high": 142.1,
+        "covered_n": 1401,
+        "total_n": 1401
       },
       "comparison_chart": [
         {
-          "label": "vs Right-arm Pace",
-          "value": 128.7,
-          "baseline": 125.8,
-          "sample": 1201,
+          "label": "Right-arm Pace",
+          "value": 161.1,
+          "baseline": 142.0,
+          "sample": 1317,
           "highlight": false
         },
         {
-          "label": "vs Left-arm Pace",
-          "value": 139.6,
-          "baseline": 125.8,
-          "sample": 250,
+          "label": "Left-arm Pace",
+          "value": 158.9,
+          "baseline": 139.3,
+          "sample": 365,
           "highlight": false
         },
         {
-          "label": "vs Off-spin",
-          "value": 119.1,
-          "baseline": 125.8,
-          "sample": 388,
-          "highlight": false
-        },
-        {
-          "label": "vs Leg-spin",
-          "value": 131.7,
-          "baseline": 125.8,
-          "sample": 777,
-          "highlight": false
-        },
-        {
-          "label": "vs Left-arm Orthodox",
-          "value": 110.8,
-          "baseline": 125.8,
-          "sample": 677,
+          "label": "Off-spin",
+          "value": 138.4,
+          "baseline": 126.0,
+          "sample": 344,
           "highlight": true
         },
         {
-          "label": "vs Left-arm Wrist-spin",
-          "value": 136.8,
-          "baseline": 125.8,
-          "sample": 114,
-          "highlight": false
+          "label": "Leg-spin",
+          "value": 139.9,
+          "baseline": 134.4,
+          "sample": 586,
+          "highlight": true
+        },
+        {
+          "label": "Left-arm Orthodox",
+          "value": 117.5,
+          "baseline": 128.8,
+          "sample": 371,
+          "highlight": true
+        },
+        {
+          "label": "Left-arm Wrist-spin",
+          "value": 147.0,
+          "baseline": 129.4,
+          "sample": 100,
+          "highlight": true
         }
       ],
       "chart_metric_label": "Strike Rate",
+      "verdict_line": "Suryakumar Yadav scores around peer par against spin and lasts 60% longer per dismissal, with +8.5 SR at #4\u20136 in the middle overs.",
+      "comparator_label": "Matched IPL peers",
+      "comparison_lenses": [
+        {
+          "label": "Matched IPL peers",
+          "primary": {
+            "label": "Strike Rate",
+            "actual": 134.1,
+            "baseline": 130.6,
+            "delta": 3.5,
+            "unit": ""
+          },
+          "secondary": {
+            "label": "Balls per dismissal",
+            "actual": 35.9,
+            "baseline": 22.5,
+            "delta": 13.4,
+            "unit": "",
+            "relative_delta_pct": 60
+          },
+          "sample": 1401,
+          "total_n": 1401,
+          "covered_n": 1401,
+          "sample_unit": "balls",
+          "z_score": 0.84,
+          "p_value": 0.4025,
+          "note": "Other IPL batters against the same bowling, matched by phase, batting order and season.",
+          "secondary_p_value": 0.0003,
+          "is_verdict_basis": true
+        },
+        {
+          "label": "His record vs pace",
+          "primary": {
+            "label": "Strike Rate",
+            "actual": 134.1,
+            "baseline": 158.8,
+            "delta": -24.7,
+            "unit": ""
+          },
+          "secondary": {
+            "label": "Balls per dismissal",
+            "actual": 35.9,
+            "baseline": 19.2,
+            "delta": 16.7,
+            "unit": "",
+            "relative_delta_pct": 88
+          },
+          "sample": 1401,
+          "total_n": 1401,
+          "covered_n": 1401,
+          "sample_unit": "balls",
+          "z_score": -3.65,
+          "p_value": 0.0004,
+          "note": "The same batter against different bowling in the same phases and batting positions. His own scoring split and his edge over peers point in different directions.",
+          "secondary_p_value": 0.0026,
+          "is_verdict_basis": false
+        }
+      ],
+      "context_breakdown": {
+        "title": "Where it holds, where it doesn't",
+        "subtitle": "Strike rate and balls per dismissal against peers facing the same style.",
+        "cells": [
+          {
+            "label": "Middle \u00b7 #1\u20133",
+            "sample": 570,
+            "total_n": 570,
+            "actual": 134.9,
+            "peer": 135.0,
+            "delta": -0.1,
+            "unit": "SR",
+            "good_when": "higher",
+            "secondary_label": "Balls / out",
+            "secondary_actual": 35.6,
+            "secondary_peer": 23.9,
+            "dismissals": 16,
+            "small_sample": false
+          },
+          {
+            "label": "Middle \u00b7 #4\u20136",
+            "sample": 527,
+            "total_n": 527,
+            "actual": 133.6,
+            "peer": 125.1,
+            "delta": 8.5,
+            "unit": "SR",
+            "good_when": "higher",
+            "secondary_label": "Balls / out",
+            "secondary_actual": 40.5,
+            "secondary_peer": 23.3,
+            "dismissals": 13,
+            "small_sample": false
+          },
+          {
+            "label": "Powerplay \u00b7 #1\u20133",
+            "sample": 129,
+            "total_n": 129,
+            "actual": 136.4,
+            "peer": 131.2,
+            "delta": 5.2,
+            "unit": "SR",
+            "good_when": "higher",
+            "secondary_label": "Balls / out",
+            "secondary_actual": 64.5,
+            "secondary_peer": 27.8,
+            "dismissals": 2,
+            "small_sample": true
+          },
+          {
+            "label": "Death \u00b7 #4\u20136",
+            "sample": 49,
+            "total_n": 49,
+            "actual": 171.4,
+            "peer": 155.7,
+            "delta": 15.7,
+            "unit": "SR",
+            "good_when": "higher",
+            "secondary_label": "Balls / out",
+            "secondary_actual": 16.3,
+            "secondary_peer": 15.0,
+            "dismissals": 3,
+            "small_sample": true
+          },
+          {
+            "label": "Powerplay \u00b7 #4\u20136",
+            "sample": 39,
+            "total_n": 39,
+            "actual": 107.7,
+            "peer": 126.9,
+            "delta": -19.2,
+            "unit": "SR",
+            "good_when": "higher",
+            "secondary_label": "Balls / out",
+            "secondary_actual": null,
+            "secondary_peer": 21.4,
+            "dismissals": 0,
+            "small_sample": true
+          },
+          {
+            "label": "Death \u00b7 #7+",
+            "sample": 31,
+            "total_n": 31,
+            "actual": 109.7,
+            "peer": 107.8,
+            "delta": 1.9,
+            "unit": "SR",
+            "good_when": "higher",
+            "secondary_label": "Balls / out",
+            "secondary_actual": 15.5,
+            "secondary_peer": 12.8,
+            "dismissals": 2,
+            "small_sample": true
+          },
+          {
+            "label": "Middle \u00b7 #7+",
+            "sample": 30,
+            "total_n": 30,
+            "actual": 133.3,
+            "peer": 93.8,
+            "delta": 39.5,
+            "unit": "SR",
+            "good_when": "higher",
+            "secondary_label": "Balls / out",
+            "secondary_actual": null,
+            "secondary_peer": 19.9,
+            "dismissals": 0,
+            "small_sample": true
+          },
+          {
+            "label": "Death \u00b7 #1\u20133",
+            "sample": 26,
+            "total_n": 26,
+            "actual": 115.4,
+            "peer": 171.9,
+            "delta": -56.5,
+            "unit": "SR",
+            "good_when": "higher",
+            "secondary_label": "Balls / out",
+            "secondary_actual": 8.7,
+            "secondary_peer": 11.7,
+            "dismissals": 3,
+            "small_sample": true
+          }
+        ],
+        "subtype_chips": [
+          {
+            "label": "Off-spin",
+            "delta": 12.4,
+            "unit": "SR",
+            "sample": 344,
+            "small_sample": false
+          },
+          {
+            "label": "Leg-spin",
+            "delta": 5.5,
+            "unit": "SR",
+            "sample": 586,
+            "small_sample": false
+          },
+          {
+            "label": "Left-arm Orthodox",
+            "delta": -11.3,
+            "unit": "SR",
+            "sample": 371,
+            "small_sample": false
+          },
+          {
+            "label": "Left-arm Wrist-spin",
+            "delta": 17.6,
+            "unit": "SR",
+            "sample": 100,
+            "small_sample": false
+          }
+        ]
+      },
+      "applied_filters": [
+        {
+          "label": "Bowling",
+          "value": "Spin"
+        }
+      ],
       "decision": {
         "source": "rules",
         "reason": "no_api_key",
@@ -119,7 +344,6 @@
         "schema_version": "jev-v2",
         "model_requested": "jev-latest",
         "model_returned": null,
-        "elapsed_ms": 0.0,
         "question_count": 0,
         "token_usage": null,
         "applied_fields": [],
@@ -130,136 +354,239 @@
       }
     },
     {
-      "claim": "MS Dhoni is the most clutch finisher in IPL history",
+      "claim": "Virat Kohli struggles against left-arm spin in the middle overs",
       "parsed_intent": {
-        "claim_type": "player_clutch_wpa",
+        "claim_type": "player_vs_bowling_type",
         "entities": {
-          "player": "Mahendra Singh Dhoni",
-          "player_id": "4a8a2e3b",
-          "role": "batting",
-          "bowling_type": null,
+          "player": "Virat Kohli",
+          "player_id": "ba607b88",
+          "bowling_type": "Left-arm Spin",
           "ground": null,
-          "phase": null,
-          "innings": null
+          "role": "batting",
+          "phase": "Middle",
+          "innings": null,
+          "display_name": "Virat Kohli"
         },
-        "hypothesis": "positive",
+        "hypothesis": "negative",
         "router": "deterministic"
       },
-      "verdict": "UNPROVEN",
-      "confidence": "Low",
-      "headline": "Unproven: MS Dhoni ranks #31 of 208 qualified batters for clutch (Clutch WPA +0.71; leader AB De Villiers +7.65).",
-      "explanation": "Win Probability Added (WPA) credits each ball with the change in win chances it caused; clutch WPA weights each ball by how much was at stake: in full while the win probability is between 20% and 80% (10% and 90% in a death-overs chase), tapering smoothly to nothing outside 10% to 90% (5% to 95% in a death-overs chase). Across 234 matches MS Dhoni has added +0.71 wins of clutch WPA (95% CI -4.20 to +5.63), which ranks #31 of 208 by career total. Totals grow with matches played, so the test is per match: +0.30 wins per 100 matches against -0.75 for the average qualified batter, who would have added -1.75 over as many matches (z = 0.98, p = 0.327). That interval includes the average batter's figure and also reaches the top tenth of the field, which starts at +1.78 over 234 matches once luck is taken out of the table, so the numbers neither show MS Dhoni stands out here nor show the opposite. No rival is ahead by more than luck could explain, so the order at the top is not settled. One caution: WPA comes from a fitted model. Refitting it without two of its matches moves a typical career figure by about 0.005 wins or less and the most-moved by under 0.05, which the interval does not include; that is tiny next to match-to-match luck, but a verdict sitting right on a line can still change.",
+      "verdict": "PARTIALLY TRUE",
+      "confidence": "Medium",
+      "headline": "Partially True: Virat Kohli is tied down by left-arm spin at 17.7 SR below par, but lasts 188% longer per dismissal.",
+      "explanation": "Virat Kohli struck at 114.5 against left-arm spin in the middle overs, compared with 132.2 for matched IPL peers. The comparison covers 791 balls and 12 bowler-credited dismissals (run-outs not counted). The verdict weighs scoring and how often the batter gets out.",
       "primary_metric": {
-        "label": "Clutch WPA",
-        "actual": 0.71,
-        "baseline": -1.75,
-        "delta": 2.46,
+        "label": "Strike Rate",
+        "actual": 114.5,
+        "baseline": 132.2,
+        "delta": -17.7,
         "unit": ""
       },
       "secondary_metrics": [
         {
-          "label": "Clutch WPA per 100 matches",
-          "actual": 0.3,
-          "baseline": -0.75,
-          "delta": 1.05,
+          "label": "Average",
+          "actual": 75.5,
+          "baseline": 30.3,
+          "delta": 45.2,
           "unit": ""
         },
         {
-          "label": "Total WPA",
-          "actual": 0.82,
-          "baseline": -0.28,
-          "delta": 1.1,
-          "unit": ""
+          "label": "Dot Ball %",
+          "actual": 29.7,
+          "baseline": 27.3,
+          "delta": 2.4,
+          "unit": "%"
         },
         {
-          "label": "Runs above average",
-          "actual": 360.7,
-          "baseline": 39.9,
-          "delta": 320.8,
-          "unit": ""
+          "label": "Boundary %",
+          "actual": 10.2,
+          "baseline": 13.8,
+          "delta": -3.6,
+          "unit": "%"
         },
         {
-          "label": "Rank",
-          "actual": 31,
-          "baseline": 208,
-          "delta": null,
-          "unit": ""
+          "label": "Balls per dismissal",
+          "actual": 65.9,
+          "baseline": 22.9,
+          "delta": 43.0,
+          "unit": "",
+          "relative_delta_pct": 188
         }
       ],
       "statistics": {
-        "sample_size": 234,
-        "sample_unit": "matches",
-        "p_value": 0.3269,
-        "z_score": 0.98,
-        "ci_low": -4.2,
-        "ci_high": 5.63
+        "sample_size": 791,
+        "sample_unit": "balls",
+        "p_value": 0.0008,
+        "z_score": -3.47,
+        "ci_low": 105.1,
+        "ci_high": 124.0,
+        "covered_n": 791,
+        "total_n": 791
       },
       "comparison_chart": [
         {
-          "label": "AB De Villiers",
-          "value": 7.65,
-          "baseline": -0.3,
-          "sample": 170,
+          "label": "Right-arm Pace",
+          "value": 128.7,
+          "baseline": 136.6,
+          "sample": 1201,
           "highlight": false
         },
         {
-          "label": "Chris Gayle",
-          "value": 4.45,
-          "baseline": -0.3,
-          "sample": 141,
+          "label": "Left-arm Pace",
+          "value": 139.6,
+          "baseline": 144.4,
+          "sample": 250,
           "highlight": false
         },
         {
-          "label": "David Warner",
-          "value": 4.17,
-          "baseline": -0.3,
-          "sample": 184,
+          "label": "Off-spin",
+          "value": 119.1,
+          "baseline": 125.9,
+          "sample": 388,
           "highlight": false
         },
         {
-          "label": "Jos Buttler",
-          "value": 3.5,
-          "baseline": -0.3,
-          "sample": 136,
+          "label": "Leg-spin",
+          "value": 131.7,
+          "baseline": 133.5,
+          "sample": 777,
           "highlight": false
         },
         {
-          "label": "Shubman Gill",
-          "value": 2.88,
-          "baseline": -0.3,
-          "sample": 130,
-          "highlight": false
+          "label": "Left-arm Orthodox",
+          "value": 110.8,
+          "baseline": 131.7,
+          "sample": 677,
+          "highlight": true
         },
         {
-          "label": "Andre Russell",
-          "value": 2.74,
-          "baseline": -0.3,
+          "label": "Left-arm Wrist-spin",
+          "value": 136.8,
+          "baseline": 133.8,
           "sample": 114,
-          "highlight": false
-        },
-        {
-          "label": "Suresh Raina",
-          "value": 2.64,
-          "baseline": -0.3,
-          "sample": 200,
-          "highlight": false
-        },
-        {
-          "label": "Kieron Pollard",
-          "value": 2.42,
-          "baseline": -0.3,
-          "sample": 168,
-          "highlight": false
-        },
-        {
-          "label": "MS Dhoni",
-          "value": 0.71,
-          "baseline": -0.3,
-          "sample": 241,
           "highlight": true
         }
       ],
-      "chart_metric_label": "Clutch WPA",
+      "chart_metric_label": "Strike Rate",
+      "verdict_line": "Virat Kohli is tied down by left-arm spin at 17.7 SR below par, but lasts 188% longer per dismissal.",
+      "comparator_label": "Matched IPL peers",
+      "comparison_lenses": [
+        {
+          "label": "Matched IPL peers",
+          "primary": {
+            "label": "Strike Rate",
+            "actual": 114.5,
+            "baseline": 132.2,
+            "delta": -17.7,
+            "unit": ""
+          },
+          "secondary": {
+            "label": "Balls per dismissal",
+            "actual": 65.9,
+            "baseline": 22.9,
+            "delta": 43.0,
+            "unit": "",
+            "relative_delta_pct": 188
+          },
+          "sample": 791,
+          "total_n": 791,
+          "covered_n": 791,
+          "sample_unit": "balls",
+          "z_score": -3.47,
+          "p_value": 0.0008,
+          "note": "Other IPL batters against the same bowling, matched by phase, batting order and season.",
+          "secondary_p_value": 0.0,
+          "is_verdict_basis": true
+        },
+        {
+          "label": "Record vs other bowling",
+          "primary": {
+            "label": "Strike Rate",
+            "actual": 114.5,
+            "baseline": 129.7,
+            "delta": -15.2,
+            "unit": ""
+          },
+          "secondary": {
+            "label": "Balls per dismissal",
+            "actual": 65.9,
+            "baseline": 33.6,
+            "delta": 32.3,
+            "unit": "",
+            "relative_delta_pct": 96
+          },
+          "sample": 791,
+          "total_n": 791,
+          "covered_n": 791,
+          "sample_unit": "balls",
+          "z_score": -2.6,
+          "p_value": 0.0106,
+          "note": "The same batter against different bowling in the same phases and batting positions. Both baselines put his scoring on the same side of par.",
+          "secondary_p_value": 0.0096,
+          "is_verdict_basis": false
+        }
+      ],
+      "context_breakdown": {
+        "title": "Where it holds, where it doesn't",
+        "subtitle": "Strike rate and balls per dismissal against peers facing the same style.",
+        "cells": [
+          {
+            "label": "Middle \u00b7 #1\u20133",
+            "sample": 708,
+            "total_n": 708,
+            "actual": 113.3,
+            "peer": 135.1,
+            "delta": -21.8,
+            "unit": "SR",
+            "good_when": "higher",
+            "secondary_label": "Balls / out",
+            "secondary_actual": 70.8,
+            "secondary_peer": 23.0,
+            "dismissals": 10,
+            "small_sample": false
+          },
+          {
+            "label": "Middle \u00b7 #4\u20136",
+            "sample": 83,
+            "total_n": 83,
+            "actual": 125.3,
+            "peer": 107.2,
+            "delta": 18.1,
+            "unit": "SR",
+            "good_when": "higher",
+            "secondary_label": "Balls / out",
+            "secondary_actual": 41.5,
+            "secondary_peer": 22.4,
+            "dismissals": 2,
+            "small_sample": true
+          }
+        ],
+        "subtype_chips": [
+          {
+            "label": "Left-arm Orthodox",
+            "delta": -20.9,
+            "unit": "SR",
+            "sample": 677,
+            "small_sample": false
+          },
+          {
+            "label": "Left-arm Wrist-spin",
+            "delta": 3.0,
+            "unit": "SR",
+            "sample": 114,
+            "small_sample": false
+          }
+        ]
+      },
+      "applied_filters": [
+        {
+          "label": "Phase",
+          "value": "Middle"
+        },
+        {
+          "label": "Bowling",
+          "value": "Left-arm Spin"
+        }
+      ],
       "decision": {
         "source": "rules",
         "reason": "no_api_key",
@@ -267,14 +594,638 @@
         "schema_version": "jev-v2",
         "model_requested": "jev-latest",
         "model_returned": null,
-        "elapsed_ms": 0.0,
         "question_count": 0,
         "token_usage": null,
         "applied_fields": [],
         "answers": [],
         "router": "deterministic",
-        "rule_claim_type": "player_clutch_wpa",
-        "resolved_claim_type": "player_clutch_wpa"
+        "rule_claim_type": "player_vs_bowling_type",
+        "resolved_claim_type": "player_vs_bowling_type"
+      }
+    },
+    {
+      "claim": "Heinrich Klaasen destroys spin",
+      "parsed_intent": {
+        "claim_type": "player_vs_bowling_type",
+        "entities": {
+          "player": "Heinrich Klaasen",
+          "player_id": "235c2bb6",
+          "bowling_type": "Spin",
+          "ground": null,
+          "role": "batting",
+          "phase": null,
+          "innings": null,
+          "display_name": "Heinrich Klaasen"
+        },
+        "hypothesis": "positive",
+        "router": "deterministic"
+      },
+      "verdict": "CONFIRMED",
+      "confidence": "Medium",
+      "headline": "Confirmed: Heinrich Klaasen scores 37.0 SR above peer par against spin and lasts 72% longer per dismissal.",
+      "explanation": "Heinrich Klaasen struck at 174.7 against spin, compared with 137.7 for matched IPL peers. The comparison covers 538 balls and 15 bowler-credited dismissals (run-outs not counted). The verdict weighs scoring and how often the batter gets out.",
+      "primary_metric": {
+        "label": "Strike Rate",
+        "actual": 174.7,
+        "baseline": 137.7,
+        "delta": 37.0,
+        "unit": ""
+      },
+      "secondary_metrics": [
+        {
+          "label": "Average",
+          "actual": 62.7,
+          "baseline": 28.7,
+          "delta": 34.0,
+          "unit": ""
+        },
+        {
+          "label": "Dot Ball %",
+          "actual": 22.7,
+          "baseline": 30.4,
+          "delta": -7.7,
+          "unit": "%"
+        },
+        {
+          "label": "Boundary %",
+          "actual": 21.6,
+          "baseline": 15.9,
+          "delta": 5.7,
+          "unit": "%"
+        },
+        {
+          "label": "Balls per dismissal",
+          "actual": 35.9,
+          "baseline": 20.8,
+          "delta": 15.1,
+          "unit": "",
+          "relative_delta_pct": 72
+        }
+      ],
+      "statistics": {
+        "sample_size": 538,
+        "sample_unit": "balls",
+        "p_value": 0.0001,
+        "z_score": 4.37,
+        "ci_low": 158.2,
+        "ci_high": 191.2,
+        "covered_n": 538,
+        "total_n": 538
+      },
+      "comparison_chart": [
+        {
+          "label": "Right-arm Pace",
+          "value": 160.8,
+          "baseline": 155.9,
+          "sample": 576,
+          "highlight": false
+        },
+        {
+          "label": "Left-arm Pace",
+          "value": 160.8,
+          "baseline": 161.1,
+          "sample": 148,
+          "highlight": false
+        },
+        {
+          "label": "Off-spin",
+          "value": 161.1,
+          "baseline": 134.5,
+          "sample": 95,
+          "highlight": true
+        },
+        {
+          "label": "Leg-spin",
+          "value": 185.1,
+          "baseline": 144.2,
+          "sample": 221,
+          "highlight": true
+        },
+        {
+          "label": "Left-arm Orthodox",
+          "value": 153.8,
+          "baseline": 136.9,
+          "sample": 158,
+          "highlight": true
+        },
+        {
+          "label": "Left-arm Wrist-spin",
+          "value": 210.9,
+          "baseline": 129.1,
+          "sample": 64,
+          "highlight": true
+        }
+      ],
+      "chart_metric_label": "Strike Rate",
+      "verdict_line": "Heinrich Klaasen scores 37.0 SR above peer par against spin and lasts 72% longer per dismissal.",
+      "comparator_label": "Matched IPL peers",
+      "comparison_lenses": [
+        {
+          "label": "Matched IPL peers",
+          "primary": {
+            "label": "Strike Rate",
+            "actual": 174.7,
+            "baseline": 137.7,
+            "delta": 37.0,
+            "unit": ""
+          },
+          "secondary": {
+            "label": "Balls per dismissal",
+            "actual": 35.9,
+            "baseline": 20.8,
+            "delta": 15.1,
+            "unit": "",
+            "relative_delta_pct": 72
+          },
+          "sample": 538,
+          "total_n": 538,
+          "covered_n": 538,
+          "sample_unit": "balls",
+          "z_score": 4.37,
+          "p_value": 0.0001,
+          "note": "Other IPL batters against the same bowling, matched by phase, batting order and season.",
+          "secondary_p_value": 0.0147,
+          "is_verdict_basis": true
+        },
+        {
+          "label": "His record vs pace",
+          "primary": {
+            "label": "Strike Rate",
+            "actual": 174.7,
+            "baseline": 153.0,
+            "delta": 21.7,
+            "unit": ""
+          },
+          "secondary": {
+            "label": "Balls per dismissal",
+            "actual": 35.9,
+            "baseline": 31.9,
+            "delta": 4.0,
+            "unit": "",
+            "relative_delta_pct": 12
+          },
+          "sample": 538,
+          "total_n": 538,
+          "covered_n": 538,
+          "sample_unit": "balls",
+          "z_score": 2.02,
+          "p_value": 0.0486,
+          "note": "The same batter against different bowling in the same phases and batting positions. Both baselines put his scoring on the same side of par.",
+          "secondary_p_value": 0.7264,
+          "is_verdict_basis": false
+        }
+      ],
+      "context_breakdown": {
+        "title": "Where it holds, where it doesn't",
+        "subtitle": "Strike rate and balls per dismissal against peers facing the same style.",
+        "cells": [
+          {
+            "label": "Middle \u00b7 #4\u20136",
+            "sample": 400,
+            "total_n": 400,
+            "actual": 159.8,
+            "peer": 131.3,
+            "delta": 28.5,
+            "unit": "SR",
+            "good_when": "higher",
+            "secondary_label": "Balls / out",
+            "secondary_actual": 36.4,
+            "secondary_peer": 22.8,
+            "dismissals": 11,
+            "small_sample": false
+          },
+          {
+            "label": "Death \u00b7 #4\u20136",
+            "sample": 78,
+            "total_n": 78,
+            "actual": 221.8,
+            "peer": 170.3,
+            "delta": 51.5,
+            "unit": "SR",
+            "good_when": "higher",
+            "secondary_label": "Balls / out",
+            "secondary_actual": 26.0,
+            "secondary_peer": 15.1,
+            "dismissals": 3,
+            "small_sample": true
+          },
+          {
+            "label": "Middle \u00b7 #1\u20133",
+            "sample": 28,
+            "total_n": 28,
+            "actual": 225.0,
+            "peer": 149.1,
+            "delta": 75.9,
+            "unit": "SR",
+            "good_when": "higher",
+            "secondary_label": "Balls / out",
+            "secondary_actual": null,
+            "secondary_peer": 21.3,
+            "dismissals": 0,
+            "small_sample": true
+          },
+          {
+            "label": "Powerplay \u00b7 #4\u20136",
+            "sample": 25,
+            "total_n": 25,
+            "actual": 188.0,
+            "peer": 118.5,
+            "delta": 69.5,
+            "unit": "SR",
+            "good_when": "higher",
+            "secondary_label": "Balls / out",
+            "secondary_actual": 25.0,
+            "secondary_peer": 18.6,
+            "dismissals": 1,
+            "small_sample": true
+          },
+          {
+            "label": "Death \u00b7 #1\u20133",
+            "sample": 7,
+            "total_n": 7,
+            "actual": 257.1,
+            "peer": 168.3,
+            "delta": 88.8,
+            "unit": "SR",
+            "good_when": "higher",
+            "secondary_label": "Balls / out",
+            "secondary_actual": null,
+            "secondary_peer": 13.9,
+            "dismissals": 0,
+            "small_sample": true
+          }
+        ],
+        "subtype_chips": [
+          {
+            "label": "Off-spin",
+            "delta": 26.6,
+            "unit": "SR",
+            "sample": 95,
+            "small_sample": false
+          },
+          {
+            "label": "Leg-spin",
+            "delta": 40.9,
+            "unit": "SR",
+            "sample": 221,
+            "small_sample": false
+          },
+          {
+            "label": "Left-arm Orthodox",
+            "delta": 16.9,
+            "unit": "SR",
+            "sample": 158,
+            "small_sample": false
+          },
+          {
+            "label": "Left-arm Wrist-spin",
+            "delta": 81.8,
+            "unit": "SR",
+            "sample": 64,
+            "small_sample": false
+          }
+        ]
+      },
+      "applied_filters": [
+        {
+          "label": "Bowling",
+          "value": "Spin"
+        }
+      ],
+      "decision": {
+        "source": "rules",
+        "reason": "no_api_key",
+        "cache_hit": false,
+        "schema_version": "jev-v2",
+        "model_requested": "jev-latest",
+        "model_returned": null,
+        "question_count": 0,
+        "token_usage": null,
+        "applied_fields": [],
+        "answers": [],
+        "router": "deterministic",
+        "rule_claim_type": "player_vs_bowling_type",
+        "resolved_claim_type": "player_vs_bowling_type"
+      }
+    },
+    {
+      "claim": "AB de Villiers dominates spin",
+      "parsed_intent": {
+        "claim_type": "player_vs_bowling_type",
+        "entities": {
+          "player": "Abraham Benjamin de Villiers",
+          "player_id": "c4487b84",
+          "bowling_type": "Spin",
+          "ground": null,
+          "role": "batting",
+          "phase": null,
+          "innings": null,
+          "display_name": "AB de Villiers"
+        },
+        "hypothesis": "positive",
+        "router": "deterministic"
+      },
+      "verdict": "PARTIALLY TRUE",
+      "confidence": "Medium",
+      "headline": "Partially True: AB de Villiers scores 9.4 SR above peer par against spin.",
+      "explanation": "AB de Villiers struck at 131.2 against spin, compared with 121.8 for matched IPL peers. The comparison covers 1,368 balls and 50 bowler-credited dismissals (run-outs not counted). The verdict weighs scoring and how often the batter gets out.",
+      "primary_metric": {
+        "label": "Strike Rate",
+        "actual": 131.2,
+        "baseline": 121.8,
+        "delta": 9.4,
+        "unit": ""
+      },
+      "secondary_metrics": [
+        {
+          "label": "Average",
+          "actual": 35.9,
+          "baseline": 29.7,
+          "delta": 6.2,
+          "unit": ""
+        },
+        {
+          "label": "Dot Ball %",
+          "actual": 28.4,
+          "baseline": 32.3,
+          "delta": -3.9,
+          "unit": "%"
+        },
+        {
+          "label": "Boundary %",
+          "actual": 14.0,
+          "baseline": 12.6,
+          "delta": 1.4,
+          "unit": "%"
+        },
+        {
+          "label": "Balls per dismissal",
+          "actual": 27.4,
+          "baseline": 24.4,
+          "delta": 3.0,
+          "unit": "",
+          "relative_delta_pct": 12
+        }
+      ],
+      "statistics": {
+        "sample_size": 1368,
+        "sample_unit": "balls",
+        "p_value": 0.062,
+        "z_score": 1.88,
+        "ci_low": 120.8,
+        "ci_high": 141.7,
+        "covered_n": 1368,
+        "total_n": 1368
+      },
+      "comparison_chart": [
+        {
+          "label": "Right-arm Pace",
+          "value": 165.4,
+          "baseline": 137.8,
+          "sample": 1697,
+          "highlight": false
+        },
+        {
+          "label": "Left-arm Pace",
+          "value": 165.7,
+          "baseline": 128.0,
+          "sample": 338,
+          "highlight": false
+        },
+        {
+          "label": "Off-spin",
+          "value": 145.0,
+          "baseline": 116.8,
+          "sample": 342,
+          "highlight": true
+        },
+        {
+          "label": "Leg-spin",
+          "value": 124.1,
+          "baseline": 121.1,
+          "sample": 523,
+          "highlight": true
+        },
+        {
+          "label": "Left-arm Orthodox",
+          "value": 126.6,
+          "baseline": 124.7,
+          "sample": 478,
+          "highlight": true
+        },
+        {
+          "label": "Left-arm Wrist-spin",
+          "value": 180.0,
+          "baseline": 129.0,
+          "sample": 25,
+          "highlight": true
+        }
+      ],
+      "chart_metric_label": "Strike Rate",
+      "verdict_line": "AB de Villiers scores 9.4 SR above peer par against spin.",
+      "comparator_label": "Matched IPL peers",
+      "comparison_lenses": [
+        {
+          "label": "Matched IPL peers",
+          "primary": {
+            "label": "Strike Rate",
+            "actual": 131.2,
+            "baseline": 121.8,
+            "delta": 9.4,
+            "unit": ""
+          },
+          "secondary": {
+            "label": "Balls per dismissal",
+            "actual": 27.4,
+            "baseline": 24.4,
+            "delta": 3.0,
+            "unit": "",
+            "relative_delta_pct": 12
+          },
+          "sample": 1368,
+          "total_n": 1368,
+          "covered_n": 1368,
+          "sample_unit": "balls",
+          "z_score": 1.88,
+          "p_value": 0.062,
+          "note": "Other IPL batters against the same bowling, matched by phase, batting order and season.",
+          "secondary_p_value": 0.3877,
+          "is_verdict_basis": true
+        },
+        {
+          "label": "His record vs pace",
+          "primary": {
+            "label": "Strike Rate",
+            "actual": 131.2,
+            "baseline": 150.4,
+            "delta": -19.2,
+            "unit": ""
+          },
+          "secondary": {
+            "label": "Balls per dismissal",
+            "actual": 27.4,
+            "baseline": 35.1,
+            "delta": -7.7,
+            "unit": "",
+            "relative_delta_pct": -22
+          },
+          "sample": 1368,
+          "total_n": 1368,
+          "covered_n": 1368,
+          "sample_unit": "balls",
+          "z_score": -2.73,
+          "p_value": 0.0072,
+          "note": "The same batter against different bowling in the same phases and batting positions. His own scoring split and his edge over peers point in different directions.",
+          "secondary_p_value": 0.2506,
+          "is_verdict_basis": false
+        }
+      ],
+      "context_breakdown": {
+        "title": "Where it holds, where it doesn't",
+        "subtitle": "Strike rate and balls per dismissal against peers facing the same style.",
+        "cells": [
+          {
+            "label": "Middle \u00b7 #4\u20136",
+            "sample": 681,
+            "total_n": 681,
+            "actual": 114.8,
+            "peer": 111.5,
+            "delta": 3.3,
+            "unit": "SR",
+            "good_when": "higher",
+            "secondary_label": "Balls / out",
+            "secondary_actual": 27.2,
+            "secondary_peer": 28.2,
+            "dismissals": 25,
+            "small_sample": false
+          },
+          {
+            "label": "Middle \u00b7 #1\u20133",
+            "sample": 453,
+            "total_n": 453,
+            "actual": 136.6,
+            "peer": 127.5,
+            "delta": 9.1,
+            "unit": "SR",
+            "good_when": "higher",
+            "secondary_label": "Balls / out",
+            "secondary_actual": 34.8,
+            "secondary_peer": 24.2,
+            "dismissals": 13,
+            "small_sample": false
+          },
+          {
+            "label": "Death \u00b7 #4\u20136",
+            "sample": 108,
+            "total_n": 108,
+            "actual": 172.2,
+            "peer": 145.8,
+            "delta": 26.4,
+            "unit": "SR",
+            "good_when": "higher",
+            "secondary_label": "Balls / out",
+            "secondary_actual": 27.0,
+            "secondary_peer": 14.5,
+            "dismissals": 4,
+            "small_sample": true
+          },
+          {
+            "label": "Powerplay \u00b7 #1\u20133",
+            "sample": 51,
+            "total_n": 51,
+            "actual": 164.7,
+            "peer": 128.8,
+            "delta": 35.9,
+            "unit": "SR",
+            "good_when": "higher",
+            "secondary_label": "Balls / out",
+            "secondary_actual": 17.0,
+            "secondary_peer": 26.8,
+            "dismissals": 3,
+            "small_sample": true
+          },
+          {
+            "label": "Death \u00b7 #1\u20133",
+            "sample": 46,
+            "total_n": 46,
+            "actual": 200.0,
+            "peer": 167.3,
+            "delta": 32.7,
+            "unit": "SR",
+            "good_when": "higher",
+            "secondary_label": "Balls / out",
+            "secondary_actual": 15.3,
+            "secondary_peer": 14.1,
+            "dismissals": 3,
+            "small_sample": true
+          },
+          {
+            "label": "Powerplay \u00b7 #4\u20136",
+            "sample": 29,
+            "total_n": 29,
+            "actual": 110.3,
+            "peer": 99.4,
+            "delta": 10.9,
+            "unit": "SR",
+            "good_when": "higher",
+            "secondary_label": "Balls / out",
+            "secondary_actual": 14.5,
+            "secondary_peer": 43.3,
+            "dismissals": 2,
+            "small_sample": true
+          }
+        ],
+        "subtype_chips": [
+          {
+            "label": "Off-spin",
+            "delta": 28.2,
+            "unit": "SR",
+            "sample": 342,
+            "small_sample": false
+          },
+          {
+            "label": "Leg-spin",
+            "delta": 3.0,
+            "unit": "SR",
+            "sample": 523,
+            "small_sample": false
+          },
+          {
+            "label": "Left-arm Orthodox",
+            "delta": 1.9,
+            "unit": "SR",
+            "sample": 478,
+            "small_sample": false
+          },
+          {
+            "label": "Left-arm Wrist-spin",
+            "delta": 51.0,
+            "unit": "SR",
+            "sample": 25,
+            "small_sample": true
+          }
+        ]
+      },
+      "applied_filters": [
+        {
+          "label": "Bowling",
+          "value": "Spin"
+        }
+      ],
+      "decision": {
+        "source": "rules",
+        "reason": "no_api_key",
+        "cache_hit": false,
+        "schema_version": "jev-v2",
+        "model_requested": "jev-latest",
+        "model_returned": null,
+        "question_count": 0,
+        "token_usage": null,
+        "applied_fields": [],
+        "answers": [],
+        "router": "deterministic",
+        "rule_claim_type": "player_vs_bowling_type",
+        "resolved_claim_type": "player_vs_bowling_type"
       }
     },
     {
@@ -287,35 +1238,37 @@
           "phase": "Death",
           "bowling_type": null,
           "ground": null,
-          "innings": null
+          "innings": null,
+          "role": "bowling",
+          "display_name": "Jasprit Bumrah"
         },
         "hypothesis": "positive",
         "router": "deterministic"
       },
       "verdict": "PARTIALLY TRUE",
       "confidence": "Medium",
-      "headline": "Partially True: Jasprit Bumrah concedes 8.19 an over in the death overs vs a league 10.12, and ranks #2 of 68 bowlers with 300+ death balls by era-adjusted economy.",
-      "explanation": "In 1423 death-over balls Jasprit Bumrah concedes 8.19 runs an over and takes a wicket every 14 balls, against 10.12 and every 13 balls for other bowlers in the same phase and seasons (z = -5.96, p < 0.001). He ranks #2 of 68 bowlers with 300+ death balls by era-adjusted economy. No rival is ahead by more than luck could explain, so the order at the top is not settled.",
+      "headline": "Partially True: Jasprit Bumrah concedes 8.19 an over in the death overs vs a league 10.21, and ranks #2 of 68 bowlers with 300+ death balls by season- and over-adjusted economy.",
+      "explanation": "Jasprit Bumrah concedes 8.19 runs an over across 1423 comparable balls. Other bowlers concede 10.21 matched by the exact over, opposing batting position and season. He ranks #2 of 68 bowlers with 300+ death balls by season- and over-adjusted economy. No rival is ahead by more than luck could explain, so the order at the top is not settled.",
       "primary_metric": {
         "label": "Economy",
         "actual": 8.19,
-        "baseline": 10.12,
-        "delta": -1.93,
+        "baseline": 10.21,
+        "delta": -2.02,
         "unit": ""
       },
       "secondary_metrics": [
         {
           "label": "Balls per Wicket",
           "actual": 14.0,
-          "baseline": 13.3,
-          "delta": 0.7,
+          "baseline": 13.4,
+          "delta": 0.6,
           "unit": ""
         },
         {
           "label": "Dot Ball %",
           "actual": 31.2,
-          "baseline": 28.4,
-          "delta": 2.8,
+          "baseline": 28.2,
+          "delta": 3.0,
           "unit": "%"
         },
         {
@@ -330,14 +1283,16 @@
         "sample_size": 1423,
         "sample_unit": "balls",
         "p_value": 0.0,
-        "z_score": -5.96,
+        "z_score": -6.42,
         "ci_low": 7.6,
-        "ci_high": 8.8
+        "ci_high": 8.8,
+        "covered_n": 1423,
+        "total_n": 1423
       },
       "comparison_chart": [
         {
           "label": "Sunil Narine",
-          "value": 7.3,
+          "value": 7.57,
           "baseline": 9.88,
           "sample": 1105,
           "highlight": false
@@ -351,48 +1306,231 @@
         },
         {
           "label": "Lasith Malinga",
-          "value": 8.27,
+          "value": 8.2,
           "baseline": 9.88,
           "sample": 1117,
           "highlight": false
         },
         {
-          "label": "Varun Chakravarthy",
-          "value": 8.3,
-          "baseline": 9.88,
-          "sample": 328,
-          "highlight": false
-        },
-        {
-          "label": "Kuldeep Yadav",
-          "value": 8.31,
-          "baseline": 9.88,
-          "sample": 370,
-          "highlight": false
-        },
-        {
-          "label": "Ravichandran Ashwin",
+          "label": "Matheesha Pathirana",
           "value": 8.37,
           "baseline": 9.88,
-          "sample": 601,
+          "sample": 402,
           "highlight": false
         },
         {
-          "label": "Axar Patel",
-          "value": 8.42,
+          "label": "Mitchell Starc",
+          "value": 8.4,
           "baseline": 9.88,
-          "sample": 382,
+          "sample": 357,
           "highlight": false
         },
         {
-          "label": "Rashid Khan",
-          "value": 8.42,
+          "label": "Siddarth Kaul",
+          "value": 8.7,
           "baseline": 9.88,
-          "sample": 630,
+          "sample": 417,
+          "highlight": false
+        },
+        {
+          "label": "Chris Morris",
+          "value": 8.71,
+          "baseline": 9.88,
+          "sample": 646,
+          "highlight": false
+        },
+        {
+          "label": "Dale Steyn",
+          "value": 8.74,
+          "baseline": 9.88,
+          "sample": 634,
           "highlight": false
         }
       ],
-      "chart_metric_label": "Era-adjusted Economy",
+      "chart_metric_label": "Season- and over-adjusted Economy",
+      "verdict_line": "Jasprit Bumrah concedes 8.19 an over in the death overs vs a league 10.21, and ranks #2 of 68 bowlers with 300+ death balls by season- and over-adjusted economy.",
+      "comparator_label": "Matched IPL peers",
+      "comparison_lenses": [
+        {
+          "label": "Matched IPL peers",
+          "primary": {
+            "label": "Economy",
+            "actual": 8.19,
+            "baseline": 10.21,
+            "delta": -2.02,
+            "unit": ""
+          },
+          "secondary": {
+            "label": "Balls per wicket",
+            "actual": 14.0,
+            "baseline": 13.4,
+            "delta": 0.6,
+            "unit": "",
+            "relative_delta_pct": 4
+          },
+          "sample": 1423,
+          "total_n": 1423,
+          "covered_n": 1423,
+          "sample_unit": "balls",
+          "z_score": -6.42,
+          "p_value": 0.0,
+          "note": "Peers matched by the exact over, opposing batting position and season.",
+          "secondary_p_value": null,
+          "is_verdict_basis": true
+        },
+        {
+          "label": "Own record in other phases",
+          "primary": {
+            "label": "Economy",
+            "actual": 8.19,
+            "baseline": 5.91,
+            "delta": 2.28,
+            "unit": ""
+          },
+          "secondary": null,
+          "sample": 1370,
+          "total_n": 1423,
+          "covered_n": 1370,
+          "sample_unit": "balls",
+          "z_score": 5.21,
+          "p_value": 0.0,
+          "note": "Economy can change with the stage of the innings.",
+          "secondary_p_value": null,
+          "is_verdict_basis": false
+        }
+      ],
+      "context_breakdown": {
+        "title": "Where the bowling edge comes from",
+        "subtitle": "Peers matched by the exact over, opposing batting position and season.",
+        "cells": [
+          {
+            "label": "Against #4\u20136",
+            "sample": 689,
+            "total_n": 689,
+            "actual": 8.33,
+            "peer": 11.0,
+            "delta": -2.67,
+            "unit": "RPO",
+            "good_when": "lower",
+            "secondary_label": "Balls / wicket",
+            "secondary_actual": 14.1,
+            "secondary_peer": 14.1,
+            "dismissals": 49,
+            "small_sample": false
+          },
+          {
+            "label": "Against #7+",
+            "sample": 484,
+            "total_n": 484,
+            "actual": 6.84,
+            "peer": 8.33,
+            "delta": -1.49,
+            "unit": "RPO",
+            "good_when": "lower",
+            "secondary_label": "Balls / wicket",
+            "secondary_actual": 11.5,
+            "secondary_peer": 12.5,
+            "dismissals": 42,
+            "small_sample": false
+          },
+          {
+            "label": "Over 17",
+            "sample": 426,
+            "total_n": 426,
+            "actual": 8.17,
+            "peer": 9.52,
+            "delta": -1.35,
+            "unit": "RPO",
+            "good_when": "lower",
+            "secondary_label": "Balls / wicket",
+            "secondary_actual": 17.8,
+            "secondary_peer": 15.5,
+            "dismissals": 24,
+            "small_sample": false
+          },
+          {
+            "label": "Over 19",
+            "sample": 386,
+            "total_n": 386,
+            "actual": 8.42,
+            "peer": 10.94,
+            "delta": -2.52,
+            "unit": "RPO",
+            "good_when": "lower",
+            "secondary_label": "Balls / wicket",
+            "secondary_actual": 14.3,
+            "secondary_peer": 12.3,
+            "dismissals": 27,
+            "small_sample": false
+          },
+          {
+            "label": "Over 18",
+            "sample": 264,
+            "total_n": 264,
+            "actual": 7.68,
+            "peer": 10.0,
+            "delta": -2.32,
+            "unit": "RPO",
+            "good_when": "lower",
+            "secondary_label": "Balls / wicket",
+            "secondary_actual": 12.0,
+            "secondary_peer": 13.2,
+            "dismissals": 22,
+            "small_sample": false
+          },
+          {
+            "label": "Against #1\u20133",
+            "sample": 250,
+            "total_n": 250,
+            "actual": 10.44,
+            "peer": 11.66,
+            "delta": -1.22,
+            "unit": "RPO",
+            "good_when": "lower",
+            "secondary_label": "Balls / wicket",
+            "secondary_actual": 22.7,
+            "secondary_peer": 13.8,
+            "dismissals": 11,
+            "small_sample": false
+          },
+          {
+            "label": "Over 20",
+            "sample": 185,
+            "total_n": 185,
+            "actual": 9.41,
+            "peer": 12.15,
+            "delta": -2.74,
+            "unit": "RPO",
+            "good_when": "lower",
+            "secondary_label": "Balls / wicket",
+            "secondary_actual": 13.2,
+            "secondary_peer": 10.3,
+            "dismissals": 14,
+            "small_sample": false
+          },
+          {
+            "label": "Over 16",
+            "sample": 162,
+            "total_n": 162,
+            "actual": 7.15,
+            "peer": 8.39,
+            "delta": -1.24,
+            "unit": "RPO",
+            "good_when": "lower",
+            "secondary_label": "Balls / wicket",
+            "secondary_actual": 10.8,
+            "secondary_peer": 17.8,
+            "dismissals": 15,
+            "small_sample": false
+          }
+        ]
+      },
+      "applied_filters": [
+        {
+          "label": "Phase",
+          "value": "Death"
+        }
+      ],
       "decision": {
         "source": "rules",
         "reason": "no_api_key",
@@ -400,7 +1538,6 @@
         "schema_version": "jev-v2",
         "model_requested": "jev-latest",
         "model_returned": null,
-        "elapsed_ms": 0.0,
         "question_count": 0,
         "token_usage": null,
         "applied_fields": [],
@@ -408,6 +1545,295 @@
         "router": "deterministic",
         "rule_claim_type": "bowler_in_phase",
         "resolved_claim_type": "bowler_in_phase"
+      }
+    },
+    {
+      "claim": "Andre Russell is the most destructive batter at the death",
+      "parsed_intent": {
+        "claim_type": "player_in_phase",
+        "entities": {
+          "player": "Andre Dwayne Russell",
+          "player_id": "bbd41817",
+          "phase": "Death",
+          "bowling_type": null,
+          "ground": null,
+          "role": "batting",
+          "innings": null,
+          "display_name": "Andre Russell"
+        },
+        "hypothesis": "positive",
+        "router": "deterministic"
+      },
+      "verdict": "PARTIALLY TRUE",
+      "confidence": "Medium",
+      "headline": "Partially True: Andre Russell strikes at 195.9 in the death overs vs 152.9 for matched IPL peers.",
+      "explanation": "In 731 death-over balls Andre Russell scores at 195.9, against 152.9 for all other batters in the same phase, batting positions and seasons (z = 4.35, p < 0.001). By strike rate he ranks #6 of 128 batters with 150+ balls by era-adjusted strike rate. No rival is ahead by more than luck could explain, so the order at the top is not settled.",
+      "primary_metric": {
+        "label": "Strike Rate",
+        "actual": 195.9,
+        "baseline": 152.9,
+        "delta": 43.0,
+        "unit": ""
+      },
+      "secondary_metrics": [
+        {
+          "label": "Average",
+          "actual": 24.7,
+          "baseline": 17.2,
+          "delta": 7.5,
+          "unit": ""
+        },
+        {
+          "label": "Dot Ball %",
+          "actual": 34.6,
+          "baseline": 30.1,
+          "delta": 4.5,
+          "unit": "%"
+        },
+        {
+          "label": "Boundary %",
+          "actual": 31.1,
+          "baseline": 19.8,
+          "delta": 11.3,
+          "unit": "%"
+        },
+        {
+          "label": "Balls per dismissal",
+          "actual": 12.6,
+          "baseline": 11.2,
+          "delta": 1.4,
+          "unit": "",
+          "relative_delta_pct": 12
+        },
+        {
+          "label": "Rank",
+          "actual": 6,
+          "baseline": 128,
+          "delta": null,
+          "unit": ""
+        }
+      ],
+      "statistics": {
+        "sample_size": 731,
+        "sample_unit": "balls",
+        "p_value": 0.0,
+        "z_score": 4.35,
+        "ci_low": 175.9,
+        "ci_high": 215.9,
+        "covered_n": 731,
+        "total_n": 731
+      },
+      "comparison_chart": [
+        {
+          "label": "AB de Villiers",
+          "value": 227.1,
+          "baseline": 157.6,
+          "sample": 838,
+          "highlight": false
+        },
+        {
+          "label": "Chris Gayle",
+          "value": 208.3,
+          "baseline": 157.6,
+          "sample": 284,
+          "highlight": false
+        },
+        {
+          "label": "Liam Livingstone",
+          "value": 208.2,
+          "baseline": 157.6,
+          "sample": 159,
+          "highlight": false
+        },
+        {
+          "label": "Rishabh Pant",
+          "value": 200.1,
+          "baseline": 157.6,
+          "sample": 540,
+          "highlight": false
+        },
+        {
+          "label": "Cameron White",
+          "value": 196.7,
+          "baseline": 157.6,
+          "sample": 193,
+          "highlight": false
+        },
+        {
+          "label": "Andre Russell",
+          "value": 192.5,
+          "baseline": 157.6,
+          "sample": 731,
+          "highlight": true
+        },
+        {
+          "label": "Virat Kohli",
+          "value": 189.6,
+          "baseline": 157.6,
+          "sample": 835,
+          "highlight": false
+        },
+        {
+          "label": "Sanju Samson",
+          "value": 189.3,
+          "baseline": 157.6,
+          "sample": 446,
+          "highlight": false
+        }
+      ],
+      "chart_metric_label": "Era-adjusted Strike Rate",
+      "verdict_line": "Andre Russell strikes at 195.9 in the death overs vs 152.9 for matched IPL peers.",
+      "comparator_label": "Matched IPL peers",
+      "comparison_lenses": [
+        {
+          "label": "Matched IPL peers",
+          "primary": {
+            "label": "Strike Rate",
+            "actual": 195.9,
+            "baseline": 152.9,
+            "delta": 43.0,
+            "unit": ""
+          },
+          "secondary": {
+            "label": "Balls per dismissal",
+            "actual": 12.6,
+            "baseline": 11.2,
+            "delta": 1.4,
+            "unit": "",
+            "relative_delta_pct": 12
+          },
+          "sample": 731,
+          "total_n": 731,
+          "covered_n": 731,
+          "sample_unit": "balls",
+          "z_score": 4.35,
+          "p_value": 0.0,
+          "note": "Same phase, batting position and season.",
+          "secondary_p_value": null,
+          "is_verdict_basis": true
+        },
+        {
+          "label": "His record in other phases",
+          "primary": {
+            "label": "Strike Rate",
+            "actual": 196.3,
+            "baseline": 149.7,
+            "delta": 46.6,
+            "unit": ""
+          },
+          "secondary": null,
+          "sample": 655,
+          "total_n": 731,
+          "covered_n": 655,
+          "sample_unit": "balls",
+          "z_score": 2.94,
+          "p_value": 0.0045,
+          "note": "Only balls with a comparable batting position in another phase.",
+          "secondary_p_value": null,
+          "is_verdict_basis": false
+        }
+      ],
+      "context_breakdown": {
+        "title": "Batting position against pace and spin",
+        "subtitle": "Peers in the same phase, batting position and season.",
+        "cells": [
+          {
+            "label": "#7+ \u00b7 Pace",
+            "sample": 288,
+            "total_n": 288,
+            "actual": 185.8,
+            "peer": 141.8,
+            "delta": 44.0,
+            "unit": "SR",
+            "good_when": "higher",
+            "secondary_label": "Balls / out",
+            "secondary_actual": 14.4,
+            "secondary_peer": 9.5,
+            "dismissals": 20,
+            "small_sample": false
+          },
+          {
+            "label": "#4\u20136 \u00b7 Pace",
+            "sample": 284,
+            "total_n": 284,
+            "actual": 215.1,
+            "peer": 169.4,
+            "delta": 45.7,
+            "unit": "SR",
+            "good_when": "higher",
+            "secondary_label": "Balls / out",
+            "secondary_actual": 10.9,
+            "secondary_peer": 12.5,
+            "dismissals": 26,
+            "small_sample": false
+          },
+          {
+            "label": "#4\u20136 \u00b7 Spin",
+            "sample": 69,
+            "total_n": 69,
+            "actual": 171.0,
+            "peer": 162.6,
+            "delta": 8.4,
+            "unit": "SR",
+            "good_when": "higher",
+            "secondary_label": "Balls / out",
+            "secondary_actual": 7.7,
+            "secondary_peer": 14.9,
+            "dismissals": 9,
+            "small_sample": false
+          },
+          {
+            "label": "#7+ \u00b7 Spin",
+            "sample": 67,
+            "total_n": 67,
+            "actual": 165.7,
+            "peer": 108.2,
+            "delta": 57.5,
+            "unit": "SR",
+            "good_when": "higher",
+            "secondary_label": "Balls / out",
+            "secondary_actual": 22.3,
+            "secondary_peer": 10.3,
+            "dismissals": 3,
+            "small_sample": true
+          },
+          {
+            "label": "#1\u20133 \u00b7 Pace",
+            "sample": 23,
+            "total_n": 23,
+            "actual": 247.8,
+            "peer": 177.6,
+            "delta": 70.2,
+            "unit": "SR",
+            "good_when": "higher",
+            "secondary_label": "Balls / out",
+            "secondary_actual": null,
+            "secondary_peer": 16.1,
+            "dismissals": 0,
+            "small_sample": true
+          }
+        ]
+      },
+      "applied_filters": [
+        {
+          "label": "Phase",
+          "value": "Death"
+        }
+      ],
+      "decision": {
+        "source": "rules",
+        "reason": "no_api_key",
+        "cache_hit": false,
+        "schema_version": "jev-v2",
+        "model_requested": "jev-latest",
+        "model_returned": null,
+        "question_count": 0,
+        "token_usage": null,
+        "applied_fields": [],
+        "answers": [],
+        "router": "deterministic",
+        "rule_claim_type": "player_in_phase",
+        "resolved_claim_type": "player_in_phase"
       }
     },
     {
@@ -424,10 +1850,10 @@
         "hypothesis": "positive",
         "router": "deterministic"
       },
-      "verdict": "UNPROVEN",
-      "confidence": "Medium",
-      "headline": "Unproven: like for like, spin goes for 7.54 an over at M. A. Chidambaram Stadium vs 8.24 for other styles (a gap of -0.70); elsewhere the gap is -0.50.",
-      "explanation": "Compared inside the same season and phase of the innings, spin concedes 7.54 runs an over at M. A. Chidambaram Stadium and the other styles 8.24 (a gap of -0.70); at other grounds in the same seasons the gap is -0.50, so the ground shifts it by -0.20 runs an over, give or take 0.36 (z = -1.13, p = 0.260). The comparison is made phase by phase because spin is bowled mostly in the middle overs and pace at the start and the death; as bowled, spin goes for 7.30 here and the other styles 8.52. Spin bowls 41% of the balls here vs 34% elsewhere, and against the other styles its wickets come 1% more often here than elsewhere (z = 0.08, p = 0.933).",
+      "verdict": "PARTIALLY TRUE",
+      "confidence": "Low",
+      "headline": "Partially True: Spin is cheaper than other styles at M. A. Chidambaram Stadium (7.30 vs 8.52 runs per over), but its extra edge over other grounds is just 0.20 runs per over after matching season and phase.",
+      "explanation": "Compared inside the same season and phase of the innings, spin concedes 7.54 runs an over at M. A. Chidambaram Stadium and the other styles 8.24 (a gap of -0.70); at other grounds in the same seasons the gap is -0.50, so the ground shifts it by -0.20 runs an over, give or take 0.36 (z = -1.13, p = 0.260). The comparison is made phase by phase because spin is bowled mostly in the middle overs and pace at the start and the death; as bowled, spin goes for 7.30 here and the other styles 8.52. Spin bowls 41% of the balls here vs 34% elsewhere, and against the other styles its wickets come 1% more often here than elsewhere (z = 0.08, p = 0.933). Calling it a paradise implies an economy edge of at least 10%. The matched comparison rules out an edge that large.",
       "primary_metric": {
         "label": "Shift in the spin economy gap at this ground, like for like",
         "actual": -0.2,
@@ -532,6 +1958,40 @@
         }
       ],
       "chart_metric_label": "Economy (runs per over)",
+      "verdict_line": "Spin is cheaper than other styles at M. A. Chidambaram Stadium (7.30 vs 8.52 runs per over), but its extra edge over other grounds is just 0.20 runs per over after matching season and phase.",
+      "comparator_label": "No shift in the economy gap",
+      "comparison_lenses": [
+        {
+          "label": "No shift in the economy gap",
+          "primary": {
+            "label": "Shift in the spin economy gap at this ground, like for like",
+            "actual": -0.2,
+            "baseline": 0.0,
+            "delta": -0.2,
+            "unit": ""
+          },
+          "secondary": null,
+          "sample": 9347,
+          "sample_unit": "balls",
+          "covered_n": 9347,
+          "total_n": 9347,
+          "z_score": -1.13,
+          "p_value": 0.2603,
+          "note": "",
+          "is_verdict_basis": true
+        }
+      ],
+      "context_breakdown": null,
+      "applied_filters": [
+        {
+          "label": "Bowling",
+          "value": "Spin"
+        },
+        {
+          "label": "Ground",
+          "value": "M. A. Chidambaram Stadium, Chennai"
+        }
+      ],
       "decision": {
         "source": "rules",
         "reason": "no_api_key",
@@ -539,7 +1999,6 @@
         "schema_version": "jev-v2",
         "model_requested": "jev-latest",
         "model_returned": null,
-        "elapsed_ms": 0.0,
         "question_count": 0,
         "token_usage": null,
         "applied_fields": [],
@@ -547,340 +2006,6 @@
         "router": "deterministic",
         "rule_claim_type": "ground_pace_vs_spin",
         "resolved_claim_type": "ground_pace_vs_spin"
-      }
-    },
-    {
-      "claim": "Teams love chasing at the Chinnaswamy",
-      "parsed_intent": {
-        "claim_type": "ground_chasing_bias",
-        "entities": {
-          "player": null,
-          "ground": "M. Chinnaswamy Stadium, Bengaluru",
-          "bowling_type": null,
-          "phase": null,
-          "innings": 2
-        },
-        "hypothesis": "positive",
-        "router": "deterministic"
-      },
-      "verdict": "UNPROVEN",
-      "confidence": "Medium",
-      "headline": "Unproven: chasing sides win 56.0% at M. Chinnaswamy Stadium vs a season-matched 55.2% league-wide (100 matches).",
-      "explanation": "Of 100 completed matches at M. Chinnaswamy Stadium, the chasing side won 56 (56.0%), against 55.2% at other grounds in the same seasons (z = 0.06, p = 0.955). The average first-innings total here is 175.",
-      "primary_metric": {
-        "label": "Chase Win %",
-        "actual": 56.0,
-        "baseline": 55.2,
-        "delta": 0.8,
-        "unit": "%"
-      },
-      "secondary_metrics": [
-        {
-          "label": "Avg 1st-innings total",
-          "actual": 175.0,
-          "baseline": 168.4,
-          "delta": 6.6,
-          "unit": ""
-        },
-        {
-          "label": "Toss winners choosing to field %",
-          "actual": 91.0,
-          "baseline": 64.3,
-          "delta": 26.7,
-          "unit": "%"
-        },
-        {
-          "label": "Chase Win % vs 50/50",
-          "actual": 56.0,
-          "baseline": 50.0,
-          "delta": 6.0,
-          "unit": "%"
-        }
-      ],
-      "statistics": {
-        "sample_size": 100,
-        "sample_unit": "matches",
-        "p_value": 0.9548,
-        "z_score": 0.06,
-        "ci_low": 45.7,
-        "ci_high": 65.8
-      },
-      "comparison_chart": [
-        {
-          "label": "2008-12",
-          "value": 57.1,
-          "baseline": 54.3,
-          "sample": 28,
-          "highlight": true
-        },
-        {
-          "label": "2013-17",
-          "value": 57.1,
-          "baseline": 55.5,
-          "sample": 35,
-          "highlight": true
-        },
-        {
-          "label": "2018-22",
-          "value": 53.8,
-          "baseline": 55.6,
-          "sample": 13,
-          "highlight": true
-        },
-        {
-          "label": "2023-26",
-          "value": 54.2,
-          "baseline": 52.7,
-          "sample": 24,
-          "highlight": true
-        }
-      ],
-      "chart_metric_label": "Chase Win %",
-      "decision": {
-        "source": "rules",
-        "reason": "no_api_key",
-        "cache_hit": false,
-        "schema_version": "jev-v2",
-        "model_requested": "jev-latest",
-        "model_returned": null,
-        "elapsed_ms": 0.0,
-        "question_count": 0,
-        "token_usage": null,
-        "applied_fields": [],
-        "answers": [],
-        "router": "deterministic",
-        "rule_claim_type": "ground_chasing_bias",
-        "resolved_claim_type": "ground_chasing_bias"
-      }
-    },
-    {
-      "claim": "Winning the toss is a big advantage at the Wankhede",
-      "parsed_intent": {
-        "claim_type": "ground_toss_impact",
-        "entities": {
-          "player": null,
-          "ground": "Wankhede Stadium, Mumbai",
-          "bowling_type": null,
-          "phase": null,
-          "innings": null
-        },
-        "hypothesis": "positive",
-        "router": "deterministic"
-      },
-      "verdict": "UNPROVEN",
-      "confidence": "Medium",
-      "headline": "Unproven: toss winners win 51.9% of matches at Wankhede Stadium (68 of 131), vs a coin-flip 50%.",
-      "explanation": "At Wankhede Stadium the toss winner went on to win 68 of 131 completed matches (51.9%; z = 0.35, p = 0.727 against 50%). Toss winners chose to field 77% of the time and won 54% of those; across all other grounds toss winners win 51.5%.",
-      "primary_metric": {
-        "label": "Toss Winner Win %",
-        "actual": 51.9,
-        "baseline": 50.0,
-        "delta": 1.9,
-        "unit": "%"
-      },
-      "secondary_metrics": [
-        {
-          "label": "Toss winner win % (all other grounds)",
-          "actual": 51.5,
-          "baseline": 50.0,
-          "delta": 1.5,
-          "unit": "%"
-        },
-        {
-          "label": "Chose to field %",
-          "actual": 77.1,
-          "baseline": 65.2,
-          "delta": 11.9,
-          "unit": "%"
-        },
-        {
-          "label": "Chase Win %",
-          "actual": 55.0,
-          "baseline": 54.6,
-          "delta": 0.4,
-          "unit": "%"
-        }
-      ],
-      "statistics": {
-        "sample_size": 131,
-        "sample_unit": "matches",
-        "p_value": 0.7267,
-        "z_score": 0.35,
-        "ci_low": 43.0,
-        "ci_high": 60.7
-      },
-      "comparison_chart": [
-        {
-          "label": "2008-12",
-          "value": 43.5,
-          "baseline": 50.0,
-          "sample": 23,
-          "highlight": true
-        },
-        {
-          "label": "2013-17",
-          "value": 50.0,
-          "baseline": 50.0,
-          "sample": 34,
-          "highlight": true
-        },
-        {
-          "label": "2018-22",
-          "value": 58.7,
-          "baseline": 50.0,
-          "sample": 46,
-          "highlight": true
-        },
-        {
-          "label": "2023-26",
-          "value": 50.0,
-          "baseline": 50.0,
-          "sample": 28,
-          "highlight": true
-        }
-      ],
-      "chart_metric_label": "Toss Winner Win %",
-      "decision": {
-        "source": "rules",
-        "reason": "no_api_key",
-        "cache_hit": false,
-        "schema_version": "jev-v2",
-        "model_requested": "jev-latest",
-        "model_returned": null,
-        "elapsed_ms": 0.0,
-        "question_count": 0,
-        "token_usage": null,
-        "applied_fields": [],
-        "answers": [],
-        "router": "deterministic",
-        "rule_claim_type": "ground_toss_impact",
-        "resolved_claim_type": "ground_toss_impact"
-      }
-    },
-    {
-      "claim": "Left-handers struggle against off-spin",
-      "parsed_intent": {
-        "claim_type": "batting_hand_vs_bowling_type",
-        "entities": {
-          "player": null,
-          "batting_hand": "Left-hand",
-          "bowling_type": "Off-spin",
-          "ground": null,
-          "phase": null,
-          "innings": null
-        },
-        "hypothesis": "negative",
-        "router": "deterministic"
-      },
-      "verdict": "CONFIRMED",
-      "confidence": "High",
-      "headline": "Confirmed: left-handers strike at 117.4 against off-spin vs 125.7 for right-handers in the same phases and seasons.",
-      "explanation": "Over 13,824 balls of off-spin to left-handers, the strike rate is 117.4 with a dismissal every 27 balls; right-handers facing the same style in matched phases and seasons strike at 125.7 and fall every 25 balls (z = -4.04, p < 0.001).",
-      "primary_metric": {
-        "label": "Strike Rate",
-        "actual": 117.4,
-        "baseline": 125.7,
-        "delta": -8.3,
-        "unit": ""
-      },
-      "secondary_metrics": [
-        {
-          "label": "Average",
-          "actual": 31.6,
-          "baseline": 31.7,
-          "delta": -0.1,
-          "unit": ""
-        },
-        {
-          "label": "Dot Ball %",
-          "actual": 35.8,
-          "baseline": 33.6,
-          "delta": 2.2,
-          "unit": "%"
-        },
-        {
-          "label": "Boundary %",
-          "actual": 13.1,
-          "baseline": 14.3,
-          "delta": -1.2,
-          "unit": "%"
-        },
-        {
-          "label": "Balls per Dismissal",
-          "actual": 26.9,
-          "baseline": 25.2,
-          "delta": 1.7,
-          "unit": ""
-        }
-      ],
-      "statistics": {
-        "sample_size": 13824,
-        "sample_unit": "balls",
-        "p_value": 0.0001,
-        "z_score": -4.04,
-        "ci_low": 114.3,
-        "ci_high": 120.5
-      },
-      "comparison_chart": [
-        {
-          "label": "Right-arm Pace",
-          "value": 137.6,
-          "baseline": 136.4,
-          "sample": 48970,
-          "highlight": false
-        },
-        {
-          "label": "Left-arm Pace",
-          "value": 141.6,
-          "baseline": 136.7,
-          "sample": 13882,
-          "highlight": false
-        },
-        {
-          "label": "Off-spin",
-          "value": 117.4,
-          "baseline": 126.1,
-          "sample": 13824,
-          "highlight": true
-        },
-        {
-          "label": "Leg-spin",
-          "value": 135.1,
-          "baseline": 127.4,
-          "sample": 12055,
-          "highlight": false
-        },
-        {
-          "label": "Left-arm Orthodox",
-          "value": 141.7,
-          "baseline": 121.8,
-          "sample": 6925,
-          "highlight": false
-        },
-        {
-          "label": "Left-arm Wrist-spin",
-          "value": 133.3,
-          "baseline": 135.4,
-          "sample": 1581,
-          "highlight": false
-        }
-      ],
-      "chart_metric_label": "Strike Rate (left-handers vs right-handers)",
-      "decision": {
-        "source": "rules",
-        "reason": "no_api_key",
-        "cache_hit": false,
-        "schema_version": "jev-v2",
-        "model_requested": "jev-latest",
-        "model_returned": null,
-        "elapsed_ms": 0.0,
-        "question_count": 0,
-        "token_usage": null,
-        "applied_fields": [],
-        "answers": [],
-        "router": "deterministic",
-        "rule_claim_type": "batting_hand_vs_bowling_type",
-        "resolved_claim_type": "batting_hand_vs_bowling_type"
       }
     },
     {
@@ -1086,6 +2211,36 @@
         }
       ],
       "chart_metric_label": "Runs per Over",
+      "verdict_line": "teams score 9.51 an over since 2023 vs 8.15 before (+16.8%).",
+      "comparator_label": "IPL before 2023",
+      "comparison_lenses": [
+        {
+          "label": "IPL before 2023",
+          "primary": {
+            "label": "Runs per Over",
+            "actual": 9.51,
+            "baseline": 8.15,
+            "delta": 1.36,
+            "unit": ""
+          },
+          "secondary": null,
+          "sample": 66607,
+          "sample_unit": "balls",
+          "covered_n": 66607,
+          "total_n": 66607,
+          "z_score": 14.78,
+          "p_value": 0.0,
+          "note": "",
+          "is_verdict_basis": true
+        }
+      ],
+      "context_breakdown": null,
+      "applied_filters": [
+        {
+          "label": "Seasons",
+          "value": "2023\u20132026"
+        }
+      ],
       "decision": {
         "source": "rules",
         "reason": "no_api_key",
@@ -1093,7 +2248,6 @@
         "schema_version": "jev-v2",
         "model_requested": "jev-latest",
         "model_returned": null,
-        "elapsed_ms": 0.0,
         "question_count": 0,
         "token_usage": null,
         "applied_fields": [],
@@ -1115,7 +2269,9 @@
           "bowling_type": "Right-arm Pace",
           "ground": null,
           "phase": null,
-          "innings": null
+          "innings": null,
+          "display_name": "Virat Kohli",
+          "bowler_display_name": "Sandeep Sharma"
         },
         "hypothesis": "positive",
         "router": "deterministic"
@@ -1263,6 +2419,46 @@
         }
       ],
       "chart_metric_label": "Strike Rate by Season",
+      "verdict_line": "Virat Kohli strikes at 154.9 against Sandeep Sharma with 7 dismissals in 91 balls, vs 139.1 against other right-arm pace bowlers.",
+      "comparator_label": "Own record vs other right-arm pace bowlers",
+      "comparison_lenses": [
+        {
+          "label": "Own record vs other right-arm pace bowlers",
+          "primary": {
+            "label": "Dismissals",
+            "actual": 7.0,
+            "baseline": 3.0,
+            "delta": 4.0,
+            "unit": ""
+          },
+          "secondary": {
+            "label": "Balls per Dismissal",
+            "actual": 13.0,
+            "baseline": 29.9,
+            "delta": -16.9,
+            "unit": ""
+          },
+          "sample": 91,
+          "sample_unit": "balls",
+          "covered_n": 91,
+          "total_n": 91,
+          "z_score": 1.53,
+          "p_value": 0.1435,
+          "note": "",
+          "is_verdict_basis": true
+        }
+      ],
+      "context_breakdown": null,
+      "applied_filters": [
+        {
+          "label": "Bowling",
+          "value": "Right-arm Pace"
+        },
+        {
+          "label": "Against",
+          "value": "Sandeep Sharma"
+        }
+      ],
       "decision": {
         "source": "rules",
         "reason": "no_api_key",
@@ -1270,7 +2466,6 @@
         "schema_version": "jev-v2",
         "model_requested": "jev-latest",
         "model_returned": null,
-        "elapsed_ms": 0.0,
         "question_count": 0,
         "token_usage": null,
         "applied_fields": [],
@@ -1281,114 +2476,158 @@
       }
     },
     {
-      "claim": "Suryakumar Yadav dominates spin",
+      "claim": "Left-handers struggle against off-spin",
       "parsed_intent": {
-        "claim_type": "player_vs_bowling_type",
+        "claim_type": "batting_hand_vs_bowling_type",
         "entities": {
-          "player": "Suryakumar Ashok Yadav",
-          "player_id": "271f83cd",
-          "bowling_type": "Spin",
+          "player": null,
+          "batting_hand": "Left-hand",
+          "bowling_type": "Off-spin",
           "ground": null,
           "phase": null,
           "innings": null
         },
-        "hypothesis": "positive",
+        "hypothesis": "negative",
         "router": "deterministic"
       },
-      "verdict": "BUSTED",
-      "confidence": "Medium",
-      "headline": "Busted: Suryakumar Yadav strikes at 134.1 against spin, vs 159.3 against other bowling (1401 balls).",
-      "explanation": "Across 1401 balls against spin, Suryakumar Yadav scores at a strike rate of 134.1 with 39 dismissals (run-outs not counted); against other bowling types in the same phases the expected rate is 159.3 (z = -3.71, p < 0.001). Dismissal rate is one every 36 balls vs 19 otherwise; the league as a whole strikes at 126.8 against spin in this split.",
+      "verdict": "CONFIRMED",
+      "confidence": "High",
+      "headline": "Confirmed: left-handers strike at 117.4 against off-spin vs 126.6 for right-handers matched by phase, position and season.",
+      "explanation": "Over 13,802 balls of off-spin to left-handers, the strike rate is 117.4 with a dismissal every 27 balls. Right-handers facing the same style in matching phases, batting positions and seasons strike at 126.6.",
       "primary_metric": {
         "label": "Strike Rate",
-        "actual": 134.1,
-        "baseline": 159.3,
-        "delta": -25.2,
+        "actual": 117.4,
+        "baseline": 126.6,
+        "delta": -9.2,
         "unit": ""
       },
       "secondary_metrics": [
         {
           "label": "Average",
-          "actual": 48.2,
-          "baseline": 30.6,
-          "delta": 17.6,
+          "actual": 31.6,
+          "baseline": 31.4,
+          "delta": 0.2,
           "unit": ""
         },
         {
           "label": "Dot Ball %",
-          "actual": 28.3,
-          "baseline": 32.7,
-          "delta": -4.4,
+          "actual": 35.8,
+          "baseline": 33.6,
+          "delta": 2.2,
           "unit": "%"
         },
         {
           "label": "Boundary %",
-          "actual": 16.5,
-          "baseline": 24.0,
-          "delta": -7.5,
+          "actual": 13.1,
+          "baseline": 14.5,
+          "delta": -1.4,
           "unit": "%"
         },
         {
-          "label": "Balls per Dismissal",
-          "actual": 35.9,
-          "baseline": 19.2,
-          "delta": 16.7,
-          "unit": ""
+          "label": "Balls per dismissal",
+          "actual": 27.0,
+          "baseline": 24.8,
+          "delta": 2.2,
+          "unit": "",
+          "relative_delta_pct": 9
         }
       ],
       "statistics": {
-        "sample_size": 1401,
+        "sample_size": 13802,
         "sample_unit": "balls",
-        "p_value": 0.0003,
-        "z_score": -3.71,
-        "ci_low": 126.1,
-        "ci_high": 142.1
+        "p_value": 0.0,
+        "z_score": -4.49,
+        "ci_low": 114.3,
+        "ci_high": 120.4,
+        "covered_n": 13802,
+        "total_n": 13824
       },
       "comparison_chart": [
         {
-          "label": "vs Right-arm Pace",
-          "value": 161.1,
-          "baseline": 148.6,
-          "sample": 1317,
+          "label": "Right-arm Pace",
+          "value": 137.6,
+          "baseline": 137.5,
+          "sample": 48920,
           "highlight": false
         },
         {
-          "label": "vs Left-arm Pace",
-          "value": 158.9,
-          "baseline": 148.6,
-          "sample": 365,
+          "label": "Left-arm Pace",
+          "value": 141.6,
+          "baseline": 136.8,
+          "sample": 13873,
           "highlight": false
         },
         {
-          "label": "vs Off-spin",
-          "value": 138.4,
-          "baseline": 148.6,
-          "sample": 344,
+          "label": "Off-spin",
+          "value": 117.4,
+          "baseline": 126.6,
+          "sample": 13802,
           "highlight": true
         },
         {
-          "label": "vs Leg-spin",
-          "value": 139.9,
-          "baseline": 148.6,
-          "sample": 586,
-          "highlight": true
+          "label": "Leg-spin",
+          "value": 135.2,
+          "baseline": 127.9,
+          "sample": 12042,
+          "highlight": false
         },
         {
-          "label": "vs Left-arm Orthodox",
-          "value": 117.5,
-          "baseline": 148.6,
-          "sample": 371,
-          "highlight": true
+          "label": "Left-arm Orthodox",
+          "value": 141.7,
+          "baseline": 122.5,
+          "sample": 6901,
+          "highlight": false
         },
         {
-          "label": "vs Left-arm Wrist-spin",
-          "value": 147.0,
-          "baseline": 148.6,
-          "sample": 100,
-          "highlight": true
+          "label": "Left-arm Wrist-spin",
+          "value": 130.8,
+          "baseline": 133.5,
+          "sample": 1502,
+          "highlight": false
         }
       ],
-      "chart_metric_label": "Strike Rate",
+      "chart_metric_label": "Strike Rate (left-handers vs right-handers)",
+      "verdict_line": "left-handers strike at 117.4 against off-spin vs 126.6 for right-handers matched by phase, position and season.",
+      "comparator_label": "Matched right-handers",
+      "comparison_lenses": [
+        {
+          "label": "Matched right-handers",
+          "primary": {
+            "label": "Strike Rate",
+            "actual": 117.4,
+            "baseline": 126.6,
+            "delta": -9.2,
+            "unit": ""
+          },
+          "secondary": {
+            "label": "Balls per dismissal",
+            "actual": 27.0,
+            "baseline": 24.8,
+            "delta": 2.2,
+            "unit": "",
+            "relative_delta_pct": 9
+          },
+          "sample": 13802,
+          "sample_unit": "balls",
+          "covered_n": 13802,
+          "total_n": 13824,
+          "z_score": -4.49,
+          "p_value": 0.0,
+          "note": "",
+          "is_verdict_basis": true
+        }
+      ],
+      "context_breakdown": null,
+      "applied_filters": [
+        {
+          "label": "Bowling",
+          "value": "Off-spin"
+        },
+        {
+          "label": "Batting hand",
+          "value": "Left-hand"
+        }
+      ],
       "decision": {
         "source": "rules",
         "reason": "no_api_key",
@@ -1396,14 +2635,272 @@
         "schema_version": "jev-v2",
         "model_requested": "jev-latest",
         "model_returned": null,
-        "elapsed_ms": 0.0,
         "question_count": 0,
         "token_usage": null,
         "applied_fields": [],
         "answers": [],
         "router": "deterministic",
-        "rule_claim_type": "player_vs_bowling_type",
-        "resolved_claim_type": "player_vs_bowling_type"
+        "rule_claim_type": "batting_hand_vs_bowling_type",
+        "resolved_claim_type": "batting_hand_vs_bowling_type"
+      }
+    },
+    {
+      "claim": "Sunil Narine is a powerplay hitter",
+      "parsed_intent": {
+        "claim_type": "player_in_phase",
+        "entities": {
+          "player": "Sunil Philip Narine",
+          "player_id": "9d430b40",
+          "phase": "Powerplay",
+          "bowling_type": null,
+          "ground": null,
+          "role": "batting",
+          "innings": null,
+          "display_name": "Sunil Narine"
+        },
+        "hypothesis": "positive",
+        "router": "deterministic"
+      },
+      "verdict": "PARTIALLY TRUE",
+      "confidence": "Medium",
+      "headline": "Partially True: Sunil Narine strikes at 170.1 in the powerplay overs vs 141.1 for matched IPL peers, but is out every 14 balls vs 25.",
+      "explanation": "In 690 powerplay-over balls Sunil Narine scores at 170.1, against 141.1 for all other batters in the same phase, batting positions and seasons (z = 3.01, p = 0.004). By strike rate he ranks #3 of 83 batters with 250+ balls by era-adjusted strike rate.",
+      "primary_metric": {
+        "label": "Strike Rate",
+        "actual": 170.1,
+        "baseline": 141.1,
+        "delta": 29.0,
+        "unit": ""
+      },
+      "secondary_metrics": [
+        {
+          "label": "Average",
+          "actual": 23.5,
+          "baseline": 34.8,
+          "delta": -11.3,
+          "unit": ""
+        },
+        {
+          "label": "Dot Ball %",
+          "actual": 43.3,
+          "baseline": 42.1,
+          "delta": 1.2,
+          "unit": "%"
+        },
+        {
+          "label": "Boundary %",
+          "actual": 31.2,
+          "baseline": 23.0,
+          "delta": 8.2,
+          "unit": "%"
+        },
+        {
+          "label": "Balls per dismissal",
+          "actual": 13.8,
+          "baseline": 24.7,
+          "delta": -10.9,
+          "unit": "",
+          "relative_delta_pct": -44
+        },
+        {
+          "label": "Rank",
+          "actual": 3,
+          "baseline": 83,
+          "delta": null,
+          "unit": ""
+        }
+      ],
+      "statistics": {
+        "sample_size": 690,
+        "sample_unit": "balls",
+        "p_value": 0.0036,
+        "z_score": 3.01,
+        "ci_low": 151.6,
+        "ci_high": 188.7,
+        "covered_n": 690,
+        "total_n": 690
+      },
+      "comparison_chart": [
+        {
+          "label": "Vaibhav Suryavanshi",
+          "value": 196.2,
+          "baseline": 126.5,
+          "sample": 293,
+          "highlight": false
+        },
+        {
+          "label": "Priyansh Arya",
+          "value": 163.1,
+          "baseline": 126.5,
+          "sample": 355,
+          "highlight": false
+        },
+        {
+          "label": "Sunil Narine",
+          "value": 157.2,
+          "baseline": 126.5,
+          "sample": 690,
+          "highlight": true
+        },
+        {
+          "label": "Virender Sehwag",
+          "value": 156.0,
+          "baseline": 126.5,
+          "sample": 1105,
+          "highlight": false
+        },
+        {
+          "label": "Abhishek Sharma",
+          "value": 155.8,
+          "baseline": 126.5,
+          "sample": 807,
+          "highlight": false
+        },
+        {
+          "label": "Travis Head",
+          "value": 151.8,
+          "baseline": 126.5,
+          "sample": 568,
+          "highlight": false
+        },
+        {
+          "label": "Sanath Jayasuriya",
+          "value": 150.8,
+          "baseline": 126.5,
+          "sample": 366,
+          "highlight": false
+        },
+        {
+          "label": "Jesse Ryder",
+          "value": 150.3,
+          "baseline": 126.5,
+          "sample": 326,
+          "highlight": false
+        }
+      ],
+      "chart_metric_label": "Era-adjusted Strike Rate",
+      "verdict_line": "Sunil Narine strikes at 170.1 in the powerplay overs vs 141.1 for matched IPL peers, but is out every 14 balls vs 25.",
+      "comparator_label": "Matched IPL peers",
+      "comparison_lenses": [
+        {
+          "label": "Matched IPL peers",
+          "primary": {
+            "label": "Strike Rate",
+            "actual": 170.1,
+            "baseline": 141.1,
+            "delta": 29.0,
+            "unit": ""
+          },
+          "secondary": {
+            "label": "Balls per dismissal",
+            "actual": 13.8,
+            "baseline": 24.7,
+            "delta": -10.9,
+            "unit": "",
+            "relative_delta_pct": -44
+          },
+          "sample": 690,
+          "total_n": 690,
+          "covered_n": 690,
+          "sample_unit": "balls",
+          "z_score": 3.01,
+          "p_value": 0.0036,
+          "note": "Same phase, batting position and season.",
+          "secondary_p_value": 0.0021,
+          "is_verdict_basis": true
+        },
+        {
+          "label": "His record in other phases",
+          "primary": {
+            "label": "Strike Rate",
+            "actual": 177.4,
+            "baseline": 189.7,
+            "delta": -12.3,
+            "unit": ""
+          },
+          "secondary": null,
+          "sample": 438,
+          "total_n": 690,
+          "covered_n": 438,
+          "sample_unit": "balls",
+          "z_score": -0.55,
+          "p_value": 0.587,
+          "note": "Only balls with a comparable batting position in another phase.",
+          "secondary_p_value": null,
+          "is_verdict_basis": false
+        }
+      ],
+      "context_breakdown": {
+        "title": "Batting position against pace and spin",
+        "subtitle": "Peers in the same phase, batting position and season.",
+        "cells": [
+          {
+            "label": "#1\u20133 \u00b7 Pace",
+            "sample": 577,
+            "total_n": 577,
+            "actual": 158.9,
+            "peer": 143.5,
+            "delta": 15.4,
+            "unit": "SR",
+            "good_when": "higher",
+            "secondary_label": "Balls / out",
+            "secondary_actual": 16.0,
+            "secondary_peer": 24.2,
+            "dismissals": 36,
+            "small_sample": false
+          },
+          {
+            "label": "#1\u20133 \u00b7 Spin",
+            "sample": 102,
+            "total_n": 102,
+            "actual": 242.2,
+            "peer": 131.1,
+            "delta": 111.1,
+            "unit": "SR",
+            "good_when": "higher",
+            "secondary_label": "Balls / out",
+            "secondary_actual": 10.2,
+            "secondary_peer": 24.7,
+            "dismissals": 10,
+            "small_sample": false
+          },
+          {
+            "label": "#4\u20136 \u00b7 Pace",
+            "sample": 11,
+            "total_n": 11,
+            "actual": 90.9,
+            "peer": 90.2,
+            "delta": 0.7,
+            "unit": "SR",
+            "good_when": "higher",
+            "secondary_label": "Balls / out",
+            "secondary_actual": 2.8,
+            "secondary_peer": 37.6,
+            "dismissals": 4,
+            "small_sample": true
+          }
+        ]
+      },
+      "applied_filters": [
+        {
+          "label": "Phase",
+          "value": "Powerplay"
+        }
+      ],
+      "decision": {
+        "source": "rules",
+        "reason": "no_api_key",
+        "cache_hit": false,
+        "schema_version": "jev-v2",
+        "model_requested": "jev-latest",
+        "model_returned": null,
+        "question_count": 0,
+        "token_usage": null,
+        "applied_fields": [],
+        "answers": [],
+        "router": "deterministic",
+        "rule_claim_type": "player_in_phase",
+        "resolved_claim_type": "player_in_phase"
       }
     },
     {
@@ -1416,7 +2913,8 @@
           "innings": 2,
           "bowling_type": null,
           "ground": null,
-          "phase": null
+          "phase": null,
+          "display_name": "Virat Kohli"
         },
         "hypothesis": "positive",
         "router": "deterministic"
@@ -1461,7 +2959,9 @@
         "p_value": 0.5391,
         "z_score": -0.62,
         "ci_low": 28.4,
-        "ci_high": 37.4
+        "ci_high": 37.4,
+        "covered_n": 133,
+        "total_n": 133
       },
       "comparison_chart": [
         {
@@ -1480,6 +2980,120 @@
         }
       ],
       "chart_metric_label": "Runs per Innings",
+      "verdict_line": "Virat Kohli scores 32.9 runs an innings chasing vs 34.9 batting first (133 vs 142 innings).",
+      "comparator_label": "Own record batting first",
+      "comparison_lenses": [
+        {
+          "label": "Own record batting first",
+          "primary": {
+            "label": "Runs per Innings",
+            "actual": 32.9,
+            "baseline": 34.9,
+            "delta": -2.0,
+            "unit": ""
+          },
+          "secondary": {
+            "label": "Batting average",
+            "actual": 42.9,
+            "baseline": 38.5,
+            "delta": 4.4,
+            "unit": ""
+          },
+          "sample": 133,
+          "total_n": 133,
+          "covered_n": 133,
+          "sample_unit": "innings",
+          "z_score": -0.62,
+          "p_value": 0.5391,
+          "note": "The verdict compares this batter\u2019s runs per innings in the two innings.",
+          "secondary_p_value": null,
+          "is_verdict_basis": true
+        },
+        {
+          "label": "Matched IPL peers",
+          "primary": {
+            "label": "Strike Rate",
+            "actual": 137.0,
+            "baseline": 136.5,
+            "delta": 0.5,
+            "unit": ""
+          },
+          "secondary": {
+            "label": "Balls per dismissal",
+            "actual": 31.3,
+            "baseline": 21.4,
+            "delta": 9.9,
+            "unit": "",
+            "relative_delta_pct": 47
+          },
+          "sample": 3194,
+          "total_n": 3194,
+          "covered_n": 3194,
+          "sample_unit": "balls",
+          "z_score": 0.17,
+          "p_value": 0.8683,
+          "note": "Other batters chasing in the same phase, batting position and season.",
+          "secondary_p_value": null,
+          "is_verdict_basis": false
+        }
+      ],
+      "context_breakdown": {
+        "title": "Scoring by phase",
+        "subtitle": "Peers chasing, matched by phase, batting position and season.",
+        "cells": [
+          {
+            "label": "Middle",
+            "sample": 1596,
+            "total_n": 1596,
+            "actual": 128.4,
+            "peer": 130.9,
+            "delta": -2.5,
+            "unit": "SR",
+            "good_when": "higher",
+            "secondary_label": "Balls / out",
+            "secondary_actual": 35.5,
+            "secondary_peer": 22.2,
+            "dismissals": 45,
+            "small_sample": false
+          },
+          {
+            "label": "Powerplay",
+            "sample": 1238,
+            "total_n": 1238,
+            "actual": 135.0,
+            "peer": 134.6,
+            "delta": 0.4,
+            "unit": "SR",
+            "good_when": "higher",
+            "secondary_label": "Balls / out",
+            "secondary_actual": 34.4,
+            "secondary_peer": 23.3,
+            "dismissals": 36,
+            "small_sample": false
+          },
+          {
+            "label": "Death",
+            "sample": 360,
+            "total_n": 360,
+            "actual": 181.9,
+            "peer": 167.5,
+            "delta": 14.4,
+            "unit": "SR",
+            "good_when": "higher",
+            "secondary_label": "Balls / out",
+            "secondary_actual": 17.1,
+            "secondary_peer": 14.6,
+            "dismissals": 21,
+            "small_sample": false
+          }
+        ]
+      },
+      "applied_filters": [
+        {
+          "label": "Innings",
+          "value": "Second"
+        }
+      ],
       "decision": {
         "source": "rules",
         "reason": "no_api_key",
@@ -1487,7 +3101,6 @@
         "schema_version": "jev-v2",
         "model_requested": "jev-latest",
         "model_returned": null,
-        "elapsed_ms": 0.0,
         "question_count": 0,
         "token_usage": null,
         "applied_fields": [],
@@ -1495,153 +3108,6 @@
         "router": "deterministic",
         "rule_claim_type": "player_innings_split",
         "resolved_claim_type": "player_innings_split"
-      }
-    },
-    {
-      "claim": "Andre Russell is the most destructive batter at the death",
-      "parsed_intent": {
-        "claim_type": "player_in_phase",
-        "entities": {
-          "player": "Andre Dwayne Russell",
-          "player_id": "bbd41817",
-          "phase": "Death",
-          "bowling_type": null,
-          "ground": null,
-          "innings": null
-        },
-        "hypothesis": "positive",
-        "router": "deterministic"
-      },
-      "verdict": "PARTIALLY TRUE",
-      "confidence": "Medium",
-      "headline": "Partially True: Andre Russell strikes at 195.9 in the death overs vs a league 159.8 and ranks #6 of 128 batters with 150+ balls by era-adjusted strike rate.",
-      "explanation": "In 731 death-over balls Andre Russell scores at 195.9, against 159.8 for all other batters in the same phase and seasons (z = 3.58, p < 0.001). By strike rate he ranks #6 of 128 batters with 150+ balls by era-adjusted strike rate. No rival is ahead by more than luck could explain, so the order at the top is not settled.",
-      "primary_metric": {
-        "label": "Strike Rate",
-        "actual": 195.9,
-        "baseline": 159.8,
-        "delta": 36.1,
-        "unit": ""
-      },
-      "secondary_metrics": [
-        {
-          "label": "Average",
-          "actual": 24.7,
-          "baseline": 19.0,
-          "delta": 5.7,
-          "unit": ""
-        },
-        {
-          "label": "Dot Ball %",
-          "actual": 34.6,
-          "baseline": 28.2,
-          "delta": 6.4,
-          "unit": "%"
-        },
-        {
-          "label": "Boundary %",
-          "actual": 31.1,
-          "baseline": 21.0,
-          "delta": 10.1,
-          "unit": "%"
-        },
-        {
-          "label": "Balls per Dismissal",
-          "actual": 12.6,
-          "baseline": 11.9,
-          "delta": 0.7,
-          "unit": ""
-        },
-        {
-          "label": "Rank",
-          "actual": 6,
-          "baseline": 128,
-          "delta": null,
-          "unit": ""
-        }
-      ],
-      "statistics": {
-        "sample_size": 731,
-        "sample_unit": "balls",
-        "p_value": 0.0006,
-        "z_score": 3.58,
-        "ci_low": 175.9,
-        "ci_high": 215.9
-      },
-      "comparison_chart": [
-        {
-          "label": "AB De Villiers",
-          "value": 227.1,
-          "baseline": 157.6,
-          "sample": 838,
-          "highlight": false
-        },
-        {
-          "label": "Chris Gayle",
-          "value": 208.3,
-          "baseline": 157.6,
-          "sample": 284,
-          "highlight": false
-        },
-        {
-          "label": "LS Livingstone",
-          "value": 208.2,
-          "baseline": 157.6,
-          "sample": 159,
-          "highlight": false
-        },
-        {
-          "label": "Rishabh Pant",
-          "value": 200.1,
-          "baseline": 157.6,
-          "sample": 540,
-          "highlight": false
-        },
-        {
-          "label": "CL White",
-          "value": 196.7,
-          "baseline": 157.6,
-          "sample": 193,
-          "highlight": false
-        },
-        {
-          "label": "Andre Russell",
-          "value": 192.5,
-          "baseline": 157.6,
-          "sample": 731,
-          "highlight": true
-        },
-        {
-          "label": "Virat Kohli",
-          "value": 189.6,
-          "baseline": 157.6,
-          "sample": 835,
-          "highlight": false
-        },
-        {
-          "label": "Sanju Samson",
-          "value": 189.3,
-          "baseline": 157.6,
-          "sample": 446,
-          "highlight": false
-        }
-      ],
-      "chart_metric_label": "Era-adjusted Strike Rate",
-      "decision": {
-        "source": "rules",
-        "reason": "no_api_key",
-        "cache_hit": false,
-        "schema_version": "jev-v2",
-        "model_requested": "jev-latest",
-        "model_returned": null,
-        "elapsed_ms": 0.0,
-        "question_count": 0,
-        "token_usage": null,
-        "applied_fields": [],
-        "answers": [],
-        "router": "deterministic",
-        "rule_claim_type": "player_in_phase",
-        "resolved_claim_type": "player_in_phase"
       }
     }
   ]

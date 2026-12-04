@@ -13,6 +13,12 @@ import numpy as np
 import pandas as pd
 
 from models.common import DEFAULT_DB, DEFAULT_MODEL_DIR, PHASES, ROOT, connect, load_matches, load_players
+from models.ipl_2027_rosters import (
+    AUCTION_CONTEXT, PLAYING_XI_OVERSEAS_LIMIT, SALARY_CAP_CR, SQUAD_LIMIT, SQUAD_OVERSEAS_LIMIT,
+    SQUAD_SEASON, load_rosters, retained_keeper_overrides, retained_teams, retired_player_ids, roster_metadata,
+    roster_player_id,
+)
+from models.player_names import display_name
 
 RECENT = 2023
 PRIOR_BALLS = 420.0
@@ -37,35 +43,9 @@ CURATED_DOBS = {
     "cc61ee8f": "1998-11-08",  # Gurjapneet Singh
     "50c09020": "2002-06-17",  # Ashok Sharma
 }
-DISPLAY_NAME_OVERRIDES = {
-    "462411b3": "Jasprit Bumrah", "b17e2f24": "KL Rahul", "ba607b88": "Virat Kohli",
-    "740742ef": "Rohit Sharma", "fe93fd9d": "Ravindra Jadeja", "4a8a2e3b": "MS Dhoni",
-    "271f83cd": "Suryakumar Yadav", "752f7486": "Ishan Kishan", "85ec8e33": "Shreyas Iyer",
-    "b4b99816": "Shubman Gill", "6c19c6e5": "Yashasvi Jaiswal", "dbe50b21": "Hardik Pandya",
-    "5b8c830e": "Krunal Pandya", "2e171977": "Axar Patel", "5b7ab5a9": "Varun Chakravarthy",
-    "5f547c8b": "Rashid Khan", "9d430b40": "Sunil Narine", "2e81a32d": "Bhuvneshwar Kumar",
-    "a4cc73aa": "Sanju Samson", "919a3be2": "Rishabh Pant", "d5130a30": "Sai Sudharsan",
-    "b0482a1d": "Tilak Varma", "f29185a1": "Abhishek Sharma", "3d284ca3": "Phil Salt",
-    "99b75528": "Jos Buttler", "12b610c2": "Travis Head", "3d8feaf8": "Mitchell Marsh",
-    "ded9240e": "Pat Cummins", "03806cf8": "Josh Hazlewood", "3fb19989": "Mitchell Starc",
-    "a818c1be": "Trent Boult", "f834dcfc": "Lungi Ngidi", "5574750c": "Jofra Archer",
-    "f1f99156": "Tim David", "0a509d6b": "Rinku Singh", "45a43fe2": "Ruturaj Gaikwad",
-    "c740ea83": "Rajat Patidar", "57ee1fde": "Yuzvendra Chahal", "2f49c897": "Mohammed Siraj",
-    "8cf9814c": "Mohammed Shami", "85e0cf10": "Prasidh Krishna", "23eeb873": "Deepak Chahar",
-    "bbd41817": "Andre Russell", "3241e3fd": "Nicholas Pooran", "235c2bb6": "Heinrich Klaasen",
-    "efc04be7": "Noor Ahmad", "64839cb3": "Matheesha Pathirana", "470f446b": "Vaibhav Suryavanshi",
-    "29e95537": "Ajinkya Rahane", "d67d5f00": "David Miller",
-    "c03f1114": "Dinesh Karthik", "eaa76d3c": "Cameron Green",
-    "d9273ee7": "Marcus Stoinis", "81c36ee9": "Marco Jansen", "e4a0deae": "Mitchell Santner",
-    "989889ff": "Josh Inglis", "3c55c703": "Jacob Bethell", "bf74b130": "Finn Allen",
-    "9caf69a1": "Will Jacks", "e66732f8": "Ryan Rickelton", "c7a995d3": "Sai Kishore",
-    "f986ca1a": "Harshal Patel", "5750bcb4": "Eshan Malinga", "ee1b6c27": "Nuwan Thushara",
-    "dcce6f09": "David Warner", "495d42a5": "Ravichandran Ashwin",
-}
 CURVE_AGES = np.arange(19, 41)
 PEAK_AGE_RANGES = {"batter": range(26, 31), "pace": range(24, 30), "spin": range(26, 33)}
 CAREER_STAGES = ("Ascending", "Prime", "Veteran")
-ROSTER_START = 2025
 CORE_SLOTS, OVERSEAS_SLOTS, CORE_PURSE = 150, 40, 950.0
 FLOOR, TOP_PRICE = 0.30, 24.5
 PRICE_KNEE = 18.0
@@ -96,6 +76,7 @@ SUMMARY_COLUMNS = (
     "recent_war_per_season", "win_now_war", "projected_3yr_war", "last_season", "availability_factor",
     "age_phase", "form_trend", "war_lo", "war_hi", "fair_cr_lo", "fair_cr_hi",
 )
+AVAILABILITY_COLUMNS = ("retained_2027_team", "in_2027_auction_pool", "is_retired_2027")
 APPEARANCES_SQL = """
 WITH events AS (
     SELECT match_id, season, date, innings, over_num, ball_in_over, batting_team AS team,
@@ -122,13 +103,43 @@ GROUP BY match_id, season, date, team, player_id
 """
 
 
-def _appearances(db_path, season):
-    with connect(db_path) as con:
-        return con.execute(APPEARANCES_SQL, [season] * 3).df()
+def _appearances(db_path, season, *, exact=False):
+    from api.db import read_cursor
+
+    condition = "season IN (SELECT unnest(?))" if isinstance(season, list) else "season = ?"
+    sql = APPEARANCES_SQL.replace("season >= ?", condition) if exact else APPEARANCES_SQL
+    with read_cursor(db_path) as con:
+        return con.execute(sql, [season] * 3).df()
+
+
+def war_highlights(model_dir=DEFAULT_MODEL_DIR):
+    path = Path(model_dir) / "ipl_war.parquet"
+    return deepcopy(_war_highlights(path, path.stat().st_mtime_ns))
+
+
+@lru_cache(maxsize=2)
+def _war_highlights(path, _modified):
+    fields = ["player_id", "full_name", "name", "archetype", "value_tier", "recent_fair_cr",
+              "recent_war_per_season", "season_war_json"]
+    frame = pd.read_parquet(path, columns=[*fields, "last_season", "recent_balls", "value_score"])
+    active = frame[frame.last_season.ge(RECENT)]
+    war = active.nlargest(5, "recent_war_per_season")
+    value = active[active.recent_balls.ge(120) & active.value_score.gt(0)].copy()
+    value["bargain_tier"] = value.value_tier.eq("High-Value Bargain")
+    bargains = value.sort_values(["bargain_tier", "value_score", "player_id"], ascending=[False, False, True]).head(5)
+
+    def pack(rows):
+        packed = json.loads(rows[fields].to_json(orient="records"))
+        for row in packed:
+            row["display_name"] = display_name(row["player_id"], row["full_name"], row.pop("name"))
+            row["season_war_series"] = json.loads(row.pop("season_war_json") or "[]")[-3:]
+        return packed
+
+    return {"top_war": pack(war), "bargains": pack(bargains)}
 
 
 def _is_spin(series):
-    return series.str.contains("spin", case=False, na=False)
+    return series.str.contains("spin|orthodox", case=False, na=False)
 
 
 def _roles(players):
@@ -142,6 +153,31 @@ def _roles(players):
         [allrounder, (bowl > bat) | ((bat + bowl == 0) & players.playing_role.str.lower().eq("bowler"))],
         ["All-Rounder", "Bowler"], default="Batter",
     )
+
+
+def _lineup_role(player):
+    role = player["primary_role"]
+    position = player["batting_position"]
+    # Workload-based WAR roles can label a bowling all-rounder a Bowler even
+    # when their recorded batting deployment makes them part of the depth.
+    if (role == "Bowler" and "allrounder" in str(player["playing_role"]).casefold()
+            and 1 <= position <= 8 and player["recent_batting_balls"] >= 60):
+        return "All-Rounder"
+    return role
+
+
+def _natural_batting_position(player):
+    role = _lineup_role(player)
+    slot = player["batting_position"]
+    if not pd.notna(slot) or slot < 1:
+        slot = 2 if player["archetype"] == "Powerplay Enforcer" else {"Batter": 5, "All-Rounder": 7, "Bowler": 11}[role]
+    return max(8, slot) if role == "Bowler" else slot
+
+
+def _sort_batting_order(players, rows):
+    return sorted(players, key=lambda pid: (
+        _lineup_role(rows[pid]) == "Bowler", _natural_batting_position(rows[pid]), -rows[pid]["recent_batting_war"],
+    ))
 
 
 def _with_role(frame, role):
@@ -160,9 +196,13 @@ def _qualified_active(frame):
 
 
 def _display_names(war):
-    war["display_name"] = war.player_id.map(DISPLAY_NAME_OVERRIDES).fillna(war.full_name).fillna(war.name)
-    used, names = set(), {}
+    war["display_name"] = [display_name(pid, full, name)
+                           for pid, full, name in zip(war.player_id, war.full_name, war.name)]
+    preferred_short = {"9418198b": "Prabhsimran"}
+    used, names = set(v.casefold() for v in preferred_short.values()), dict(preferred_short)
     for row in war.sort_values(["matches", "player_id"], ascending=[False, True]).itertuples():
+        if row.player_id in names:
+            continue
         parts = str(row.display_name or "").split() or [row.player_id]
         first, last = parts[0], parts[-1]
         if len(parts) == 1 or (first.isupper() and len(first) <= 3):
@@ -784,12 +824,13 @@ def _specialties(war):
     death = war.death_bowl_balls > 0.31 * (
         war.pp_bowl_balls + war.middle_bowl_all_balls + war.death_bowl_balls
     )
-    finisher = war.death_bat_balls > 0.43 * (war.pp_bat_balls + war.middle_bat_all_balls + war.death_bat_balls)
+    bat_balls = war.pp_bat_balls + war.middle_bat_all_balls + war.death_bat_balls
+    finisher = ~bowling_specialist & (war.death_bat_balls >= 30) & (war.death_bat_balls > 0.43 * bat_balls)
     return np.select(
         [bowling_specialist & _is_spin(war.bowling_type), bowling_specialist & death,
-         bowling_specialist & war.bowling_type.str.contains("Pace", na=False), finisher,
+         bowling_specialist & war.bowling_type.str.contains("Pace", na=False), bowling_specialist, finisher,
          war.pp_bat_balls > war.death_bat_balls, war.primary_role.eq("All-Rounder")],
-        ["Spin", "Death Bowler", "Pace", "Finisher", "Top Order", "Utility"], default="Middle Order",
+        ["Spin", "Death Bowler", "Pace", "Bowler", "Finisher", "Top Order", "Utility"], default="Middle Order",
     )
 
 
@@ -1010,6 +1051,8 @@ class IPLMoneyballModel:
         self.__dict__.pop("_scouting", None)
         self.__dict__.pop("_squads", None)
         self.__dict__.pop("_league_context", None)
+        self.__dict__.pop("_auction_reserve_ids", None)
+        self.__dict__.pop("_auction_pool_ids", None)
         self._aggregate_bundles.cache_clear()
         self.metrics = {
             "players": len(war), "recent_from": RECENT, "qualified_recent_balls": 150,
@@ -1049,16 +1092,6 @@ class IPLMoneyballModel:
             venue: [1.0] * len(SKILLS) for venue in load_matches(self.db_path).venue_canonical.dropna().unique()
             if venue not in venue_weights
         })
-        targets = self._scouting["target_pool"]
-        for domestic_only, col in ((False, "aggregate_bundles_json"), (True, "domestic_bundles_json")):
-            precomputed = []
-            for target, qualified in enumerate(targets):
-                bundles = self._aggregate_bundles(target, domestic_only) if qualified else []
-                precomputed.append(json.dumps([
-                    {**bundle, "players": [player["player_id"] for player in bundle["players"]]} for bundle in bundles
-                ], separators=(",", ":")))
-            war[col] = precomputed
-        self._aggregate_bundles.cache_clear()
         war.to_parquet(directory / "ipl_war.parquet", index=False)
         (directory / "ipl_moneyball_metrics.json").write_text(json.dumps(self.metrics, indent=2) + "\n", encoding="utf-8")
         return self.metrics
@@ -1069,8 +1102,7 @@ class IPLMoneyballModel:
         directory = Path(model_dir)
         model.db_path = Path(db_path)
         model.war = pd.read_parquet(directory / "ipl_war.parquet")
-        if "display_name" not in model.war:
-            _display_names(model.war)
+        _display_names(model.war)
         if "form_trend" not in model.war and "trajectory" in model.war:
             trend = model.war.trajectory.map({"Rising": "Hot", "Declining": "Cold"}).fillna("Steady")
             model.war["form_trend"] = model.war["trajectory"] = trend
@@ -1079,6 +1111,33 @@ class IPLMoneyballModel:
 
     def get_age_curves(self) -> dict:
         return deepcopy(self.metrics["age_curves"])
+
+    @cached_property
+    def _auction_reserve_ids(self) -> tuple[str, ...]:
+        rosters = load_rosters().values()
+        unavailable = set(retained_teams()) | retired_player_ids()
+        unavailable.update(roster_player_id(player) for roster in rosters for player in roster["released"])
+        reserve_count = sum(SQUAD_LIMIT - len(roster["retained"]) for roster in rosters)
+        eligible = self.war.loc[
+            self.war.last_season.ge(ACTIVE_FROM) & self.war.country.str.casefold().eq("india")
+            & ~self.war.player_id.isin(unavailable)
+        ].nlargest(reserve_count, "recent_war_per_season")
+        return tuple(eligible.player_id)
+
+    @cached_property
+    def _auction_pool_ids(self) -> frozenset[str]:
+        releases = {
+            roster_player_id(player) for roster in load_rosters().values() for player in roster["released"]
+        }
+        return frozenset(releases.union(self._auction_reserve_ids) - retired_player_ids())
+
+    def _availability_2027(self, player_id: str, last_season: int | None) -> dict:
+        team = retained_teams().get(player_id)
+        in_pool = player_id in self._auction_pool_ids
+        retired = player_id in retired_player_ids() or (
+            team is None and not in_pool and last_season is not None and last_season < RECENT
+        )
+        return {"retained_2027_team": team, "in_2027_auction_pool": in_pool, "is_retired_2027": retired}
 
     def get_war_leaderboard(self, role=None, nationality="all", sort="recent_fair_cr", active_since=RECENT,
                             min_balls=150, limit=100, stage: str | None = None, max_cr: float | None = None,
@@ -1124,8 +1183,11 @@ class IPLMoneyballModel:
             "display_name", "short_name", "age_phase", "form_trend", "war_lo", "war_hi",
         ) if column in frame and column not in columns)
         rows = json.loads(frame.head(max(0, limit))[columns].to_json(orient="records"))
+        keeper_overrides = retained_keeper_overrides()
         for row in rows:
-            row["is_keeper"] = "keeper" in (row.get("playing_role") or "").casefold()
+            row["is_keeper"] = keeper_overrides.get(row["player_id"], "keeper" in (row.get("playing_role") or "").casefold())
+            row.update(self._availability_2027(row["player_id"], row["last_season"]))
+            row["retired_2027"] = row["is_retired_2027"]
             if "season_war_json" in row:
                 row["season_war_series"] = json.loads(row.pop("season_war_json"))
             if "annual_forecast_json" in row:
@@ -1135,57 +1197,71 @@ class IPLMoneyballModel:
     def get_default_squads(self) -> dict[str, dict]:
         if "_squads" in vars(self):
             return deepcopy(self._squads)
-        matches = load_matches(self.db_path)
-        latest = int(matches.season.max())
-        current = matches[matches.season == latest]
-        teams = sorted(set(current.team1) | set(current.team2))
-        recent = matches[matches.season.between(max(latest - 1, ROSTER_START), latest)]
-        with connect(self.db_path) as con:
-            league_ids = set(p[0] for p in con.execute("SELECT match_id FROM match_stages WHERE NOT is_playoff").fetchall())
-        recent = recent[recent.match_id.isin(league_ids)]
-        appearances = _appearances(self.db_path, max(latest - 1, ROSTER_START))
-        last_team = (appearances.sort_values(["season", "date", "match_id"])
-                     .drop_duplicates("player_id", keep="last").set_index("player_id").team)
+        columns = ["player_id", "full_name", "display_name", "primary_role", "playing_role", "batting_position",
+                   "archetype", "recent_batting_balls", "recent_batting_war", "recent_bowling_balls"]
+        rows = self.war[columns].set_index("player_id").to_dict("index")
         squads = {}
-        for team in teams:
-            games = recent[(recent.team1 == team) | (recent.team2 == team)]
-            home = games.groupby("venue_canonical").agg(games=("match_id", "count"), latest=("season", "max"))
-            home = home.sort_values(["games", "latest"], ascending=False).index[0]
-            rows = appearances[(appearances.team == team) & (appearances.player_id.map(last_team) == team)].copy()
-            rows["appearance_weight"] = np.where(rows.season == latest, 1, 0.25)
-            rows["recent_bowl"] = rows.bowling_balls * rows.appearance_weight
-            rows = rows.groupby("player_id").agg(
-                appearances=("appearance_weight", "sum"), batting_entry=("batting_entry", "median"),
-                overs=("recent_bowl", "sum"),
-            ).join(self.war.set_index("player_id")[["full_name", "primary_role", "is_overseas", "recent_war_per_season"]])
-            rows["rated_bowler"] = rows.overs >= 24
-            rows["score"] = rows.appearances + rows.recent_war_per_season.clip(-2, 3) * .7
-            rows = rows.reset_index().sort_values(["score", "player_id"], ascending=[False, True])
-            selected = []
-            overseas = 0
-            # Start with five proven bowling options, then select the most-used eligible players.
-            for pool, size in ((rows[rows.rated_bowler], 5), (rows, 11)):
-                for row in pool.itertuples(index=False):
-                    if len(selected) >= size:
-                        break
-                    if row.player_id not in selected and (not row.is_overseas or overseas < 4):
-                        selected.append(row.player_id)
-                        overseas += int(row.is_overseas)
-            xi = rows.set_index("player_id").loc[selected].reset_index()
-            batters = xi.sort_values(["batting_entry", "score"], ascending=[True, False]).player_id.tolist()
-            bowlers = xi.sort_values("overs", ascending=False)
-            bowlers = bowlers.head(min(6, max(5, int(bowlers.rated_bowler.sum())))).player_id.tolist()
-            records = rows.set_index("player_id").loc[batters].reset_index()
-            squads[team] = {
+        for team, roster in load_rosters().items():
+            def lineup_player(player):
+                pid = roster_player_id(player)
+                row = rows.get(pid)
+                if row is None:
+                    role = player["role"]
+                    return {
+                        "player_id": pid, "full_name": player["name"], "display_name": player["name"],
+                        "role": "Batter" if role == "Wicketkeeper" else role,
+                        "natural_batting_position": player["natural_batting_position"],
+                        "is_keeper": role == "Wicketkeeper", "is_overseas": player["is_overseas"],
+                        "has_ipl_history": False,
+                    }
+                return {
+                    "player_id": pid, "full_name": row["display_name"], "display_name": row["display_name"],
+                    "role": _lineup_role(row), "natural_batting_position": round(_natural_batting_position(row)),
+                    "is_keeper": player.get("is_wicketkeeper", "keeper" in str(row["playing_role"]).casefold()),
+                    "is_overseas": player["is_overseas"], "has_ipl_history": True,
+                }
+
+            players = {roster_player_id(player): lineup_player(player) for player in roster["retained"]}
+            batters = _sort_batting_order(roster["xi_ids"], rows)
+            xi = [players[pid] for pid in batters]
+            bowlers = sorted(batters, key=lambda pid: -rows[pid]["recent_bowling_balls"])
+            bowlers = [pid for pid in bowlers if rows[pid]["recent_bowling_balls"] >= 24][:6]
+            reserves = [pid for pid in players if pid not in batters]
+            if (sum(row["is_overseas"] for row in xi) > PLAYING_XI_OVERSEAS_LIMIT or len(bowlers) < 5
+                    or not any(row["is_keeper"] for row in xi) or any(row["role"] == "Bowler" for row in xi[:7])):
+                raise ValueError(f"Illegal projected IPL 2027 XI for {team}")
+            home = roster["home_venue"]
+            squads[team] = roster_metadata(team) | {
                 "team": team, "home_venue": home, "venue_canonical": home, "xi_ids": batters,
-                "batting_order": batters, "bowling_options": bowlers,
-                "reserves": rows[~rows.player_id.isin(selected)].player_id.tolist(),
-                "key_xi": records[["player_id", "full_name", "primary_role"]].rename(
-                    columns={"primary_role": "role"}
-                ).to_dict("records"),
+                "batting_order": batters, "bowling_options": bowlers, "reserves": reserves,
+                "key_xi": xi, "reserve_players": [players[pid] for pid in reserves],
             }
         self._squads = squads
         return deepcopy(squads)
+
+    def get_current_squad(self, team: str) -> dict:
+        roster = self.get_default_squads().get(team)
+        if roster is None:
+            return {}
+        ids = roster["xi_ids"] + roster["reserves"]
+        fields = ["player_id", "full_name", "archetype", "recent_fair_cr", "projected_3yr_war", "last_season"]
+        stats = self.war.loc[self.war.player_id.isin(ids), fields]
+        stats_by_id = {row["player_id"]: row for row in json.loads(stats.to_json(orient="records"))}
+        charges = {roster_player_id(player): player["salary_cr"]
+                   for player in load_rosters()[team]["retained"]}
+        xi = set(roster["xi_ids"])
+        squad = [
+            player | {"full_name": player["display_name"], "archetype": None, "recent_fair_cr": None,
+                      "projected_3yr_war": None, "last_season": None}
+            | stats_by_id.get(player["player_id"], {}) | {
+                "squad_status": "XI" if player["player_id"] in xi else "Reserve", "primary_role": player["role"],
+                "captain": player["player_id"] == roster["captain_id"],
+                "retention_charge_cr": charges.get(player["player_id"]),
+            }
+            for player in roster["key_xi"] + roster["reserve_players"]
+        ]
+        squad.sort(key=lambda row: not row["captain"])
+        return roster_metadata(team) | {"season": SQUAD_SEASON, "current_squad": squad}
 
     @staticmethod
     def _squad_ratings(xi):
@@ -1232,12 +1308,23 @@ class IPLMoneyballModel:
             rate[:, axes] += (phase_skill[:, axes] - average[:, None]) / self.metrics["active_runs_per_win"]
         player_cols = list(SUMMARY_COLUMNS) + ["season_war_json", "annual_forecast_json"]
         public = json.loads(frame.reindex(columns=player_cols).to_json(orient="records"))
-        keepers = frame.playing_role.str.contains("keeper", case=False, na=False).to_numpy()
+        keeper_overrides = retained_keeper_overrides()
+        keepers = np.array([
+            keeper_overrides.get(pid, bool(keeper))
+            for pid, keeper in zip(frame.player_id, frame.playing_role.str.contains("keeper", case=False, na=False))
+        ], dtype=bool)
         for row, is_keeper in zip(public, keepers):
             row["is_keeper"] = bool(is_keeper)
+            row.update(self._availability_2027(row["player_id"], row["last_season"]))
+            row["retired_2027"] = row["is_retired_2027"]
+        available = np.array([
+            not row["is_retired_2027"] and (row["retained_2027_team"] is not None or row["in_2027_auction_pool"])
+            for row in public
+        ], dtype=bool)
         return {
             "ids": {player_id: i for i, player_id in enumerate(frame.player_id)},
-            "players": public, "active": qualified, "roles": roles, "dna": dna, "style": style, "spin": spin,
+            "players": public, "active": qualified, "available_2027": available,
+            "roles": roles, "dna": dna, "style": style, "spin": spin,
             "phase_skill": phase_skill, "twins_pool": candidates, "target_pool": active & (recent_balls >= 200),
             "price": frame.recent_fair_cr.to_numpy(), "overseas": frame.is_overseas.to_numpy(),
             "availability": returns, "keeper": keepers,
@@ -1304,16 +1391,18 @@ class IPLMoneyballModel:
         return np.sqrt(distance)
 
     @lru_cache(maxsize=256)
-    def _aggregate_bundles(self, target, domestic_only):
+    def _aggregate_bundles(self, target, domestic_only, max_cr=None):
         x = self._scouting
         target_price = x["price"][target]
         affordable = x["twins_pool"] & (x["price"] + FLOOR < target_price)
+        if max_cr is not None:
+            affordable &= x["price"] + FLOOR <= max_cr
         role = x["roles"][target]
         if role == "Bowler":
             affordable &= x["can_bowl"] & (x["spin"] == x["spin"][target])
         if domestic_only:
             affordable &= ~x["overseas"]
-        ids = np.flatnonzero(affordable)
+        ids = np.flatnonzero(affordable & x["available_2027"])
         capacity = x["phase_capacity"]
         rates = x["phase_war_rate"]
         demand = capacity[target].copy()
@@ -1342,6 +1431,8 @@ class IPLMoneyballModel:
             combinations = _bundle_combinations(len(pool), size)
             cost = prices[combinations].sum(axis=1)
             valid = cost < target_price - 1e-9
+            if max_cr is not None:
+                valid &= cost <= max_cr + 1e-9
             members, cost = combinations[valid], cost[valid]
             if len(members) == 0:
                 return []
@@ -1387,23 +1478,15 @@ class IPLMoneyballModel:
             if domestic is not None:
                 top.append(domestic)
             elif not any(item[1] for item in top):
-                domestic_bundles = self._aggregate_bundles(target, True)
+                domestic_bundles = self._aggregate_bundles(target, True, max_cr)
                 if domestic_bundles:
                     return [item[2] for item in top] + domestic_bundles[:1]
         return [item[2] for item in top]
 
-    def _bundle_results(self, target, domestic_only):
-        column = "domestic_bundles_json" if domestic_only else "aggregate_bundles_json"
-        if column not in self.war:
-            return deepcopy(self._aggregate_bundles(target, domestic_only))
-        bundles = json.loads(self.war[column].iat[target])
-        ids = self._scouting["ids"]
-        for bundle in bundles:
-            bundle["players"] = [self._scouting_player(ids[pid]) for pid in bundle["players"]]
-        return bundles
-
     def get_statistical_twins(self, player_id: str, limit: int = 5, cheaper_only: bool = False,
-                              domestic_only: bool = False) -> dict:
+                              domestic_only: bool = False, max_cr: float | None = None) -> dict:
+        if max_cr is not None and (not np.isfinite(max_cr) or max_cr < 0):
+            raise ValueError("max_cr must be a finite nonnegative price")
         x = self._scouting
         if player_id not in x["ids"]:
             raise KeyError(f"Unknown player ID '{player_id}'")
@@ -1419,11 +1502,11 @@ class IPLMoneyballModel:
             compatible &= x["spin"] == x["spin"][target]
         compatible[target] = False
         pool = np.flatnonzero(compatible)
-        bundles = self._bundle_results(target, domestic_only)
+        bundles = deepcopy(self._aggregate_bundles(target, domestic_only, max_cr))
         result["aggregate_bundles"] = bundles
         domestic_bundle = next((bundle for bundle in bundles if bundle["overseas_added"] == 0), None)
         if domestic_bundle is None and not domestic_only:
-            domestic_bundle = next(iter(self._bundle_results(target, True)), None)
+            domestic_bundle = next(iter(deepcopy(self._aggregate_bundles(target, True, max_cr))), None)
         if domestic_bundle is not None:
             result["domestic_aggregate_bundle"] = domestic_bundle
         if not len(pool):
@@ -1436,6 +1519,8 @@ class IPLMoneyballModel:
         savings = prices[target] - prices
         if domestic_only:
             compatible &= ~x["overseas"]
+        if max_cr is not None:
+            compatible &= prices <= max_cr
         cheaper = compatible & (savings > 0)
         similar_cheaper = cheaper & (similarity >= .55)
         target_war = x["war"][target]
@@ -1475,87 +1560,114 @@ class IPLMoneyballModel:
         )
         return result
 
-    def get_auction_pool(self, limit: int = 80) -> dict:
-        """Build compact auction sets and franchise starting positions."""
-        from api.teams import SHORT_NAMES, TEAM_COLORS
+    def get_auction_pool(self, limit: int = 100) -> dict:
+        """Serve official starting squads and a playable pre-auction release pool."""
+        from api.teams import TEAM_COLORS
 
         x = self._scouting
-        purse = 120.0
-        squads = self.metrics.get("roster_baselines")
-        venues = self.metrics.get("roster_home_venues")
-        if squads is None or venues is None:
-            defaults = self.get_default_squads()
-            squads = {team: squad["xi_ids"] for team, squad in defaults.items()}
-            venues = {team: squad["home_venue"] for team, squad in defaults.items()}
+        batting = self.war.set_index("player_id")[
+            ["primary_role", "playing_role", "batting_position", "archetype", "recent_batting_balls", "recent_batting_war"]
+        ].to_dict("index")
 
-        def player(index):
+        def player(record):
+            pid = roster_player_id(record)
+            index = x["ids"].get(pid)
+            if index is None:
+                role = record["role"]
+                primary_role = "Batter" if role == "Wicketkeeper" else role
+                return {
+                    "player_id": pid, "display_name": record["name"], "short_name": record["name"],
+                    "country": record["country"], "is_overseas": record["is_overseas"],
+                    "primary_role": primary_role, "has_ipl_history": False, "lineup_role": primary_role,
+                    "natural_batting_position": record["natural_batting_position"], "recent_batting_war": 0.0,
+                    "archetype": primary_role, "age": None, "age_phase": None, "form_trend": None,
+                    "projected_3yr_war": 0.0, "is_keeper": role == "Wicketkeeper",
+                    "fair_cr": FLOOR, "win_now_cr": FLOOR, "recent_war": 0.0,
+                    "bowling_overs_cap": 4 if role in {"Bowler", "All-Rounder"} else 0,
+                    "dna": dict.fromkeys(SKILLS, 0.0),
+                }
             row = x["players"][index]
-            fields = ("player_id", "display_name", "short_name", "country", "is_overseas", "primary_role",
+            fields = ("player_id", "display_name", "short_name", "country", "primary_role",
                       "archetype", "age", "age_phase", "form_trend", "projected_3yr_war", "is_keeper")
             return {field: row[field] for field in fields} | {
+                "has_ipl_history": True, "is_overseas": record["is_overseas"],
+                "lineup_role": _lineup_role(batting[pid]),
+                "natural_batting_position": float(_natural_batting_position(batting[pid])),
+                "recent_batting_war": float(batting[pid]["recent_batting_war"]),
+                "is_keeper": record.get("is_wicketkeeper", row["is_keeper"]),
                 "fair_cr": row["recent_fair_cr"], "win_now_cr": row["win_now_fair_cr"],
                 "recent_war": row["recent_war_per_season"], "bowling_overs_cap": 4 if x["can_bowl"][index] else 0,
                 "dna": dict(zip(SKILLS, x["dna"][index].tolist())),
             }
 
-        franchises, retained = [], set()
-        for team, ids in squads.items():
-            ranked = sorted((x["ids"][pid] for pid in ids),
-                            key=lambda i: (-x["price"][i], x["players"][i]["player_id"]))
-            core = ranked[:4]
-            retained.update(core)
-            retained_core = [player(i) | {"retention_charge_cr": round(float(min(x["price"][i], 18)), 2)}
-                             for i in core]
-            venue = venues[team]
+        franchises, releases = [], []
+        squads = self.get_default_squads()
+        for team, roster in load_rosters().items():
+            metadata = roster_metadata(team)
+            core = [player(record) | {"retention_charge_cr": record["salary_cr"]} for record in roster["retained"]]
+            releases.extend(player(record) | {"released_by": team} for record in roster["released"]
+                            if roster_player_id(record) in self._auction_pool_ids)
+            ids = [x["ids"][row["player_id"]] for row in core if row["has_ipl_history"]]
+            venue = roster["home_venue"]
             league = self._league_context(venue)
-            ratings = _phase_ratings(x["weighted_skill"][core].sum(axis=0), x["balls"][core].sum(axis=0))
+            ratings = _phase_ratings(x["weighted_skill"][ids].sum(axis=0), x["balls"][ids].sum(axis=0))
             gaps = np.maximum(np.median(league["ratings"], axis=0) - ratings, 0)
             weights = 1 + 5 * gaps * league["weights"]
-            short_name = SHORT_NAMES[team]
-            franchises.append({
+            short_name = roster["short_name"]
+            franchises.append(metadata | {
                 "team": team, "short_name": short_name, "home_venue": venue, "color": TEAM_COLORS[short_name],
-                "retained_core": retained_core,
-                "remaining_purse_cr": round(purse - sum(row["retention_charge_cr"] for row in retained_core), 2),
-                "overseas_count": int(x["overseas"][core].sum()),
+                "retained_core": core, "key_xi_ids": squads[team]["xi_ids"],
+                "remaining_purse_cr": metadata["purse_remaining_cr"],
+                "cap_adjustment_cr": roster["cap_adjustment_cr"],
+                "overseas_count": SQUAD_OVERSEAS_LIMIT - metadata["overseas_slots_remaining"],
                 "gap_weights": dict(zip(SKILLS, (weights / weights.mean()).round(4).tolist())),
             })
 
-        eligible = (i for i in np.flatnonzero(x["active"]) if i not in retained)
-        ranked = sorted(eligible, key=lambda i: (-x["price"][i], x["players"][i]["player_id"]))
-        marquee, prospects = ranked[:8], ranked[8:]
-        batters = [i for i in prospects if x["roles"][i] == "Batter"]
-        sets = (
-            ("Marquee", marquee),
-            ("Powerplay Batters", [i for i in batters if x["style"][i, 0] >= .40][:12]),
-            ("Middle & Finishers", [i for i in batters if x["style"][i, 0] < .40][:14]),
-            ("Fast Bowlers", [i for i in prospects if x["roles"][i] == "Bowler" and not x["spin"][i]][:14]),
-            ("Spinners", [i for i in prospects if x["roles"][i] == "Bowler" and x["spin"][i]][:12]),
-            ("All-Rounders", [i for i in prospects if x["roles"][i] == "All-Rounder"][:12]),
-        )
+        marquee = {
+            "Travis Head", "Trent Boult", "Mitchell Starc", "Matheesha Pathirana", "Deepak Chahar", "Lockie Ferguson",
+            "Shimron Hetmyer", "Wanindu Hasaranga", "Anrich Nortje", "Abishek Porel", "Nitish Rana", "Jacob Bethell",
+        }
+
+        def set_name(lot):
+            if lot["display_name"] in marquee:
+                return "Marquee"
+            index = x["ids"].get(lot["player_id"])
+            if lot["primary_role"] == "Bowler":
+                return "Spinners" if index is not None and x["spin"][index] else "Fast Bowlers"
+            if lot["primary_role"] == "All-Rounder":
+                return "All-Rounders"
+            return "Powerplay Batters" if index is not None and x["style"][index, 0] >= .40 else "Middle & Finishers"
+
+        sets = ("Marquee", "Powerplay Batters", "Middle & Finishers", "Fast Bowlers", "Spinners", "All-Rounders")
         lots = []
-        for set_name, indexes in sets:
-            for index in indexes:
-                lot = player(index)
-                price = lot["fair_cr"]
-                base = next(bid for bid in (2.0, 1.5, 1.0, .75, .5, FLOOR)
-                            if bid <= max(FLOOR, price * .40))
-                lots.append(lot | {"set_name": set_name, "base_price_cr": base})
+        for lot in releases:
+            base = next(bid for bid in (2.0, 1.5, 1.0, .75, .5, FLOOR) if bid <= max(FLOOR, lot["fair_cr"] * .40))
+            lots.append(lot | {"set_name": set_name(lot), "base_price_cr": base})
+        lots.sort(key=lambda lot: (sets.index(lot["set_name"]), -lot["fair_cr"], lot["player_id"]))
+
+        # Domestic reserves and domestic releases at the price floor cover every
+        # league-wide vacancy even when teams spend all of their bidding headroom.
+        reserve_lots = [player({"player_id": pid, "is_overseas": False}) | {
+            "set_name": "Reserve Players", "base_price_cr": FLOOR, "released_by": None,
+        } for pid in self._auction_reserve_ids]
         return {
-            "purse_cr": purse, "xi_target_cr": 95.0, "overseas_limit": 4, "squad_target": 15,
+            "squad_season": SQUAD_SEASON, "roster_context": AUCTION_CONTEXT, "purse_cr": SALARY_CAP_CR,
+            "xi_target_cr": 95.0, "overseas_limit": PLAYING_XI_OVERSEAS_LIMIT,
+            "squad_overseas_limit": SQUAD_OVERSEAS_LIMIT, "squad_target": SQUAD_LIMIT, "reserve_price_cr": FLOOR,
             "increment_ladder": [{"up_to_cr": ceiling, "increment_cr": step}
                                  for ceiling, step in ((1, .05), (2, .10), (5, .20), (None, .25))],
-            "franchises": franchises, "lots": lots[:max(0, limit)],
+            "franchises": franchises, "lots": lots[:max(0, limit)], "reserve_lots": reserve_lots,
         }
 
     @cached_property
     def _league_context(self):
         return lru_cache(maxsize=32)(self._build_league_context)
 
-    def _build_league_context(self, venue):
+    def _build_league_context(self, venue, baseline_xis=()):
         x = self._scouting
-        squads = self.metrics.get("roster_baselines")
-        if squads is None:
-            squads = {team: squad["xi_ids"] for team, squad in self.get_default_squads().items()}
+        squads = dict(baseline_xis) if baseline_xis else {
+            team: squad["xi_ids"] for team, squad in self.get_default_squads().items()
+        }
         teams = list(squads)
         indexes = np.array([[x["ids"][i] for i in squads[team]] for team in teams])
         war = x["war"][indexes].sum(axis=1)
@@ -1577,9 +1689,30 @@ class IPLMoneyballModel:
         # WAR drives the matchup. Phase coverage adds a bounded venue-specific adjustment.
         return 0.24 * (war + 0.85 * np.sum(ratings.clip(-0.30, 0.30) * weights, axis=-1))
 
+    @staticmethod
+    def _replacement_fit(scouting, index, constraints):
+        row = scouting["players"][index]
+        nationality = constraints.get("nationality")
+        if nationality and row["is_overseas"] != (nationality == "overseas"):
+            return None
+        role, specialty = constraints.get("role"), constraints.get("specialty")
+        actual_role = row["primary_role"]
+        if role and actual_role != role and not (specialty and role == "Bowler" and actual_role == "All-Rounder"):
+            return None
+        if not specialty:
+            return (0, 0.0)
+        phase = {"powerplay": 0, "middle": 1, "death": 2}[specialty]
+        bowling = role == "Bowler" or (role != "Batter" and actual_role != "Batter")
+        share = scouting["style"][index, phase + (6 if bowling else 0)]
+        if specialty == "death" and bowling:
+            specialist = row["archetype"] == "Death Specialist" or row["specialty"] == "Death Bowler"
+            strong_dna = share >= 0.25 and scouting["dna"][index, 5] >= 75
+            return (int(specialist), share) if specialist or strong_dna else None
+        return (0, share) if share >= 0.30 else None
+
     def evaluate_roster(self, team_name: str, xi_ids: list[str], venue_canonical: str,
                         cap_cr: float = 120.0, swap_slot_player_id: str | None = None, limit: int = 8,
-                        impact_sub_id: str | None = None) -> dict:
+                        impact_sub_id: str | None = None, *, baseline_xis=(), replacement: dict | None = None) -> dict:
         from api.teams import ABBREVIATIONS
 
         if len(xi_ids) > 11 or len(set(xi_ids)) != len(xi_ids):
@@ -1608,9 +1741,21 @@ class IPLMoneyballModel:
                 slot = low_war[np.argmax(x["price"][low_war])]
             else:
                 slot = indexes[np.argmin(x["war"][indexes])]
-            swap_slot_player_id = x["players"][slot]["player_id"]
+        impact_slot = slot
+        matches_target = True
+        if replacement:
+            named_slot = x["ids"].get(replacement.get("remove_player_id"))
+            has_profile = any(replacement.get(key) for key in ("nationality", "role", "specialty"))
+            if named_slot is not None and named_slot in indexes:
+                slot = named_slot
+            elif has_profile or replacement.get("remove_player_id"):
+                matching = [(fit, i) for i in indexes if has_profile
+                            if (fit := self._replacement_fit(x, i, replacement)) is not None]
+                matches_target = bool(matching)
+                slot = max(matching, key=lambda match: match[0])[1] if matches_target else None
+        swap_slot_player_id = x["players"][slot]["player_id"] if slot is not None else None
         retained = indexes if slot is None else indexes[indexes != slot]
-        post_sub = indexes if sub is None else np.append(retained, sub)
+        post_sub = indexes if sub is None else np.append(indexes[indexes != impact_slot] if impact_slot is not None else indexes, sub)
         sub_overseas = int(sub is not None and x["overseas"][sub])
 
         def lineup_validity(starting_xi, finishing_xi):
@@ -1631,7 +1776,7 @@ class IPLMoneyballModel:
         venue = next((v for v in self.metrics["venue_weights"] if v.casefold() == venue_canonical.strip().casefold()), None)
         if venue is None:
             raise ValueError(f"Unknown ground '{venue_canonical}'")
-        league = self._league_context(venue)
+        league = self._league_context(venue, baseline_xis)
         team_key = team_name.strip().casefold()
         team_key = ABBREVIATIONS.get(team_key, team_key).casefold()
         team = next((t for t in league["teams"] if t.casefold() == team_key), None)
@@ -1666,20 +1811,32 @@ class IPLMoneyballModel:
         projected_title = title(projected_wins)
         baseline_playoff, baseline_title = playoff(baseline_wins), title(baseline_wins)
         net_prices = x["price"] - (x["price"][slot] if slot is not None else 0)
-        eligible = x["active"].copy()
+        eligible = x["active"] & x["available_2027"]
         eligible[indexes] = False
         if sub is not None:
             eligible[sub] = False
         candidates = np.flatnonzero(eligible)
+        if replacement:
+            price_key = "win_now_fair_cr" if replacement.get("lens") == "1yr" else "recent_fair_cr"
+            max_cr = replacement.get("max_cr")
+            candidates = np.array([
+                i for i in candidates if matches_target and self._replacement_fit(x, i, replacement) is not None
+                and (max_cr is None or (x["players"][i][price_key] is not None and x["players"][i][price_key] <= max_cr))
+            ], dtype=int)
         swapped_xis = np.column_stack((np.broadcast_to(retained, (len(candidates), len(retained))), candidates))
         if sub is None:
             swapped_post_sub = swapped_xis
-        elif slot is None:
-            swapped_post_sub = np.column_stack((swapped_xis, np.full(len(candidates), sub)))
-        else:
+        elif slot is not None and slot == impact_slot:
             swapped_post_sub = np.broadcast_to(post_sub, (len(candidates), len(post_sub)))
+        else:
+            finishing = post_sub[post_sub != slot] if slot is not None else post_sub
+            swapped_post_sub = np.column_stack((np.broadcast_to(finishing, (len(candidates), len(finishing))), candidates))
         swapped_validity = lineup_validity(swapped_xis, swapped_post_sub)
         valid_swaps = swapped_validity["cap_compliant"] & swapped_validity["overseas_compliant"]
+        # An Impact Sub can strengthen the bowling attack, but keep the starting XI's existing options up to five.
+        starting_bowling_floor = min(5, int(x["can_bowl"][indexes].sum()))
+        valid_swaps &= x["can_bowl"][swapped_xis].sum(axis=-1) >= starting_bowling_floor
+        valid_swaps &= swapped_validity["bowling_options_count"] >= min(5, validity["bowling_options_count"])
         removing_only_keeper = slot is not None and x["keeper"][slot] and not x["keeper"][retained].any()
         repairs = np.zeros(len(candidates), dtype=int)
         for flag, required in (("has_keeper", validity["has_keeper"] or removing_only_keeper),
@@ -1706,10 +1863,21 @@ class IPLMoneyballModel:
         for j in np.lexsort((-priority, -repairs))[:limit]:
             i = candidates[j]
             row = x["players"][i]
-            strongest = int(gap_improvement[j].argmax())
-            fit = (f"Improves {FIT_NAMES[strongest]} at this venue." if gap_improvement[j, strongest] > 0
-                   else f"Adds {row['specialty'].lower()} coverage.")
-            swaps.append({key: row[key] for key in (*SUMMARY_COLUMNS, "is_keeper")} | {
+            phase_shares = x["style"][i, [0, 1, 2, 6, 7, 8]]
+            eligible = (phase_shares >= 0.18) & (x["weighted_skill"][i] > 0)
+            if row["primary_role"] == "Bowler":
+                eligible[:3] = False
+            elif row["primary_role"] == "Batter":
+                eligible[3:] = False
+            gains = np.where(eligible, gap_improvement[j], 0.0)
+            own_gains = np.where(eligible, np.maximum((new_ratings[j] - ratings) * weights, 0.0), 0.0)
+            if gains.max() > 0:
+                fit = f"Improves {FIT_NAMES[int(gains.argmax())]} at this venue."
+            elif own_gains.max() > 0:
+                fit = f"Improves {FIT_NAMES[int(own_gains.argmax())]} at this venue."
+            else:
+                fit = f"Adds {row['specialty'].lower()} coverage."
+            swaps.append({key: row[key] for key in (*SUMMARY_COLUMNS, "is_keeper", *AVAILABILITY_COLUMNS)} | {
                 "marginal_wins_added": round(float(marginal[j]), 4),
                 "projected_wins_if_swapped": round(float(new_wins[j]), 4),
                 "playoff_prob_delta_if_swapped": round(float(new_playoff[j] - projected_playoff), 4)
@@ -1786,6 +1954,8 @@ class IPLMoneyballModel:
         available = players[
             (players.last_season >= RECENT) & (players.recent_balls > 0)
             & (players.recent_fair_cr <= budget_cr) & ~players.index.isin(current_xi_ids)
+            & players.index.isin(set(retained_teams()) | self._auction_pool_ids)
+            & ~players.index.isin(retired_player_ids())
         ]
         if not allowed_overseas:
             available = available[~available.is_overseas]
@@ -1794,19 +1964,33 @@ class IPLMoneyballModel:
         for candidate in available.itertuples():
             fits = np.array([getattr(candidate, key) for key in SKILLS])
             balls = np.array([getattr(candidate, f"{key}_balls") for key in SKILLS])
+            shares = np.array([getattr(candidate, key) for key in (
+                "bat_pp_share", "bat_middle_share", "bat_death_share",
+                "bowl_pp_share", "bowl_middle_share", "bowl_death_share",
+            )])
+            eligible = (shares >= 0.18) & (fits > 0) & (balls > 0)
+            if candidate.primary_role == "Bowler":
+                eligible[:3] = False
+            elif candidate.primary_role == "Batter":
+                eligible[3:] = False
             remaining_strength = np.maximum(shortages[order], 0)
             contributions = np.maximum(fits[order] - ratings[order], 0) * (balls[order] / (balls[order] + 100))
             bonuses = 12 * contributions * remaining_strength
-            fit_index = int(order[np.argmax(bonuses)]) if bonuses.any() else int(np.argmax(
-                np.abs(fits) * balls / (balls + 100)
-            ))
+            eligible_bonuses = np.where(eligible[order], bonuses, 0.0)
+            own_strength = np.where(eligible, fits * balls / (balls + 100), 0.0)
             marginal = float(candidate.recent_war_per_season + min(.75, bonuses.sum()))
             price = float(candidate.recent_fair_cr)
-            reason = (f"{candidate.full_name} adds {FIT_NAMES[fit_index]} at this venue."
-                      if bonuses.any() else f"{candidate.full_name} offers {candidate.specialty.lower()} depth "
-                      "based on recent IPL performance.")
+            label = display_name(candidate.Index, candidate.full_name, candidate.name)
+            if eligible_bonuses.max() > 0:
+                reason = f"{label} adds {FIT_NAMES[int(order[np.argmax(eligible_bonuses)])]} at this venue."
+            elif own_strength.max() > 0:
+                reason = f"{label} adds {FIT_NAMES[int(np.argmax(own_strength))]} at this venue."
+            else:
+                reason = (f"{label} offers {candidate.specialty.lower()} depth "
+                          "based on recent IPL performance.")
             candidates.append({
                 "player_id": candidate.Index, "full_name": candidate.full_name, "country": candidate.country,
+                **self._availability_2027(candidate.Index, candidate.last_season),
                 "primary_role": candidate.primary_role, "specialty": candidate.specialty,
                 "is_overseas": bool(candidate.is_overseas), "marginal_wins_added": round(marginal, 4),
                 "recent_war_per_season": round(candidate.recent_war_per_season, 4), "fair_auction_cr": price,

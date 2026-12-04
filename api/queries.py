@@ -19,7 +19,11 @@ from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from typing import Any
 
+from models.common import IMPACT_SUB_START
+from models.player_names import display_name, match_award_display_name
+
 from .db import query, query_one, rnd
+from .peer_baselines import profile_peer_baselines
 
 BOWLING_TYPES = [
     "Right-arm Pace",
@@ -185,9 +189,17 @@ class AggSpec:
     player_id: str | None = None  # restrict to one batter (batting) / bowler (bowling)
     opponent_id: str | None = None  # restrict to one bowler (batting) / batter (bowling)
     bowler_credit_only: bool = False
+    include_total: bool = False
 
 
-def batting_sql(spec: AggSpec, *, filter_role: str = "batting") -> tuple[str, list[Any]]:
+def _group_players(dim_names: list[str], include_total: bool) -> str:
+    if include_total and dim_names:
+        columns = ", ".join(["player_id", *dim_names])
+        return f"GROUP BY GROUPING SETS (({columns}), (player_id))"
+    return "GROUP BY ALL"
+
+
+def batting_sql(spec: AggSpec, *, filter_role: str = "batting", source: str = "deliveries") -> tuple[str, list[Any]]:
     """Batting aggregate per (player_id, *dims) with derived rates."""
     where, params = spec.filters.where(role=filter_role)
     # Narrowing `f` to the player's own rows up front keeps it small; the
@@ -201,6 +213,7 @@ def batting_sql(spec: AggSpec, *, filter_role: str = "batting") -> tuple[str, li
     dim_sel = "".join(f", {d.expr} AS {d.alias}" for d in spec.dims)
     dim_names = [d.alias for d in spec.dims]
     join_cols = ", ".join(["player_id", *dim_names])
+    group = _group_players(dim_names, spec.include_total)
     b_where, b_params = [], []
     if spec.player_id:
         b_where.append("batter_id = ?")
@@ -223,12 +236,16 @@ def batting_sql(spec: AggSpec, *, filter_role: str = "batting") -> tuple[str, li
             o_params.append(spec.player_id)
         outs_cte = f""",
         o AS (SELECT player_out_id AS player_id{dim_sel}, count(*) AS outs
-              FROM f WHERE {' AND '.join(o_where)} GROUP BY ALL)"""
+              FROM f WHERE {' AND '.join(o_where)} {group})"""
         b_params += o_params
         outs_col = "coalesce(o.outs, 0)"
-        join = f" LEFT JOIN o USING ({join_cols})"
+        if spec.include_total and dim_names:
+            matching = " AND ".join(f"b.{dim} IS NOT DISTINCT FROM o.{dim}" for dim in dim_names)
+            join = f" LEFT JOIN o ON b.player_id = o.player_id AND {matching}"
+        else:
+            join = f" LEFT JOIN o USING ({join_cols})"
     sql = f"""
-    WITH f AS NOT MATERIALIZED (SELECT * FROM deliveries WHERE {where}),
+    WITH f AS NOT MATERIALIZED (SELECT * FROM {source} WHERE {where}),
     b AS (
         SELECT batter_id AS player_id{dim_sel},
                count(DISTINCT match_id) AS innings,
@@ -238,7 +255,7 @@ def batting_sql(spec: AggSpec, *, filter_role: str = "batting") -> tuple[str, li
                sum(CAST(is_six AS INT)) AS sixes,
                sum(CAST(is_batter_ball AND runs_batter = 0 AS INT)) AS dots,
                sum(CAST(is_bowler_wicket AND player_out_id = batter_id AS INT)) AS credited_outs
-        FROM f{b_clause} GROUP BY ALL
+        FROM f{b_clause} {group}
     ){outs_cte}
     SELECT b.player_id{''.join(f', b.{n}' for n in dim_names)},
            b.innings, b.runs, b.balls, {outs_col} AS dismissals, b.fours, b.sixes, b.dots,
@@ -252,11 +269,12 @@ def batting_sql(spec: AggSpec, *, filter_role: str = "batting") -> tuple[str, li
     return sql, params + b_params
 
 
-def bowling_sql(spec: AggSpec) -> tuple[str, list[Any]]:
+def bowling_sql(spec: AggSpec, *, source: str = "deliveries") -> tuple[str, list[Any]]:
     """Bowling aggregate per (player_id, *dims) with derived rates."""
     where, params = spec.filters.where(role="bowling")
     dim_sel = "".join(f", {d.expr} AS {d.alias}" for d in spec.dims)
     dim_names = [d.alias for d in spec.dims]
+    group = _group_players(dim_names, spec.include_total)
     w, p = [], []
     if spec.player_id:
         w.append("bowler_id = ?")
@@ -266,7 +284,7 @@ def bowling_sql(spec: AggSpec) -> tuple[str, list[Any]]:
         p.append(spec.opponent_id)
     clause = (" WHERE " + " AND ".join(w)) if w else ""
     sql = f"""
-    WITH f AS NOT MATERIALIZED (SELECT * FROM deliveries WHERE {where}),
+    WITH f AS NOT MATERIALIZED (SELECT * FROM {source} WHERE {where}),
     a AS (
         SELECT bowler_id AS player_id{dim_sel},
                count(DISTINCT match_id) AS innings,
@@ -276,7 +294,7 @@ def bowling_sql(spec: AggSpec) -> tuple[str, list[Any]]:
                sum(CAST(is_four AS INT)) AS fours,
                sum(CAST(is_six AS INT)) AS sixes,
                sum(CAST(is_legal_ball AND runs_batter = 0 AS INT)) AS dots
-        FROM f{clause} GROUP BY ALL
+        FROM f{clause} {group}
     )
     SELECT a.player_id{''.join(f', a.{n}' for n in dim_names)},
            a.innings, a.balls,
@@ -349,6 +367,7 @@ def leaderboard(role: str, sort: str | None, min_balls: int, filters: Filters, l
     for i, r in enumerate(rows, 1):
         r.pop("total", None)
         r["rank"] = i
+        r["display_name"] = display_name(r["player_id"], r["full_name"], r["name"])
         if "overs" in r:
             r["overs"] = rnd(r["overs"], 1)
     return {
@@ -366,7 +385,10 @@ def leaderboard(role: str, sort: str | None, min_balls: int, filters: Filters, l
 
 
 def player_meta(player_id: str) -> dict[str, Any] | None:
-    return query_one("SELECT * FROM players WHERE player_id = ?", [player_id])
+    player = query_one("SELECT * FROM players WHERE player_id = ?", [player_id])
+    if player is not None:
+        player["display_name"] = display_name(player_id, player["full_name"], player["name"])
+    return player
 
 
 def _batting_summary(pid: str, f: Filters) -> dict[str, Any] | None:
@@ -449,6 +471,8 @@ def _top_matchups(pid: str, f: Filters, limit: int = 10) -> dict[str, list[dict[
         r["role"] = "batting"
         r["batter_id"] = pid
         r["opponent_id"], r["opponent_name"] = r["bowler_id"], r["bowler_name"]
+        r["display_name"] = display_name(r["bowler_id"], r["bowler_name"], r["bowler_short_name"])
+        r["opponent_display_name"] = r["display_name"]
     bowled_sql, bowled_params = batting_sql(
         AggSpec(filters=f, dims=[Dim("bowler_id", "bowler_id")], bowler_credit_only=True, opponent_id=pid),
         filter_role="bowling",
@@ -464,6 +488,8 @@ def _top_matchups(pid: str, f: Filters, limit: int = 10) -> dict[str, list[dict[
         r.pop("player_id", None)
         r["role"] = "bowling"
         r["opponent_id"], r["opponent_name"] = r["batter_id"], r["batter_name"]
+        r["display_name"] = display_name(r["batter_id"], r["batter_name"], r["batter_short_name"])
+        r["opponent_display_name"] = r["display_name"]
     for r in faced:
         r.pop("player_id", None)
     return {"bowlers_faced": faced, "batters_bowled_to": bowled}
@@ -493,10 +519,21 @@ def player_profile(player_id: str, f: Filters) -> dict[str, Any] | None:
         "by_phase": lambda: _split(player_id, f.without("phase"), [Dim("phase", "phase")], ("batting", "bowling")),
         "by_season": lambda: _season_trend(player_id, f.without("season_from", "season_to")),
         "top_matchups": lambda: _top_matchups(player_id, f),
+        "peer_baselines": lambda: profile_peer_baselines(player_id, f),
     }
     futures = {k: _POOL.submit(fn) for k, fn in jobs.items()}
     res = {k: fut.result() for k, fut in futures.items()}
     phase_order = {p: i for i, p in enumerate(PHASES)}
+    peers = res["peer_baselines"]
+    for split, field in (("by_bowling_type", "bowling_type"), ("by_phase", "phase"), ("by_innings", "innings_num")):
+        for row in res[split]:
+            row.update(peers[split].get((row["role"], row[field]), {}))
+    for row in res["by_season"]:
+        season = row["season"]
+        for role, key, hazard in (("batting", "league_sr", "peer_bpd"), ("bowling", "league_econ", "peer_bpw")):
+            peer = peers["by_season"].get((role, season), {})
+            row.update({field: peer[field] for field in (key, hazard) if field in peer})
+    by_category = {label: values for (role, label), values in peers["by_bowling_category"].items() if role == "batting"}
     res["by_phase"].sort(key=lambda r: (r["role"], phase_order.get(r["phase"], 9)))
     res["by_innings"].sort(key=lambda r: (r["role"], r["innings_num"]))
     return {
@@ -504,14 +541,14 @@ def player_profile(player_id: str, f: Filters) -> dict[str, Any] | None:
         "filters": f.as_dict(),
         "batting_summary": {"overall": res["bat_overall"], "filtered": res["bat_filtered"]},
         "bowling_summary": {"overall": res["bowl_overall"], "filtered": res["bowl_filtered"]},
-        "splits": {k: res[k] for k in ("by_ground", "by_bowling_type", "by_innings", "by_phase", "by_season", "top_matchups")},
+        "splits": {k: res[k] for k in ("by_ground", "by_bowling_type", "by_innings", "by_phase", "by_season", "top_matchups")}
+        | {"bowling_category_peers": by_category},
     }
 
 
 # --------------------------------------------------------------------------- grounds
 
 
-IMPACT_SUB_START = 2023
 GROUND_SEASONS = "season >= coalesce(?, season) AND season <= coalesce(?, season)"
 
 
@@ -570,6 +607,55 @@ def _select_ground_scoring(
             if (start is None or season >= start) and (end is None or season <= end)]
 
 
+@lru_cache(maxsize=1)
+def _ground_style_cells() -> list[dict[str, Any]]:
+    return query(f"""
+        WITH cells AS (
+            SELECT venue_canonical, season, phase, bowling_category,
+                   count(*) FILTER (WHERE is_legal_ball) AS balls, sum({RUNS_CONCEDED}) AS runs,
+                   count(*) FILTER (WHERE is_bowler_wicket) AS wickets,
+                   count(DISTINCT match_id) FILTER (WHERE is_legal_ball) AS matches
+            FROM deliveries WHERE {STD} AND bowling_category IN ('Spin', 'Pace')
+            GROUP BY ALL
+        )
+        SELECT *, sum(balls) OVER cell - balls AS away_balls,
+                  sum(runs) OVER cell - runs AS away_runs,
+                  sum(matches) OVER cell - matches AS away_matches
+        FROM cells WINDOW cell AS (PARTITION BY season, phase, bowling_category)
+    """)
+
+
+def _ground_style_profiles(start: int | None, end: int | None):
+    raw: dict[str, dict] = {}
+    cells: dict[str, dict] = {}
+    for row in _ground_style_cells():
+        season = row["season"]
+        if (start is not None and season < start) or (end is not None and season > end):
+            continue
+        venue, style = row["venue_canonical"], row["bowling_category"]
+        totals = raw.setdefault(venue, {}).setdefault(style, {"balls": 0, "runs": 0, "wickets": 0})
+        for key in totals:
+            totals[key] += row[key]
+        if row["matches"] >= 2 and row["away_matches"] >= 2:
+            cells.setdefault(venue, {}).setdefault((season, row["phase"]), {})[style] = row
+
+    changes = {}
+    for venue, venue_cells in cells.items():
+        weight_sum = shift_sum = 0.0
+        for pair in venue_cells.values():
+            if len(pair) != 2:
+                continue
+            spin, pace = pair["Spin"], pair["Pace"]
+            weight = 1 / (1 / spin["balls"] + 1 / pace["balls"])
+            here = spin["runs"] / spin["balls"] - pace["runs"] / pace["balls"]
+            away = spin["away_runs"] / spin["away_balls"] - pace["away_runs"] / pace["away_balls"]
+            weight_sum += weight
+            shift_sum += weight * (here - away)
+        if weight_sum:
+            changes[venue] = rnd(6 * shift_sum / weight_sum)
+    return raw, changes
+
+
 @lru_cache(maxsize=32)
 def grounds_list(
     era: str = "all", season_from: int | None = None, season_to: int | None = None,
@@ -591,22 +677,11 @@ def grounds_list(
         """,
         [start, end],
     )
-    cat = query(
-        f"""
-        SELECT venue_canonical, bowling_category,
-               sum(CAST(is_legal_ball AS INT)) AS balls, sum({RUNS_CONCEDED}) AS runs,
-               sum(CAST(is_bowler_wicket AS INT)) AS wickets
-        FROM deliveries WHERE {STD} AND {GROUND_SEASONS} AND bowling_category IN ('Pace', 'Spin')
-        GROUP BY ALL
-        """,
-        [start, end],
-    )
-    by_venue: dict[str, dict[str, dict[str, Any]]] = {}
-    for r in cat:
-        by_venue.setdefault(r["venue_canonical"], {})[r["bowling_category"]] = r
+    by_venue, style_changes = _ground_style_profiles(start, end)
     scoring, _ = _ground_season_scoring()
     for v in venues:
         v.update(_pace_spin_fields(by_venue.get(v["venue_canonical"], {})))
+        v["spin_vs_pace_did_rpo"] = style_changes.get(v["venue_canonical"])
         seasons = scoring.get(v["venue_canonical"], {})
         rates = _ground_rates(_select_ground_scoring(seasons, start, end))
         recent = _ground_rates(_select_ground_scoring(seasons, IMPACT_SUB_START, 2026))
@@ -770,6 +845,8 @@ def ground_detail(venue: str, era: str = "all") -> dict[str, Any] | None:
             WHERE t.balls >= ? ORDER BY t.wickets DESC, t.economy ASC LIMIT 10""",
         wparams + [min_balls],
     )
+    for r in top_batters + top_bowlers:
+        r["display_name"] = display_name(r["player_id"], r["full_name"], r["name"])
     for r in top_bowlers:
         r["overs"] = rnd(r["overs"], 1)
     return {
@@ -858,6 +935,7 @@ def _all_matches() -> list[dict[str, Any]]:
         """
     )
     for r in rows:
+        r["player_of_match"] = r["player_of_match_display_name"] = match_award_display_name(r["player_of_match"])
         score = None
         if r["result_type"] == "tie" or r["is_super_over"]:
             score = 0.0

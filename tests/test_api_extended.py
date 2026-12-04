@@ -152,6 +152,13 @@ def test_compare_batters(client):
     assert {"season", "runs", "strike_rate", "wickets", "economy"} <= set(kohli["by_season"][0])
 
 
+def test_compare_returns_broadcast_names(client):
+    body = get_ok(client, "/api/players/compare", ids="b4b99816,6c19c6e5,f29185a1")
+    jaiswal = body["players"][1]["player"]
+    assert jaiswal["full_name"] == "Yashasvi Bhupendra Kumar Jaiswal"
+    assert jaiswal["display_name"] == "Yashasvi Jaiswal"
+
+
 def test_compare_bowlers(client):
     body = get_ok(client, "/api/players/compare", ids=f"{BUMRAH},{NARINE},{RASHID}", role="bowling")
     assert body["role"] == "bowling"
@@ -172,7 +179,8 @@ def test_compare_respects_filters(client):
     for a, b in zip(full["players"], death["players"]):
         assert b["batting_summary"]["balls"] < a["batting_summary"]["balls"]
         assert min(s["season"] for s in b["by_season"]) >= 2016
-        assert a["dna"] == b["dna"]  # DNA is career-wide by design
+        assert a["dna"] != b["dna"]
+        assert b["dna_balls"] == b["batting_summary"]["balls"]
 
 
 @models_trained

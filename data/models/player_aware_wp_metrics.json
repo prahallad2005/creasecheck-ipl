@@ -34,20 +34,20 @@
   "context_only": {
     "innings1_auc": 0.728591,
     "innings1_brier": 0.211462,
-    "innings2_auc": 0.920006,
-    "innings2_brier": 0.121498
+    "innings2_auc": 0.919849,
+    "innings2_brier": 0.127665
   },
   "player_aware": {
     "innings1_auc": 0.727351,
     "innings1_brier": 0.212478,
-    "innings2_auc": 0.921389,
-    "innings2_brier": 0.116635
+    "innings2_auc": 0.921543,
+    "innings2_brier": 0.119408
   },
   "auc_delta_inn1": -0.00124,
   "brier_delta_inn1": 0.001016,
-  "auc_delta_inn2": 0.001383,
-  "brier_delta_inn2": -0.004863,
-  "residual_fit_seconds": 1.018,
+  "auc_delta_inn2": 0.001694,
+  "brier_delta_inn2": -0.008256,
+  "residual_fit_seconds": 0.977,
   "final_model_fit_seasons": [
     2008,
     2009,

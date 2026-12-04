@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+from collections import Counter
+from functools import lru_cache
 from typing import Any
 
-from .db import query, query_one
+from models.player_names import display_name, match_award_display_name, match_award_search_aliases
+
+from .db import MODEL_DIR, query, query_one, read_json, scalar_list
 from .queries import OUT_ANY, STD, Filters, stage_predicate
+from .teams import ABBREVIATIONS
 
 MATCH_FROM = "FROM matches m LEFT JOIN match_stages s USING (match_id)"
 MATCH_FIELDS = """
@@ -18,25 +23,33 @@ MATCH_FIELDS = """
 
 def archive(
     *, season: int | None = None, season_from: int | None = None, season_to: int | None = None,
-    team: str | None = None, ground: str | None = None, stage: str | None = None,
+    team: str | None = None, opponent: str | None = None, ground: str | None = None, stage: str | None = None,
     search: str | None = None, limit: int = 40, offset: int = 0,
 ) -> dict[str, Any]:
-    filters = Filters.build(season_from=season_from, season_to=season_to, team=team, ground=ground, stage=stage)
+    filters = Filters.build(season_from=season_from, season_to=season_to, team=team, opposition=opponent,
+                            ground=ground, stage=stage)
+    team = ABBREVIATIONS.get(filters.team.casefold(), filters.team) if filters.team else None
+    opponent = ABBREVIATIONS.get(filters.opposition.casefold(), filters.opposition) if filters.opposition else None
     clauses, params = [], []
     for condition, value in (
         ("m.season = ?", season), ("m.season >= ?", filters.season_from), ("m.season <= ?", filters.season_to),
         ("lower(m.venue_canonical) = lower(?)", filters.ground),
-        ("lower(?) IN (lower(m.team1), lower(m.team2))", filters.team),
+        ("lower(?) IN (lower(m.team1), lower(m.team2))", team),
+        ("lower(?) IN (lower(m.team1), lower(m.team2))", opponent),
     ):
         if value is not None:
             clauses.append(condition)
             params.append(value)
     if filters.stage:
         clauses.append(stage_predicate("m.match_id", filters.stage))
+    if team and opponent and team.casefold() == opponent.casefold():
+        clauses.append("false")
     if search and search.strip():
-        clauses.append("""contains(lower(concat_ws(' ', m.team1, m.team2, m.venue_canonical,
-                             m.venue_raw, m.city, m.player_of_match, m.date::VARCHAR)), ?)""")
-        params.append(search.strip().lower())
+        needle = search.strip().casefold()
+        clauses.append("""(contains(lower(concat_ws(' ', m.team1, m.team2, m.venue_canonical,
+                             m.venue_raw, m.city, m.player_of_match, m.date::VARCHAR)), ?)
+                           OR list_has_any(regexp_split_to_array(lower(trim(m.player_of_match)), ' *, *'), ?))""")
+        params.extend((needle, match_award_search_aliases(needle)))
     where = "WHERE " + " AND ".join(clauses) if clauses else ""
     total = query_one(f"SELECT count(*) AS total FROM matches m {where}", params)["total"]
     limit = max(1, min(limit, 100))
@@ -44,6 +57,8 @@ def archive(
         SELECT {MATCH_FIELDS} {MATCH_FROM} {where}
         ORDER BY m.date DESC, m.match_id DESC LIMIT ? OFFSET ?
     """, [*params, limit, offset])
+    for match in matches:
+        match["player_of_match"] = match["player_of_match_display_name"] = match_award_display_name(match["player_of_match"])
     return {"total": total, "offset": offset, "limit": limit, "matches": matches}
 
 
@@ -59,6 +74,122 @@ def _result_text(match: dict[str, Any]) -> str:
         unit = result[:-1] if margin == 1 else result
         return f"{winner} won by {margin} {unit}"
     return f"{winner} won" if winner else "Result unavailable"
+
+
+def _season_players(season: int, team: str, *, bowlers_only: bool = False) -> list[str]:
+    appearances = "SELECT match_id, bowler_id AS player_id FROM deliveries WHERE season = ? AND bowling_team = ?"
+    params = [season, team]
+    if not bowlers_only:
+        appearances += """
+            UNION ALL SELECT match_id, batter_id FROM deliveries WHERE season = ? AND batting_team = ?
+            UNION ALL SELECT match_id, non_striker_id FROM deliveries WHERE season = ? AND batting_team = ?
+        """
+        params *= 3
+    return scalar_list(f"""
+        SELECT player_id FROM ({appearances})
+        WHERE player_id IS NOT NULL GROUP BY player_id
+        ORDER BY count(DISTINCT match_id) DESC, count(*) DESC, player_id
+    """, params)
+
+
+@lru_cache(maxsize=1)
+def _bundled_lineups() -> dict[str, dict[str, list[str]]]:
+    source = MODEL_DIR / "ipl_match_lineups.json"
+    return read_json(source)["matches"] if source.is_file() else {}
+
+
+def _recorded_lineup(match_id: str) -> list[dict[str, str]]:
+    if query_one("SELECT 1 FROM information_schema.tables WHERE table_name = 'match_lineups'"):
+        return query("SELECT team, player_id FROM match_lineups WHERE match_id = ? ORDER BY position", [match_id])
+    return [dict(team=team, player_id=pid) for team, ids in _bundled_lineups().get(match_id, {}).items() for pid in ids]
+
+
+def war_room_state(match_id: str, innings: int, over: int) -> dict[str, Any] | None:
+    over_start = over - 1
+    balls = query(f"""
+        SELECT innings, over_num, is_legal_ball, batter_id, batter, non_striker_id, non_striker,
+               bowler_id, bowler, player_out_id, player_out, wicket_kind, batting_team, bowling_team,
+               team_runs_before, team_wickets_before, target_runs
+        FROM deliveries WHERE match_id = ? AND {STD} ORDER BY innings, over_num, ball_in_over
+    """, [match_id])
+    current = [ball for ball in balls if ball["innings"] == innings]
+    first = next((ball for ball in current if ball["over_num"] == over_start), None)
+    if first is None:
+        return None
+    match = query_one("SELECT * FROM matches WHERE match_id = ?", [match_id])
+    if match is None:
+        return None
+    batting, bowling = first["batting_team"], first["bowling_team"]
+    season = match["season"]
+    striker, partner, actual = first["batter_id"], first["non_striker_id"], first["bowler_id"]
+    prior = [ball for ball in current if ball["over_num"] < over_start]
+    previous = next((ball["bowler_id"] for ball in reversed(prior) if ball["over_num"] == over_start - 1), None)
+    used = Counter(ball["bowler_id"] for ball in prior if ball["is_legal_ball"])
+    legal_balls_bowled = used.total()
+    remaining = max(0, 120 - legal_balls_bowled)
+    dismissed = list(dict.fromkeys(ball["player_out_id"] for ball in prior
+                                   if ball["player_out_id"] and ball["wicket_kind"] not in ("retired hurt", "retired not out")))
+
+    # The lineup keeps named players who did not bat or bowl, including replacements.
+    lineup = {batting: {}, bowling: {}}
+    for player in _recorded_lineup(match_id):
+        if player["team"] in lineup:
+            lineup[player["team"]][player["player_id"]] = None
+
+    labels = {}
+    batted = {batting: {}, bowling: {}}
+    bowled = {batting: {}, bowling: {}}
+    for ball in balls:
+        for role in ("batter", "non_striker", "bowler", "player_out"):
+            pid = ball[f"{role}_id"]
+            if not pid:
+                continue
+            labels[pid] = ball[role]
+            if role == "bowler":
+                bowled[ball["bowling_team"]][pid] = None
+            else:
+                batted[ball["batting_team"]][pid] = None
+
+    batting_participants = list(batted[batting] | lineup[batting] | bowled[batting])
+    batting_xi = batting_participants
+    if len(batting_xi) < 11:
+        batting_xi = list(dict.fromkeys(batting_xi + _season_players(season, batting)))
+    batting_xi = batting_xi[:max(11, len(batted[batting]))]
+    bowling_xi = list(lineup[bowling] | batted[bowling] | bowled[bowling])
+    attack = list(bowled[bowling])
+    if len(attack) < 5:
+        attack = list(dict.fromkeys(attack + _season_players(season, bowling, bowlers_only=True)))[:5]
+    bowlers = []
+    for pid in attack:
+        quota = max(0, 4 - used[pid] // 6)
+        overs_left = min(quota, (remaining + 5) // 6)
+        reason = "4-over quota complete" if not quota else "Bowled previous over" if pid == previous else None
+        bowlers.append(dict(player_id=pid, legal_balls_used=used[pid], overs_left=overs_left,
+                            eligible_this_over=overs_left > 0 and reason is None, ineligible_reason=reason))
+
+    ids = set([striker, partner, actual, *dismissed, *batting_xi, *batting_participants, *bowling_xi, *attack])
+    if previous:
+        ids.add(previous)
+    names = {row["player_id"]: row for row in query(
+        "SELECT player_id, full_name, name FROM players WHERE player_id IN (SELECT unnest(?))", [list(ids)])}
+    players = {pid: {"display_name": display_name(pid, names.get(pid, {}).get("full_name"),
+                                                 labels.get(pid) or names.get(pid, {}).get("name"))} for pid in ids}
+    runs, wickets = first["team_runs_before"], first["team_wickets_before"]
+    target = first["target_runs"] if innings == 2 else None
+    unavailable = ("No legal balls remaining" if not remaining else "All out" if wickets >= 10
+                   else "Target already reached" if target is not None and runs >= target else None)
+    result = _result_text(match)
+    if match["is_super_over"] and match["winner"]:
+        result = f"Match tied — {match['winner']} won the Super Over"
+    return dict(match_id=match_id, innings=innings, over=over, over_start=over_start, runs=runs, wickets=wickets,
+                target=target, legal_balls_bowled=legal_balls_bowled, legal_balls_remaining=remaining,
+                venue_canonical=match["venue_canonical"], season=season, date=match["date"],
+                batting_team=batting, bowling_team=bowling, real_result_summary=result, striker_id=striker,
+                non_striker_id=partner, dismissed_ids=dismissed, batting_xi=batting_xi, bowling_xi=bowling_xi,
+                batting_match_player_ids=batting_participants,
+                available_batter_ids=[pid for pid in batting_xi if pid not in {striker, partner, *dismissed}],
+                previous_over_bowler_id=previous, actual_over_bowler_id=actual, bowlers=bowlers, players=players,
+                simulation_supported=unavailable is None, simulation_unavailable_reason=unavailable)
 
 
 REGULATION = f"WITH d AS (SELECT * FROM deliveries WHERE match_id = ? AND {STD})"
@@ -110,7 +241,9 @@ BATTING = f"""
            round(100.0 * b.dots / nullif(b.balls, 0), 2) AS dot_pct, coalesce(b.dots, 0) AS dots,
            NOT coalesce(o.is_out, false) AS not_out,
            CASE WHEN o.is_out OR o.position >= a.last_seen THEN o.wicket_kind END AS wicket_kind,
+           CASE WHEN o.is_bowler_wicket THEN o.bowler_id END AS dismissal_bowler_id,
            CASE WHEN o.is_bowler_wicket THEN coalesce(bp.full_name, o.bowler) END AS bowler_name,
+           CASE WHEN o.is_bowler_wicket THEN o.bowler END AS bowler_scorecard_name,
            a.entry_order[1] + 1 AS entry_over
     FROM participants a LEFT JOIN batting b USING (innings, player_id)
     LEFT JOIN dismissal o USING (innings, player_id)
@@ -150,7 +283,9 @@ FALL_OF_WICKETS = f"""
            team_runs_before + runs_total AS score,
            over_num || '.' || (legal_ball_num - 6 * over_num) AS over,
            player_out_id AS batter_id, coalesce(p.full_name, player_out) AS batter_name,
-           wicket_kind, CASE WHEN is_bowler_wicket THEN coalesce(bp.full_name, bowler) END AS bowler_name
+           wicket_kind, CASE WHEN is_bowler_wicket THEN d.bowler_id END AS dismissal_bowler_id,
+           CASE WHEN is_bowler_wicket THEN coalesce(bp.full_name, bowler) END AS bowler_name,
+           player_out AS batter_scorecard_name, CASE WHEN is_bowler_wicket THEN bowler END AS bowler_scorecard_name
     FROM d LEFT JOIN players p ON p.player_id = d.player_out_id
     LEFT JOIN players bp ON bp.player_id = d.bowler_id
     WHERE {OUT_ANY} ORDER BY d.innings, wicket_num
@@ -169,6 +304,7 @@ PARTNERSHIPS = """
     )
     SELECT s.innings AS innings_num, wicket_num, batter1_id, coalesce(p1.full_name, batter1) AS batter1_name,
            batter2_id, coalesce(p2.full_name, batter2) AS batter2_name, runs, balls,
+           batter1 AS batter1_scorecard_name, batter2 AS batter2_scorecard_name,
            round(6.0 * runs / nullif(balls, 0), 2) AS run_rate, start_score, end_score
     FROM stands s LEFT JOIN players p1 ON p1.player_id = s.batter1_id
     LEFT JOIN players p2 ON p2.player_id = s.batter2_id ORDER BY s.innings, wicket_num
@@ -178,16 +314,19 @@ OVERS = f"""
     , per_over AS (
         SELECT d.innings, over_num + 1 AS over, sum(runs_total) AS runs,
                count(*) FILTER (WHERE is_legal_ball) AS balls, count(*) FILTER (WHERE {OUT_ANY}) AS wickets,
+               first(team_runs_before ORDER BY ball_in_over) AS runs_before,
+               first(team_wickets_before ORDER BY ball_in_over) AS wickets_before,
                first(bowler_id ORDER BY ball_in_over) AS bowler_id,
                first(bowler ORDER BY ball_in_over) AS bowler,
+               coalesce(list(player_out_id ORDER BY ball_in_over) FILTER (WHERE {OUT_ANY}), []) AS wicket_batter_ids,
                coalesce(list(coalesce(p.full_name, player_out) ORDER BY ball_in_over)
                         FILTER (WHERE {OUT_ANY}), []) AS wicket_batters
         FROM d LEFT JOIN players p ON p.player_id = d.player_out_id GROUP BY d.innings, over_num
     )
     SELECT innings AS innings_num, over, runs, sum(runs) OVER overs AS cumulative_runs,
-           wickets, sum(wickets) OVER overs AS cumulative_wickets,
+           wickets, runs_before, wickets_before, sum(wickets) OVER overs AS cumulative_wickets,
            round(6.0 * sum(runs) OVER overs / nullif(sum(balls) OVER overs, 0), 2) AS run_rate,
-           bowler_id, coalesce(p.full_name, bowler) AS bowler_name, wicket_batters
+           bowler_id, coalesce(p.full_name, bowler) AS bowler_name, wicket_batters, wicket_batter_ids
     FROM per_over LEFT JOIN players p ON p.player_id = per_over.bowler_id
     WINDOW overs AS (PARTITION BY innings ORDER BY over ROWS UNBOUNDED PRECEDING)
     ORDER BY innings, over
@@ -242,6 +381,7 @@ def scorecard(match_id: str) -> dict[str, Any] | None:
     if match is None:
         return None
     match["result_text"] = _result_text(match)
+    match["player_of_match"] = match["player_of_match_display_name"] = match_award_display_name(match["player_of_match"])
     innings = query(f"{REGULATION} {TOTALS}", [match_id])
     innings_by_number = {row["innings_num"]: row for row in innings}
     sections = {
@@ -262,8 +402,25 @@ def scorecard(match_id: str) -> dict[str, Any] | None:
     for name, sql in sections.items():
         for row in query(f"{REGULATION} {sql}", [match_id]):
             number = row.pop("innings_num")
+            if name in ("batting", "bowling"):
+                row["display_name"] = display_name(row["player_id"], row["full_name"], row["name"])
+            if name in ("batting", "fall_of_wickets"):
+                bowler_id = row.pop("dismissal_bowler_id")
+                bowler_label = row.pop("bowler_scorecard_name")
+                if row["bowler_name"]:
+                    row["bowler_name"] = display_name(bowler_id, row["bowler_name"], bowler_label)
             if name == "batting":
                 row["dismissal_text"] = _dismissal_text(row)
+            if name == "fall_of_wickets":
+                row["batter_name"] = display_name(row["batter_id"], row["batter_name"], row.pop("batter_scorecard_name"))
+            if name == "partnerships":
+                for batter in ("batter1", "batter2"):
+                    row[f"{batter}_name"] = display_name(row[f"{batter}_id"], row[f"{batter}_name"],
+                                                         row.pop(f"{batter}_scorecard_name"))
+            if name == "overs_summary":
+                row["bowler_name"] = display_name(row["bowler_id"], row["bowler_name"])
+                row["wicket_batters"] = [display_name(pid, label)
+                                         for pid, label in zip(row.pop("wicket_batter_ids"), row["wicket_batters"])]
             if name in ("bowling", "phases"):
                 row["overs"] = _overs(row["legal_balls"])
             innings_by_number[number][name].append(row)

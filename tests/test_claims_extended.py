@@ -25,6 +25,107 @@ def cv():
     return ClaimVerifier(DEFAULT_DB, DEFAULT_MODEL_DIR)
 
 
+@pytest.mark.parametrize("match_id,innings,entries", [
+    ("1529276", 2, {"fffa744b": 3, "271f83cd": 4}),
+    ("734043", 1, {"4ec07775": 6, "271f83cd": 7}),
+])
+def test_two_end_batting_order_matches_scorecard(cv, match_id, innings, entries):
+    from api.match_center import scorecard
+
+    innings_card = next(row for row in scorecard(match_id)["innings"] if row["innings_num"] == innings)
+    scorecard_order = {batter["player_id"]: i for i, batter in enumerate(innings_card["batting"], 1)}
+    assert {pid: scorecard_order[pid] for pid in entries} == entries
+    for frame in (cv.bat, cv.bowl):
+        assert frame.bat_pos.dtype == "int8" and str(frame.order_bracket.dtype) == "category"
+        balls = frame[(frame.match_id == match_id) & (frame.innings == innings)]
+        assert not balls.empty
+        for pid, pos in entries.items():
+            rows = balls[balls.batter_id == pid]
+            assert rows.bat_pos.unique().tolist() == [pos]
+            assert rows.order_bracket.unique().tolist() == ["Top 1-3" if pos <= 3 else "Middle 4-6" if pos <= 6 else "Lower 7+"]
+    assert cv.bowl.over_num.dtype == "int8"
+
+
+@pytest.mark.parametrize("claim,allowed,sr,par,bpd,peer_bpd", [
+    ("Suryakumar Yadav dominates spin", {"PARTIALLY TRUE"}, 134.1, 130.6, 35.9, 22.45),
+    ("Heinrich Klaasen destroys spin", {"CONFIRMED"}, 174.7, 137.7, 35.9, 20.8),
+    ("AB de Villiers dominates spin", {"CONFIRMED", "PARTIALLY TRUE"}, 131.2, 121.8, 27.4, 24.4),
+    ("Andre Russell dominates spin", {"CONFIRMED", "PARTIALLY TRUE"}, 150.7, 117.0, 21.8, 19.1),
+    ("Virat Kohli struggles against left-arm spin in the middle overs", {"PARTIALLY TRUE"}, 114.5, 132.2, 65.9, 22.9),
+])
+def test_dominance_and_struggle_weigh_scoring_and_survival(cv, claim, allowed, sr, par, bpd, peer_bpd):
+    result = cv.verify_claim(claim)
+    primary, context = result["comparison_lenses"]
+    assert result["verdict"] in allowed
+    assert result["comparator_label"] == primary["label"] == "Matched IPL peers"
+    assert primary["is_verdict_basis"] and not context["is_verdict_basis"]
+    assert primary["primary"] == result["primary_metric"]
+    assert primary["primary"]["actual"] == pytest.approx(sr, abs=0.1)
+    assert primary["primary"]["baseline"] == pytest.approx(par, abs=0.1)
+    assert primary["secondary"]["actual"] == pytest.approx(bpd, abs=0.1)
+    assert primary["secondary"]["baseline"] == pytest.approx(peer_bpd, abs=0.1)
+    assert primary["covered_n"] == result["statistics"]["covered_n"] <= primary["total_n"]
+    cells = result["context_breakdown"]["cells"]
+    assert sum(row["sample"] for row in cells) == primary["covered_n"]
+    assert all(row["small_sample"] == (row["sample"] < 60 or row["dismissals"] < 5) for row in cells)
+    if claim.startswith("Suryakumar"):
+        assert "60% longer" in result["verdict_line"] and "+8.5 SR" in result["verdict_line"]
+        assert result["context_breakdown"]["subtype_chips"]
+        assert len({bar["baseline"] for bar in result["comparison_chart"]}) > 1
+    if claim.startswith("Heinrich"):
+        assert f'{primary["secondary"]["relative_delta_pct"]}% longer' in result["verdict_line"]
+
+
+@pytest.mark.parametrize("claim,own_label", [
+    ("MS Dhoni slows down against spin", "His record vs pace"),
+    ("Virat Kohli is a better batter when chasing", "Own record batting first"),
+    ("Virat Kohli is better against pace than spin", "His record vs spin"),
+])
+def test_explicit_self_comparisons_test_the_player_split(cv, claim, own_label):
+    r = cv.verify_claim(claim)
+    basis, peers = r["comparison_lenses"]
+    assert r["comparator_label"] == basis["label"] == own_label
+    assert basis["is_verdict_basis"] and not peers["is_verdict_basis"]
+    assert peers["label"] == "Matched IPL peers"
+    if claim.startswith("MS Dhoni"):
+        assert r["verdict"] == "CONFIRMED"
+
+
+def test_narine_powerplay_hitter_uses_batting(cv):
+    r = cv.verify_claim("Sunil Narine is a powerplay hitter")
+    assert r["parsed_intent"]["entities"]["role"] == "batting"
+    assert r["parsed_intent"]["claim_type"] == "player_in_phase"
+    assert r["primary_metric"]["label"] == "Strike Rate"
+    assert r["context_breakdown"]["cells"]
+    assert r["verdict"] == "PARTIALLY TRUE"
+    for text in (r["headline"], r["verdict_line"]):
+        assert "170.1" in text and "out every 14 balls vs 25" in text
+    basis, other_phases = r["comparison_lenses"]
+    assert basis["sample"] == 690 and other_phases["sample"] == 438
+    assert "comparable batting position" in other_phases["note"]
+    assert basis["secondary_p_value"] < 0.05
+    rank = next(metric for metric in r["secondary_metrics"] if metric["label"] == "Rank")
+    assert (rank["actual"], rank["baseline"]) == (3, 83)
+
+
+@pytest.mark.parametrize("style,expected,balls", [
+    ("left-arm spin", "Left-arm Spin", 791),
+    ("left-arm spinner", "Left-arm Spin", 791),
+    ("left-arm spinners", "Left-arm Spin", 791),
+    ("left arm spin", "Left-arm Spin", 791),
+    ("left-arm orthodox", "Left-arm Orthodox", 677),
+    ("slow left-arm", "Left-arm Orthodox", 677),
+    ("SLA", "Left-arm Orthodox", 677),
+    ("left-arm wrist-spin", "Left-arm Wrist-spin", 114),
+    ("chinaman", "Left-arm Wrist-spin", 114),
+])
+def test_left_arm_spin_group_and_specific_styles(cv, style, expected, balls):
+    result = cv.verify_claim(f"Virat Kohli struggles against {style} in the middle overs")
+    assert result["parsed_intent"]["entities"]["bowling_type"] == expected
+    assert result["statistics"]["sample_size"] == balls
+    assert "matched IPL peers" in result["explanation"]
+
+
 def _check_schema(r):
     for k in ("claim", "parsed_intent", "verdict", "confidence", "headline", "explanation", "primary_metric",
               "secondary_metrics", "statistics", "comparison_chart", "chart_metric_label"):
@@ -144,7 +245,8 @@ class TestPlayoffs:
         labels = [b["label"] for b in r["comparison_chart"]]
         assert labels[:2] == ["Playoffs", "League stage (same seasons)"]
         assert r["statistics"]["sample_unit"] == "balls"
-        assert r["statistics"]["sample_size"] >= 300
+        assert r["statistics"]["total_n"] >= 300
+        assert 250 <= r["statistics"]["covered_n"] < r["statistics"]["total_n"]
 
     def test_bowler_uses_economy(self, cv):
         r = cv.verify_claim("Jasprit Bumrah delivers in the playoffs")
@@ -400,9 +502,8 @@ class TestLeftRightPartnership:
         assert r["parsed_intent"]["hypothesis"] == "positive"
         pm = r["primary_metric"]
         assert pm["label"] == "Strike Rate" and pm["actual"] > pm["baseline"]
-        # a real gap (p < 0.05), but of a few percent: under the 5% floor that a CONFIRMED needs
-        assert r["statistics"]["p_value"] < 0.05
-        assert r["verdict"] in ("CONFIRMED", "PARTIALLY TRUE")
+        assert pm["delta"] / pm["baseline"] < 0.05
+        assert r["verdict"] == "PARTIALLY TRUE"
         # a bowling filter with no phase: the chart splits the claim by phase
         assert [b["label"] for b in r["comparison_chart"]] == ["Powerplay", "Middle", "Death"]
         labels = {m["label"] for m in r["secondary_metrics"]}
@@ -423,13 +524,17 @@ class TestLeftRightPartnership:
         assert [k for k, v in chart.items() if v] == ["Leg-spin"]
 
     def test_actual_strike_rate_matches_raw_deliveries(self, cv):
-        """The left-right number is the plain strike rate of those balls, recomputed here from the tables."""
+        """The left-right number uses only balls with comparable same-hand observations."""
         from models.common import load_deliveries, load_players
         d = load_deliveries(DEFAULT_DB)
         hand = load_players(DEFAULT_DB).set_index("player_id")["batting_hand"]
         d = d[d.is_batter_ball & (d.phase == "Middle") & (d.bowling_type == "Leg-spin")]
         ns = d.non_striker_id.map(hand)
-        lr = d[d.batter_hand.isin(HANDS) & ns.isin(HANDS) & (d.batter_hand != ns)]
+        known = d.batter_hand.isin(HANDS) & ns.isin(HANDS)
+        lr, same = d[known & (d.batter_hand != ns)], d[known & (d.batter_hand == ns)]
+        keys = ["phase", "season", "batter_hand", "bowling_type"]
+        matches = same.groupby(keys, observed=True).match_id.nunique()
+        lr = lr.join(matches[matches >= 2].rename("reference_matches"), on=keys, how="inner")
         r = cv.verify_claim("Left-right pairs disrupt leg-spin in the middle overs")
         assert r["statistics"]["sample_size"] == len(lr)
         assert r["primary_metric"]["actual"] == round(100 * lr.runs_batter.mean(), 1)
@@ -467,7 +572,8 @@ class TestLeftRightPartnership:
     def test_baseline_is_matched_on_striker_hand(self, cv):
         r = cv.verify_claim("Left-right partnerships make no difference")
         raw = next(m for m in r["secondary_metrics"] if m["label"] == "Strike Rate, unmatched")
-        assert raw["actual"] == r["primary_metric"]["actual"]
+        assert raw["actual"] != r["primary_metric"]["actual"]
+        assert r["statistics"]["covered_n"] < r["statistics"]["total_n"]
         assert raw["baseline"] != r["primary_metric"]["baseline"]
         assert "striker's own hand" in r["explanation"]
 

@@ -6,6 +6,8 @@ import csv
 from io import StringIO
 from typing import Any
 
+from models.player_names import display_name
+
 from .db import query, query_one
 from .queries import OUT_ANY, BadRequest, Filters, normalize_choice
 
@@ -24,9 +26,9 @@ DIMENSIONS = {
 }
 METRICS = {
     "batting": ("matches", "innings", "runs", "balls", "dismissals", "not_outs", "average",
-                "strike_rate", "fours", "sixes", "fifties", "hundreds", "high_score", "boundary_pct", "dot_pct"),
+                "strike_rate", "fours", "sixes", "fifties", "hundreds", "high_score", "boundaries", "boundary_pct", "dot_pct"),
     "bowling": ("matches", "innings", "balls", "overs", "maidens", "runs_conceded", "wickets", "economy",
-                "average", "strike_rate", "three_w", "four_w", "best_figures", "dot_pct", "boundary_pct"),
+                "average", "strike_rate", "three_w", "four_w", "best_figures", "boundaries", "dot_pct", "boundary_pct"),
     "partnerships": ("innings", "runs", "balls", "run_rate", "fours", "sixes", "fifty_plus",
                      "hundred_plus", "highest", "dot_pct", "boundary_pct"),
     "team": ("matches", "innings", "wins", "win_pct", "runs", "balls", "wickets", "avg_total",
@@ -99,6 +101,7 @@ AGGREGATES = {
         coalesce(sum(fours), 0) AS fours, coalesce(sum(sixes), 0) AS sixes,
         count(*) FILTER (WHERE u.runs BETWEEN 50 AND 99) AS fifties,
         count(*) FILTER (WHERE u.runs >= 100) AS hundreds, max(u.runs) AS high_score,
+        coalesce(sum(fours + sixes), 0) AS boundaries,
         round(100.0 * sum(fours + sixes) / nullif(sum(balls), 0), 2) AS boundary_pct,
         round(100.0 * sum(dots) / nullif(sum(balls), 0), 2) AS dot_pct
     """,
@@ -112,6 +115,7 @@ AGGREGATES = {
         count(*) FILTER (WHERE u.wickets >= 3) AS three_w,
         count(*) FILTER (WHERE u.wickets >= 4) AS four_w,
         first(u.wickets || '/' || u.runs_conceded ORDER BY u.wickets DESC, u.runs_conceded) AS best_figures,
+        coalesce(sum(fours + sixes), 0) AS boundaries,
         round(100.0 * sum(dots) / nullif(sum(balls), 0), 2) AS dot_pct,
         round(100.0 * sum(fours + sixes) / nullif(sum(balls), 0), 2) AS boundary_pct
     """,
@@ -140,11 +144,20 @@ AGGREGATES = {
 
 def _units(
     discipline: str, group: str | None, filters: Filters, player_id: str | None,
-    *, credit_only: bool,
+    *, credit_only: bool, vs_bowler_id: str | None, vs_batter_id: str | None,
+    left_arm_spin: bool, decided_only: bool,
 ) -> tuple[str, list[Any]]:
     """Aggregate to one player, pair, or team contribution per innings and split."""
     bowling = discipline == "bowling"
     where, params = filters.where(role="bowling" if bowling else "batting")
+    for field, value in (("bowler_id", vs_bowler_id), ("batter_id", vs_batter_id)):
+        if value:
+            where += f" AND {field} = ?"
+            params.append(value)
+    if left_arm_spin:
+        where += " AND bowling_type IN ('Left-arm Orthodox', 'Left-arm Wrist-spin')"
+    if decided_only:
+        where += " AND match_id IN (SELECT match_id FROM matches WHERE winner IS NOT NULL)"
     if player_id is not None and discipline != "batting":
         if bowling:
             player_clause = "bowler_id = ?"
@@ -274,7 +287,8 @@ def _grouped_rows(discipline: str, group: str) -> tuple[str, tuple[str, ...]]:
         sub_label = "p.batting_hand" if discipline == "batting" else "p.bowling_type"
         return f"""
             SELECT a.player_id AS key, coalesce(p.full_name, p.name, a.player_id) AS label,
-                   a.player_id, {sub_label} AS sub_label, a.* EXCLUDE (player_id)
+                   a.player_id, {sub_label} AS sub_label, a.* EXCLUDE (player_id),
+                   p.name AS scorecard_name
             FROM (SELECT player_id, {aggregates} FROM units u GROUP BY u.player_id) a
             LEFT JOIN players p USING (player_id)
         """, ("key", "label", "player_id", "sub_label", *stats)
@@ -282,7 +296,8 @@ def _grouped_rows(discipline: str, group: str) -> tuple[str, tuple[str, ...]]:
         return f"""
             SELECT player1_id || '|' || player2_id AS key,
                    coalesce(p1.full_name, p1.name, player1_id) || ' & ' ||
-                   coalesce(p2.full_name, p2.name, player2_id) AS label, a.*
+                   coalesce(p2.full_name, p2.name, player2_id) AS label, a.*,
+                   p1.name AS scorecard_name1, p2.name AS scorecard_name2
             FROM (SELECT player1_id, player2_id, {aggregates} FROM units u GROUP BY 1, 2) a
             LEFT JOIN players p1 ON p1.player_id = a.player1_id
             LEFT JOIN players p2 ON p2.player_id = a.player2_id
@@ -310,7 +325,7 @@ def _match_rows(discipline: str) -> tuple[str, tuple[str, ...]]:
         )
         return f"""
             SELECT {match_fields}, player_id, coalesce(p.full_name, p.name, player_id) AS player_name,
-                   team, opposition, innings_num AS innings, {stats}, {result}
+                   team, opposition, innings_num AS innings, {stats}, {result}, p.name AS scorecard_name
             FROM units u LEFT JOIN players p USING (player_id)
         """, (*MATCH_PLAYER_FIELDS, *MATCH_METRICS[discipline], "result")
     if discipline == "partnerships":
@@ -318,7 +333,7 @@ def _match_rows(discipline: str) -> tuple[str, tuple[str, ...]]:
                    coalesce(p2.full_name, p2.name, a.player2_id)"""
         return f"""
             SELECT concat_ws('|', match_id, innings_num, a.player1_id, a.player2_id) AS key,
-                   {label} AS label, a.*
+                   {label} AS label, a.*, p1.name AS scorecard_name1, p2.name AS scorecard_name2
             FROM (
                 SELECT {match_fields}, team, opposition, innings_num, player1_id, player2_id,
                        {result}, {AGGREGATES[discipline]}
@@ -349,6 +364,8 @@ def run_query(
     filters: Filters, *, discipline: str = "batting", group_by: str | None = None,
     player_id: str | None = None, min_balls: int = 0, min_innings: int = 0, sort: str | None = None,
     order: str = "desc", limit: int = 100, export: bool = False,
+    vs_bowler_id: str | None = None, vs_batter_id: str | None = None, left_arm_spin: bool = False,
+    min_matches: int = 0, decided_only: bool = False,
 ) -> dict[str, Any]:
     discipline = normalize_choice(discipline, "discipline", tuple(GROUPS))
     group = GROUPS[discipline][0] if group_by is None else group_by.strip().lower()
@@ -356,8 +373,8 @@ def run_query(
         group = "pair"
     group = normalize_choice(group, f"group_by for {discipline}", GROUPS[discipline])
     order = normalize_choice(order, "order", ("asc", "desc"))
-    if min_balls < 0 or min_innings < 0:
-        raise BadRequest("min_balls and min_innings must be nonnegative")
+    if min_balls < 0 or min_innings < 0 or min_matches < 0:
+        raise BadRequest("Minimum balls, innings and matches must be nonnegative")
     limit = max(1, min(limit, 1000 if export else 250))
     player_id = (player_id.strip() or None) if player_id is not None else None
 
@@ -367,32 +384,65 @@ def run_query(
     # A detail row represents one player's innings even when the ordinal in
     # its output is 2. Apply the threshold to the count, not the ordinal.
     innings_count = "1" if match_detail else "r.innings"
+    matches_count = "1" if match_detail else "r.matches" if discipline != "partnerships" else "r.innings"
     tie_break = "match_id, innings, player_id" if match_detail and discipline in MATCH_METRICS else "key"
     ordering = f'"{sort}" {order} NULLS LAST'
+    name_join = ""
+    name_params = []
     if sort == "best_figures":
         ordering = (f"split_part(best_figures, '/', 1)::INT {order} NULLS LAST, "
                     f"split_part(best_figures, '/', 2)::INT {'asc' if order == 'desc' else 'desc'} NULLS LAST")
-    credit_only = filters.vs_bowling or group == "bowling_type"
-    units_sql, params = _units(discipline, group, filters, player_id, credit_only=credit_only)
+    pair_names = discipline == "partnerships" and group in ("pair", "match_innings")
+    if sort == "player_name" or (sort == "label" and (group == "player" or pair_names)):
+        # Apply the visible name order before the result limit.
+        players = query("SELECT player_id, full_name, name FROM players")
+        names = {p["player_id"]: display_name(p["player_id"], p["full_name"], p["name"]) for p in players}
+        name_join = "CROSS JOIN (SELECT map(?, ?) AS broadcast_names)"
+        name_params = [list(names), list(names.values())]
+        if pair_names:
+            name_order = """coalesce(broadcast_names[r.player1_id], r.player1_id) || ' & ' ||
+                            coalesce(broadcast_names[r.player2_id], r.player2_id)"""
+        else:
+            name_order = f'coalesce(broadcast_names[r.player_id], r."{sort}")'
+        ordering = f"({name_order}) {order} NULLS LAST"
+    credit_only = filters.vs_bowling or group == "bowling_type" or bool(vs_bowler_id) or left_arm_spin
+    split = dict(vs_bowler_id=vs_bowler_id, vs_batter_id=vs_batter_id, left_arm_spin=left_arm_spin, decided_only=decided_only)
+    units_sql, params = _units(discipline, group, filters, player_id, credit_only=credit_only, **split)
     rows = query(f"""
         {units_sql}, results AS ({rows_sql})
-        SELECT r.*, count(*) OVER () AS total_rows FROM results r
-        WHERE balls >= ? AND {innings_count} >= ?
+        SELECT r.*, count(*) OVER () AS total_rows FROM results r {name_join}
+        WHERE balls >= ? AND {innings_count} >= ? AND {matches_count} >= ?
         ORDER BY {ordering}, {tie_break} LIMIT ?
-    """, [*params, min_balls, min_innings, limit])
+    """, [*params, *name_params, min_balls, min_innings, min_matches, limit])
     total_rows = rows[0]["total_rows"] if rows else 0
     for row in rows:
         del row["total_rows"]
+        scorecard_name = row.pop("scorecard_name", None)
+        scorecard_name1 = row.pop("scorecard_name1", None)
+        scorecard_name2 = row.pop("scorecard_name2", None)
+        if row.get("player_id"):
+            name_field = "player_name" if match_detail else "label"
+            row[name_field] = row["display_name"] = display_name(row["player_id"], row[name_field], scorecard_name)
+        elif row.get("player1_id") and row.get("player2_id"):
+            name1, name2 = row["label"].split(" & ", 1)
+            row["label"] = row["display_name"] = " & ".join((
+                display_name(row["player1_id"], name1, scorecard_name1),
+                display_name(row["player2_id"], name2, scorecard_name2),
+            ))
+
     if export:
+        if group in ("player", "pair") or (match_detail and discipline != "team"):
+            fields = (*fields, "display_name")
         output = StringIO(newline="")
         writer = csv.DictWriter(output, fieldnames=fields)
         writer.writeheader()
         writer.writerows(rows)
         return {"discipline": discipline, "group_by": group, "csv": output.getvalue()}
 
-    summary_sql, summary_params = _units(discipline, None, filters, player_id, credit_only=credit_only)
+    summary_sql, summary_params = _units(discipline, None, filters, player_id, credit_only=credit_only, **split)
     summary = query_one(f"{summary_sql} SELECT {AGGREGATES[discipline]} FROM units u", summary_params)
     response_filters = filters.as_dict() | {"min_balls": min_balls, "min_innings": min_innings}
+    response_filters.update({key: value for key, value in (split | {"min_matches": min_matches}).items() if value})
     if player_id is not None:
         response_filters["player_id"] = player_id
     return {

@@ -5,10 +5,16 @@
     "impact_sub_matches": 57,
     "inferred_impact_sub_matches": 0,
     "usage_pct": 98.28,
+    "without_sub_matches": 1,
+    "unknown_sub_usage_matches": 0,
+    "decided_with_sub_matches": 56,
+    "decided_without_sub_matches": 1,
+    "wins_without_sub": 1,
     "batter_sub_pct": 52.63,
     "bowler_sub_pct": 47.37,
     "win_pct_with_sub": 46.43,
-    "win_pct_without_sub": 100.0,
+    "win_pct_without_sub": null,
+    "without_sub_win_pct_status": "small_sample",
     "avg_sub_runs": 9.49,
     "avg_sub_wickets": 0.51,
     "most_used_subs": [
@@ -24,7 +30,7 @@
       },
       {
         "player_id": "70d205c9",
-        "full_name": "Ambati Thirupathi Rayudu",
+        "full_name": "Ambati Rayudu",
         "matches": 6
       }
     ]
@@ -35,16 +41,22 @@
     "impact_sub_matches": 53,
     "inferred_impact_sub_matches": 0,
     "usage_pct": 92.98,
+    "without_sub_matches": 4,
+    "unknown_sub_usage_matches": 0,
+    "decided_with_sub_matches": 52,
+    "decided_without_sub_matches": 3,
+    "wins_without_sub": 3,
     "batter_sub_pct": 49.06,
     "bowler_sub_pct": 50.94,
     "win_pct_with_sub": 44.23,
-    "win_pct_without_sub": 100.0,
+    "win_pct_without_sub": null,
+    "without_sub_win_pct_status": "small_sample",
     "avg_sub_runs": 13.4,
     "avg_sub_wickets": 0.36,
     "most_used_subs": [
       {
         "player_id": "84d9c311",
-        "full_name": "Ashutosh Rambabu Sharma",
+        "full_name": "Ashutosh Sharma",
         "matches": 8
       },
       {
@@ -65,21 +77,27 @@
     "impact_sub_matches": 59,
     "inferred_impact_sub_matches": 0,
     "usage_pct": 96.72,
+    "without_sub_matches": 2,
+    "unknown_sub_usage_matches": 0,
+    "decided_with_sub_matches": 59,
+    "decided_without_sub_matches": 2,
+    "wins_without_sub": 2,
     "batter_sub_pct": 49.15,
     "bowler_sub_pct": 50.85,
     "win_pct_with_sub": 55.93,
-    "win_pct_without_sub": 100.0,
+    "win_pct_without_sub": null,
+    "without_sub_win_pct_status": "small_sample",
     "avg_sub_runs": 15.8,
     "avg_sub_wickets": 0.34,
     "most_used_subs": [
       {
         "player_id": "d5130a30",
-        "full_name": "Bhardwaj Sai Sudharsan",
+        "full_name": "Sai Sudharsan",
         "matches": 8
       },
       {
         "player_id": "85e0cf10",
-        "full_name": "Muralikrishna Prasidh Krishna",
+        "full_name": "Prasidh Krishna",
         "matches": 7
       },
       {
@@ -95,10 +113,16 @@
     "impact_sub_matches": 51,
     "inferred_impact_sub_matches": 1,
     "usage_pct": 92.73,
+    "without_sub_matches": 4,
+    "unknown_sub_usage_matches": 0,
+    "decided_with_sub_matches": 50,
+    "decided_without_sub_matches": 3,
+    "wins_without_sub": 3,
     "batter_sub_pct": 31.37,
     "bowler_sub_pct": 68.63,
     "win_pct_with_sub": 50.0,
-    "win_pct_without_sub": 100.0,
+    "win_pct_without_sub": null,
+    "without_sub_win_pct_status": "small_sample",
     "avg_sub_runs": 10.84,
     "avg_sub_wickets": 0.59,
     "most_used_subs": [
@@ -109,7 +133,7 @@
       },
       {
         "player_id": "7c3b3b78",
-        "full_name": "Vaibhav Gopal Arora",
+        "full_name": "Vaibhav Arora",
         "matches": 8
       },
       {
@@ -125,10 +149,16 @@
     "impact_sub_matches": 54,
     "inferred_impact_sub_matches": 0,
     "usage_pct": 94.74,
+    "without_sub_matches": 3,
+    "unknown_sub_usage_matches": 0,
+    "decided_with_sub_matches": 54,
+    "decided_without_sub_matches": 2,
+    "wins_without_sub": 1,
     "batter_sub_pct": 48.15,
     "bowler_sub_pct": 51.85,
     "win_pct_with_sub": 44.44,
-    "win_pct_without_sub": 50.0,
+    "win_pct_without_sub": null,
+    "without_sub_win_pct_status": "small_sample",
     "avg_sub_runs": 9.98,
     "avg_sub_wickets": 0.39,
     "most_used_subs": [
@@ -155,26 +185,32 @@
     "impact_sub_matches": 56,
     "inferred_impact_sub_matches": 0,
     "usage_pct": 93.33,
+    "without_sub_matches": 4,
+    "unknown_sub_usage_matches": 0,
+    "decided_with_sub_matches": 56,
+    "decided_without_sub_matches": 4,
+    "wins_without_sub": 4,
     "batter_sub_pct": 48.21,
     "bowler_sub_pct": 51.79,
     "win_pct_with_sub": 39.29,
-    "win_pct_without_sub": 100.0,
+    "win_pct_without_sub": null,
+    "without_sub_win_pct_status": "small_sample",
     "avg_sub_runs": 14.62,
     "avg_sub_wickets": 0.57,
     "most_used_subs": [
       {
         "player_id": "740742ef",
-        "full_name": "Rohit Gurunath Sharma",
+        "full_name": "Rohit Sharma",
         "matches": 12
       },
       {
         "player_id": "271f83cd",
-        "full_name": "Suryakumar Ashok Yadav",
+        "full_name": "Suryakumar Yadav",
         "matches": 5
       },
       {
         "player_id": "119678fd",
-        "full_name": "Karn Vinod Sharma",
+        "full_name": "Karn Sharma",
         "matches": 4
       }
     ]
@@ -185,10 +221,16 @@
     "impact_sub_matches": 57,
     "inferred_impact_sub_matches": 0,
     "usage_pct": 95.0,
+    "without_sub_matches": 3,
+    "unknown_sub_usage_matches": 0,
+    "decided_with_sub_matches": 56,
+    "decided_without_sub_matches": 1,
+    "wins_without_sub": 1,
     "batter_sub_pct": 42.11,
     "bowler_sub_pct": 57.89,
     "win_pct_with_sub": 48.21,
-    "win_pct_without_sub": 100.0,
+    "win_pct_without_sub": null,
+    "without_sub_win_pct_status": "small_sample",
     "avg_sub_runs": 11.98,
     "avg_sub_wickets": 0.37,
     "most_used_subs": [
@@ -215,16 +257,22 @@
     "impact_sub_matches": 55,
     "inferred_impact_sub_matches": 0,
     "usage_pct": 93.22,
+    "without_sub_matches": 4,
+    "unknown_sub_usage_matches": 0,
+    "decided_with_sub_matches": 55,
+    "decided_without_sub_matches": 4,
+    "wins_without_sub": 4,
     "batter_sub_pct": 52.73,
     "bowler_sub_pct": 47.27,
     "win_pct_with_sub": 45.45,
-    "win_pct_without_sub": 100.0,
+    "win_pct_without_sub": null,
+    "without_sub_win_pct_status": "small_sample",
     "avg_sub_runs": 14.98,
     "avg_sub_wickets": 0.35,
     "most_used_subs": [
       {
         "player_id": "6b2ff18f",
-        "full_name": "Shubham Badriprasad Dubey",
+        "full_name": "Shubham Dubey",
         "matches": 10
       },
       {
@@ -234,7 +282,7 @@
       },
       {
         "player_id": "99b75528",
-        "full_name": "Joseph Charles Buttler",
+        "full_name": "Jos Buttler",
         "matches": 4
       }
     ]
@@ -245,10 +293,16 @@
     "impact_sub_matches": 57,
     "inferred_impact_sub_matches": 0,
     "usage_pct": 95.0,
+    "without_sub_matches": 3,
+    "unknown_sub_usage_matches": 0,
+    "decided_with_sub_matches": 57,
+    "decided_without_sub_matches": 3,
+    "wins_without_sub": 3,
     "batter_sub_pct": 40.35,
     "bowler_sub_pct": 59.65,
     "win_pct_with_sub": 57.89,
-    "win_pct_without_sub": 100.0,
+    "win_pct_without_sub": null,
+    "without_sub_win_pct_status": "small_sample",
     "avg_sub_runs": 11.95,
     "avg_sub_wickets": 0.3,
     "most_used_subs": [
@@ -275,16 +329,22 @@
     "impact_sub_matches": 58,
     "inferred_impact_sub_matches": 0,
     "usage_pct": 98.31,
+    "without_sub_matches": 1,
+    "unknown_sub_usage_matches": 0,
+    "decided_with_sub_matches": 57,
+    "decided_without_sub_matches": 1,
+    "wins_without_sub": 1,
     "batter_sub_pct": 44.83,
     "bowler_sub_pct": 55.17,
     "win_pct_with_sub": 47.37,
-    "win_pct_without_sub": 100.0,
+    "win_pct_without_sub": null,
+    "without_sub_win_pct_status": "small_sample",
     "avg_sub_runs": 7.86,
     "avg_sub_wickets": 0.45,
     "most_used_subs": [
       {
         "player_id": "12b610c2",
-        "full_name": "Travis Michael Head",
+        "full_name": "Travis Head",
         "matches": 10
       },
       {
@@ -294,7 +354,7 @@
       },
       {
         "player_id": "25228673",
-        "full_name": "Harsh Surendra Dubey",
+        "full_name": "Harsh Dubey",
         "matches": 3
       }
     ]

@@ -187,10 +187,10 @@ export function SearchCombobox({ placeholder, include = ["players", "grounds"], 
                   {h.kind === "player" ? (
                     <>
                       <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-ink text-[11px] font-bold text-white">
-                        {initials(h.player.full_name || h.player.name)}
+                        {initials(h.player.display_name || h.player.full_name || h.player.name)}
                       </span>
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate text-[13px] font-semibold text-ink">{h.player.full_name || h.player.name}</span>
+                        <span className="block truncate text-[13px] font-semibold text-ink">{h.player.display_name || h.player.full_name || h.player.name}</span>
                         <span className="block truncate text-[11px] text-muted">
                           {[h.player.batting_hand !== "Unknown" ? h.player.batting_hand : null, h.player.bowling_type !== "Unknown" ? h.player.bowling_type : null].filter(Boolean).join(" · ") || "IPL player"}
                         </span>

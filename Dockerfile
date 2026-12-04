@@ -2,7 +2,7 @@
 #
 # CreaseCheck production image: the React UI and the FastAPI backend in one container on one port.
 #
-# By default, the image uses the prebuilt IPL data bundle and rebuilds Moneyball during the build.
+# By default, the image uses the prebuilt IPL data bundle and updates derived tables during the build.
 # With the bundle disabled, the entrypoint builds data/unified/ipl.duckdb from Cricsheet (about a
 # minute) and trains the models (about 5 minutes) on first start. A volume can retain those files.
 #
@@ -61,6 +61,9 @@ RUN if [ -n "$DATA_BUNDLE_URL" ]; then \
         data = urllib.request.urlopen(url, timeout=60).read(); \
         tarfile.open(fileobj=io.BytesIO(data), mode='r:gz').extractall('/app', filter='data'); \
         print('[creasecheck] unpacked', round(len(data)/1e6, 2), 'MB')" "$DATA_BUNDLE_URL" && \
+      if [ ! -f data/models/impact_match_phase.parquet ]; then \
+        uv run --no-sync python -m models.impact_model; \
+      fi && \
       uv run --no-sync python -m models.ipl_moneyball; \
     fi
 
@@ -92,6 +95,9 @@ else
   if [ -n "$missing" ]; then
     echo "[creasecheck] training models (missing:$missing), about 5 minutes"
     uv run --no-sync python -m models.train_all
+  elif [ ! -f data/models/impact_match_phase.parquet ]; then
+    echo "[creasecheck] generating MVP and phase impact tables"
+    uv run --no-sync python -m models.impact_model
   fi
 fi
 

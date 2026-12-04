@@ -15,7 +15,7 @@ import { fmtInt, fmtNum, fmtPct, fmtSigned, isNum, shortVenue, ballsToOvers } fr
 import { useAsync, type AsyncState } from "../lib/hooks";
 import { href, navigate, replaceRoute, type Route } from "../lib/router";
 import { average, bowlingSR, economy, forRole, outs, splitMatchups, strikeRate, unwrapSummary } from "../lib/stats";
-import type { BattingSummary, BowlingSummary, BowlingTypeSplitRow, GroundSplitRow, InningsSplitRow, MatchupRow, MetaFilters, MoneyballRole, MoneyballTwinsResponse, PhaseSplitRow, PlayerDna6, PlayerProfile, Role, SplitStatRow, TwinPlayer, WarRow } from "../types/api";
+import type { BattingSummary, BowlingSummary, BowlingTypeSplitRow, GroundSplitRow, InningsSplitRow, MatchupRow, MetaFilters, MoneyballRole, MoneyballTwinsResponse, PeerSplitRates, PhaseSplitRow, PlayerDna6, PlayerProfile, Role, SplitStatRow, TwinPlayer, WarRow } from "../types/api";
 import { PHASES } from "../types/api";
 
 const PACE_TYPES = new Set(["Right-arm Pace", "Left-arm Pace"]);
@@ -43,9 +43,9 @@ export default function PlayerDetailView({ playerId, route }: { playerId: string
   const meta = useMeta();
   const filters = filtersFromQuery(route.query);
   const apiFilters = toApiFilters(filters);
-  const profile = useAsync(signal => api.player(playerId, apiFilters, signal), playerId + JSON.stringify(apiFilters));
-  const scouting = useAsync(signal => api.moneyballTwins(playerId, { limit: 3 }, signal), playerId);
-  const squads = useAsync(signal => api.moneyballSquads(signal), "profile-squads", !!scouting.data?.target_qualified);
+  const profile = useAsync(signal => api.player(playerId, apiFilters, signal), `player-profile:${playerId}|${JSON.stringify(apiFilters)}`);
+  const scouting = useAsync(signal => api.moneyballTwins(playerId, { limit: 3 }, signal), `player-scouting:${playerId}`);
+  const squads = useAsync(signal => api.moneyballSquads(signal), "moneyball-squads", !!scouting.data?.target_qualified);
   const [section, setSection] = useState<AnalyticsTab>("career");
 
   const p = profile.data;
@@ -54,7 +54,9 @@ export default function PlayerDetailView({ playerId, route }: { playerId: string
   const defaultRole: Role = playerRole === "Bowler" ? "bowling" : "batting";
   const roleParam = route.query.get("role");
   const role = roleParam === "batting" || roleParam === "bowling" ? roleParam : defaultRole;
-  const controls = { role: roleParam, sort: route.query.get("sort"), min_balls: route.query.get("min_balls") };
+  const controls = { role: roleParam, sort: route.query.get("sort"), min_balls: route.query.get("min_balls"),
+    ids: route.query.get("ids"), batter: route.query.get("batter"), bowler: route.query.get("bowler"),
+    batter_name: route.query.get("batter_name"), bowler_name: route.query.get("bowler_name") };
   const selection = stringParams({ ...controls, ...apiFilters });
   const setFilters = (value: SplitFilterState) => replaceRoute("players", [playerId], { ...controls, ...toApiFilters(value) });
   const franchise = Object.values(squads.data?.squads ?? {}).find(squad => [...squad.xi_ids, ...squad.reserves].includes(playerId))?.team;
@@ -66,7 +68,7 @@ export default function PlayerDetailView({ playerId, route }: { playerId: string
     </a>
     {!p && <AsyncBlock state={profile} skeleton={<SkeletonCard height="h-80" />}>{() => null}</AsyncBlock>}
     {p && <>
-      <ScoutingHero p={p} scouting={scouting} team={franchise} playerRole={playerRole} role={role} />
+      <ScoutingHero p={p} scouting={scouting} team={franchise} playerRole={playerRole} role={role} route={route} />
       <PlayerSplitBar role={role} setRole={value => replaceRoute("players", [playerId], { ...selection, role: value })}
         filters={filters} setFilters={setFilters} meta={meta} loading={profile.loading} playerId={playerId} selection={selection} />
       {profile.error != null && <ErrorBanner error={profile.error} onRetry={profile.reload} compact />}
@@ -77,7 +79,7 @@ export default function PlayerDetailView({ playerId, route }: { playerId: string
       <section aria-label="Player analytics" className={cx("space-y-4 transition-opacity", profile.loading && "opacity-60")}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-editorial text-2xl font-semibold">Player analytics</h2>
-          <Segmented size="sm" value={section} onChange={setSection} options={[...analyticsTabs]} />
+          <Segmented ariaLabel="Player analytics section" size="sm" value={section} onChange={setSection} options={[...analyticsTabs]} />
         </div>
         {section === "career" && <SeasonSection rows={p.splits?.by_season ?? []} role={role} />}
         {section === "splits" && <div className="space-y-4">
@@ -85,7 +87,7 @@ export default function PlayerDetailView({ playerId, route }: { playerId: string
             <PhaseSection rows={forRole(p.splits?.by_phase, role)} role={role} />
             <InningsSection rows={forRole(p.splits?.by_innings, role)} role={role} />
           </div>
-          {role === "batting" && <BowlingTypeSection rows={p.splits?.by_bowling_type ?? []} />}
+          {role === "batting" && <BowlingTypeSection rows={p.splits?.by_bowling_type ?? []} peers={p.splits?.bowling_category_peers} />}
           <GroundSection rows={forRole(p.splits?.by_ground, role)} role={role} />
         </div>}
         {section === "impact" && <ImpactCard playerId={playerId} role={role} />}
@@ -109,8 +111,8 @@ function fmtWar(war: number | null | undefined, digits = 1) {
   return fmtNum(isNum(war) && Math.abs(war) < 0.5 * 10 ** -digits ? 0 : war, digits);
 }
 
-function ScoutingHero({ p, scouting, team, playerRole, role }: {
-  p: PlayerProfile; scouting: AsyncState<MoneyballTwinsResponse>; team?: string; playerRole: MoneyballRole; role: Role;
+function ScoutingHero({ p, scouting, team, playerRole, role, route }: {
+  p: PlayerProfile; scouting: AsyncState<MoneyballTwinsResponse>; team?: string; playerRole: MoneyballRole; role: Role; route: Route;
 }) {
   const [panel, setPanel] = useState<"savant" | "dna">("savant");
   const player = p.player;
@@ -120,7 +122,25 @@ function ScoutingHero({ p, scouting, team, playerRole, role }: {
   const historicalRow = historical.data?.find(row => row.player_id === player.player_id);
   const careerWar = historicalRow?.total_war;
   const trajectory = (target?.season_war_series?.length ? target.season_war_series : historicalRow?.season_war_series)?.slice(-5) ?? [];
-  const name = target?.display_name || player.full_name || player.name;
+  const name = player.display_name || target?.display_name || player.full_name || player.name;
+  const id = player.player_id;
+  const q = route.query;
+  const comparison = [...new Set([id, ...(q.get("ids")?.split(",") ?? []), q.get("batter"), q.get("bowler")].filter(Boolean))].join(",");
+  const rival = comparison.split(",").find(other => other !== id);
+  const { faced, bowledTo } = splitMatchups(p.splits?.top_matchups);
+  const headToHead = role === "batting" ? faced : bowledTo;
+  const opponentId = (row: MatchupRow) => (role === "batting" ? row.bowler_id : row.batter_id) ?? row.opponent_id;
+  const opponent = headToHead.find(row => opponentId(row) === rival) ?? headToHead[0];
+  const otherName = opponent?.opponent_display_name ?? opponent?.display_name ?? opponent?.opponent_name;
+  const otherId = opponent ? opponentId(opponent) : undefined;
+  const phase = q.get("phase");
+  const matchup = {
+    batter: q.get("batter") ?? (role === "batting" ? id : otherId),
+    batter_name: q.get("batter_name") ?? (role === "batting" ? name : otherName),
+    bowler: q.get("bowler") ?? (role === "bowling" ? id : otherId),
+    bowler_name: q.get("bowler_name") ?? (role === "bowling" ? name : otherName),
+    phase, innings: q.get("innings"), venue: q.get("ground"),
+  };
   const bat = unwrapSummary<BattingSummary>(p.batting_summary).overall;
   const bowl = unwrapSummary<BowlingSummary>(p.bowling_summary).overall;
   const era = player.first_season == null ? "—" : (player.last_season == null || player.first_season === player.last_season)
@@ -150,7 +170,6 @@ function ScoutingHero({ p, scouting, team, playerRole, role }: {
     </>,
   } : { ...career, sub: undefined };
   const roleContext = (playerRole === "Batter" ? player.batting_hand : player.bowling_type) || playerRole;
-  const id = player.player_id;
   const accent = franchiseColor(team);
 
   return <Card pad={false} className="min-w-0">
@@ -195,13 +214,20 @@ function ScoutingHero({ p, scouting, team, playerRole, role }: {
         <div className="flex flex-wrap gap-1.5 lg:justify-end">
           <ShareCardButton title={name} eyebrow="IPL scouting report" verdict={[team, playerRole, target?.archetype].filter(Boolean).join(" · ")}
             heroStat={price.value} heroLabel={price.label} subStats={[war, signature]} filename={`creasecheck-player-${id}`} />
-          <a className="cc-action" href={href("compare", [], { ids: id, role })}>Compare H2H</a>
+          <a className="cc-action" href={href("compare", [], {
+            ids: comparison, role: q.has("batter") && q.has("bowler") ? "overall" : role,
+            phase, season_from: q.get("season_from"), season_to: q.get("season_to"),
+          })}>Compare H2H</a>
+          <a className="cc-action" href={href("matchup", [], matchup)}>Matchup Lab</a>
+          <a className="cc-action" href={href("war-room", [], { ...matchup,
+            season_from: q.get("season_from"), season_to: q.get("season_to"),
+          })}>Test in War Room</a>
           {playerRole !== "Bowler" && <a className="cc-action" href={href("simulator", [], { mode: "entry", player: id })}>Optimize entry point</a>}
           {scouting.data?.target_qualified && <a className="cc-action" href={href("moneyball", [], { tab: "twins", player: id })}>Find twins</a>}
         </div>
         <div className="min-w-0 rounded-xl border border-hair bg-chalk/60 p-3 sm:p-4">
         <div className="mb-2">
-          <Segmented size="sm" value={panel} onChange={setPanel} options={[{ value: "savant", label: "Savant percentiles" }, { value: "dna", label: "Phase DNA" }]} />
+          <Segmented ariaLabel="Player percentile view" size="sm" value={panel} onChange={setPanel} options={[{ value: "savant", label: "Savant percentiles" }, { value: "dna", label: "Phase DNA" }]} />
         </div>
         {panel === "savant" ? <SavantSliders playerId={id} role={role} /> : target?.dna ? <PhaseDna dna={target.dna} />
           : scouting.loading ? <Skeleton className="h-40" /> : <EmptyState title="Phase DNA unavailable for this player" />}
@@ -287,7 +313,7 @@ function PlayerSplitBar({ role, setRole, filters, setFilters, meta, loading, pla
 
   return <Card pad={false} className={cx("relative z-10 p-3", !expanded && "sm:sticky sm:top-[calc(var(--header-h,64px)+0.5rem)]")}>
     <div className="flex flex-wrap items-center gap-2">
-      <Segmented size="sm" value={role} onChange={setRole} options={[{ value: "batting", label: "Batting" }, { value: "bowling", label: "Bowling" }]} />
+      <Segmented ariaLabel="Season statistics discipline" size="sm" value={role} onChange={setRole} options={[{ value: "batting", label: "Batting" }, { value: "bowling", label: "Bowling" }]} />
       <button type="button" className="cc-action" aria-controls={drawerId} aria-expanded={expanded} onClick={() => setExpanded(value => !value)}><ListFilter size={14} /> More filters{chips.length > 0 && ` (${chips.length})`}</button>
       {chips.length > 0 && <button type="button" className="cc-action" onClick={() => setFilters(EMPTY_SPLIT)}>Reset</button>}
       {loading && <span className="text-xs text-muted" role="status">Updating splits…</span>}
@@ -390,7 +416,7 @@ function bowlCols<T extends SplitStatRow>(first: Column<T>): Column<T>[] {
 
 // ---------- Sections ----------
 
-function BowlingTypeSection({ rows }: { rows: BowlingTypeSplitRow[] }) {
+function BowlingTypeSection({ rows, peers }: { rows: BowlingTypeSplitRow[]; peers?: Record<string, PeerSplitRates> }) {
   const data = rows
     .filter((r) => r.bowling_type && r.bowling_type !== "Unknown")
     .map((r) => ({ ...r, sr: strikeRate(r), cat: r.bowling_category || (PACE_TYPES.has(String(r.bowling_type)) ? "Pace" : "Spin") }));
@@ -412,8 +438,8 @@ function BowlingTypeSection({ rows }: { rows: BowlingTypeSplitRow[] }) {
       ) : (
         <div className="grid gap-5 lg:grid-cols-[280px_1fr]">
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-1">
-            <TypeSummary label="vs Pace" color={C.pace} a={pace} />
-            <TypeSummary label="vs Spin" color={C.spin} a={spin} />
+            <TypeSummary label="vs Pace" color={C.pace} a={pace} peers={peers?.Pace} />
+            <TypeSummary label="vs Spin" color={C.spin} a={spin} peers={peers?.Spin} />
           </div>
           <div className="min-w-0">
             <ResponsiveContainer width="100%" height={240}>
@@ -445,9 +471,10 @@ function BowlingTypeSection({ rows }: { rows: BowlingTypeSplitRow[] }) {
               label: "Bowling type",
               sortValue: (r) => String(r.bowling_type),
               render: (r) => (
-                <span className="inline-flex items-center gap-2 font-semibold">
+                <span className="inline-flex flex-wrap items-center gap-2 font-semibold">
                   <span className="h-2 w-2 rounded-full" style={{ background: r.cat === "Pace" ? C.pace : C.spin }} />
                   {r.bowling_type}
+                  <PeerDelta rates={r} role="batting" />
                 </span>
               ),
             })}
@@ -458,7 +485,20 @@ function BowlingTypeSection({ rows }: { rows: BowlingTypeSplitRow[] }) {
   );
 }
 
-function TypeSummary({ label, color, a }: { label: string; color: string; a: { runs: number; balls: number; outs: number; sr: number | null; avg: number | null } }) {
+function PeerDelta({ rates, role }: { rates?: PeerSplitRates; role: Role }) {
+  if (!isNum(rates?.peer_delta)) return null;
+  const batting = role === "batting";
+  const peer = batting ? rates.peer_sr : rates.peer_econ;
+  const digits = batting ? 1 : 2;
+  const good = batting ? rates.peer_delta > 0 : rates.peer_delta < 0;
+  return <span title={`Peer par ${fmtNum(peer, digits)} across ${fmtInt(rates.peer_covered_balls)} comparable balls`}
+    className={cx("inline-flex whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-semibold",
+      rates.peer_delta === 0 ? "bg-chalk text-muted" : good ? "bg-turf-soft text-turf-strong" : "bg-crimson-soft text-crimson")}>
+    <span className="num mr-1">{fmtSigned(rates.peer_delta, digits, batting ? " SR" : " RPO")}</span> vs peers
+  </span>;
+}
+
+function TypeSummary({ label, color, a, peers }: { label: string; color: string; a: { runs: number; balls: number; outs: number; sr: number | null; avg: number | null }; peers?: PeerSplitRates }) {
   return (
     <div className="rounded-xl border border-hair p-4" style={{ borderLeft: `4px solid ${color}` }}>
       <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">{label}</div>
@@ -468,6 +508,7 @@ function TypeSummary({ label, color, a }: { label: string; color: string; a: { r
       <div className="num mt-1.5 text-xs text-muted">
         {fmtInt(a.runs)} runs · {fmtInt(a.balls)} balls · avg {fmtNum(a.avg)}
       </div>
+      <div className="mt-2 empty:hidden"><PeerDelta rates={peers} role="batting" /></div>
     </div>
   );
 }
@@ -503,7 +544,8 @@ function PhaseSection({ rows, role }: { rows: PhaseSplitRow[]; role: Role }) {
               rows={data}
               rowKey={(r) => r.phase}
               dense
-              columns={(role === "batting" ? batCols : bowlCols)<(typeof data)[number]>({ key: "phase", label: "Phase", render: (r) => <span className="font-semibold">{r.phase}</span> })}
+              columns={(role === "batting" ? batCols : bowlCols)<(typeof data)[number]>({ key: "phase", label: "Phase",
+                render: (r) => <span className="inline-flex flex-wrap items-center gap-2 font-semibold">{r.phase}<PeerDelta rates={r} role={role} /></span> })}
             />
           </div>
         </>
@@ -515,16 +557,11 @@ function PhaseSection({ rows, role }: { rows: PhaseSplitRow[]; role: Role }) {
 function InningsSection({ rows, role }: { rows: InningsSplitRow[]; role: Role }) {
   const first = rows.find((r) => Number(r.innings_num) === 1);
   const second = rows.find((r) => Number(r.innings_num) === 2);
-  const metric = (r?: InningsSplitRow) => (r ? (role === "batting" ? strikeRate(r) : economy(r)) : null);
-  const m1 = metric(first);
-  const m2 = metric(second);
-  const better = isNum(m1) && isNum(m2) ? (role === "batting" ? (m1 >= m2 ? 1 : 2) : m1 <= m2 ? 1 : 2) : null;
-
   const card = (r: InningsSplitRow | undefined, n: 1 | 2) => (
-    <div className={cx("rounded-xl border p-4", better === n ? "border-turf bg-turf-soft/30" : "border-hair")}>
-      <div className="flex items-center justify-between">
-        <div className="text-[13px] font-bold">{n === 1 ? "1st innings · setting" : "2nd innings · chasing"}</div>
-        {better === n && <Pill tone="turf">Stronger</Pill>}
+    <div className="rounded-xl border border-hair p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="text-[13px] font-bold">{role === "batting" ? (n === 1 ? "Setting a total" : "Chasing") : (n === 1 ? "Bowling first" : "Defending a total")}</div>
+        <PeerDelta rates={r} role={role} />
       </div>
       {!r ? (
         <div className="mt-6 text-center text-xs text-muted">No data</div>
@@ -552,7 +589,7 @@ function InningsSection({ rows, role }: { rows: InningsSplitRow[]; role: Role })
 
   return (
     <Card>
-      <SectionTitle icon={<Crosshair size={16} />} title="By innings" subtitle="Setting a total versus chasing one." />
+      <SectionTitle icon={<Crosshair size={16} />} title="By innings" subtitle="Peer rates match the innings, phase, batting position and season." />
       {rows.length === 0 ? (
         <EmptyState title="No innings splits for this selection" />
       ) : (
@@ -623,10 +660,15 @@ function GroundSection({ rows, role }: { rows: GroundSplitRow[]; role: Role }) {
 }
 
 function SeasonSection({ rows, role }: { rows: PlayerProfile["splits"]["by_season"]; role: Role }) {
-  const data = [...rows].sort((a, b) => a.season - b.season).map((r) => ({ ...r, main: role === "batting" ? r.runs : r.wickets, rate: role === "batting" ? r.strike_rate : r.economy }));
+  const data = [...rows].sort((a, b) => a.season - b.season).map((r) => ({ ...r,
+    main: role === "batting" ? r.runs : r.wickets,
+    rate: role === "batting" ? r.strike_rate : r.economy,
+    league: role === "batting" ? r.league_sr : r.league_econ,
+  }));
   const hasData = data.some((d) => isNum(d.main) && d.main > 0);
   const mainLabel = role === "batting" ? "Runs" : "Wickets";
   const rateLabel = role === "batting" ? "Strike rate" : "Economy";
+  const trendLabel = (key: string) => key === "main" ? mainLabel : key === "league" ? "IPL season average" : rateLabel;
   return (
     <Card>
       <SectionTitle icon={<ChartLine size={16} />} title="Season trend" subtitle={`${mainLabel} per season (area) and ${rateLabel.toLowerCase()} (line).`} />
@@ -645,10 +687,11 @@ function SeasonSection({ rows, role }: { rows: PlayerProfile["splits"]["by_seaso
             <XAxis dataKey="season" {...axisProps} />
             <YAxis yAxisId="l" {...axisProps} />
             <YAxis yAxisId="r" orientation="right" {...axisProps} />
-            <Tooltip {...tooltipProps} formatter={(v, n) => [fmtNum(Number(v), n === "main" ? 0 : role === "batting" ? 1 : 2), n === "main" ? mainLabel : rateLabel]} />
-            <Legend verticalAlign="top" height={28} iconType="plainline" formatter={(v) => <span className="text-xs text-ink-soft">{v === "main" ? mainLabel : rateLabel}</span>} />
+            <Tooltip {...tooltipProps} formatter={(v, n) => [fmtNum(Number(v), n === "main" ? 0 : role === "batting" ? 1 : 2), trendLabel(String(n))]} />
+            <Legend verticalAlign="top" height={28} iconType="plainline" formatter={(v) => <span className="text-xs text-ink-soft">{trendLabel(v)}</span>} />
             <Area yAxisId="l" type="monotone" dataKey="main" stroke={C.turf} strokeWidth={2} fill="url(#seasonFill)" isAnimationActive={false} />
             <Line yAxisId="r" type="monotone" dataKey="rate" stroke={C.amber} strokeWidth={2} dot={{ r: 3, fill: C.amber }} connectNulls isAnimationActive={false} />
+            {data.some(row => isNum(row.league)) && <Line yAxisId="r" dataKey="league" stroke={C.inkSoft} strokeDasharray="5 4" dot={false} connectNulls isAnimationActive={false} />}
           </ComposedChart>
         </ResponsiveContainer>
       )}
@@ -659,24 +702,24 @@ function SeasonSection({ rows, role }: { rows: PlayerProfile["splits"]["by_seaso
 function MatchupSection({ p, role }: { p: PlayerProfile; role: Role }) {
   const { faced, bowledTo } = splitMatchups(p.splits?.top_matchups);
   const rows = role === "batting" ? faced : bowledTo;
+  const oppName = (r: MatchupRow) => r.opponent_display_name ?? r.display_name ?? r.opponent_name ?? "—";
   const open = (r: MatchupRow) => {
     if (role === "batting") {
       navigate("matchup", [], {
         batter: p.player.player_id,
-        batter_name: p.player.full_name,
+        batter_name: p.player.display_name || p.player.full_name,
         bowler: r.bowler_id ?? r.opponent_id,
-        bowler_name: r.bowler_name ?? r.opponent_name,
+        bowler_name: oppName(r),
       });
     } else {
       navigate("matchup", [], {
         batter: r.batter_id ?? r.opponent_id,
-        batter_name: r.batter_name ?? r.opponent_name,
+        batter_name: oppName(r),
         bowler: p.player.player_id,
-        bowler_name: p.player.full_name,
+        bowler_name: p.player.display_name || p.player.full_name,
       });
     }
   };
-  const oppName = (r: MatchupRow) => (role === "batting" ? (r.bowler_name ?? r.opponent_name) : (r.batter_name ?? r.opponent_name)) ?? "—";
 
   const cols: Column<MatchupRow>[] = [
     { key: "opp", label: role === "batting" ? "Bowler" : "Batter", sortValue: oppName, render: (r) => <span className="font-semibold">{oppName(r)}</span> },

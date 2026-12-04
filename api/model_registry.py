@@ -1,9 +1,9 @@
 """Lazy loading of the `models/` package so the API starts before models exist.
 
-`models/` is trained separately (`uv run python -m models.train_all`). Nothing
-here imports it at module load: each model is imported and loaded on first
-use, cached, and a failed load is retried after a short cooldown so a server
-started before training picks the models up once `data/models/` appears.
+`models/` is trained separately (`uv run python -m models.train_all`). Each
+model class is imported and loaded on first use. The registry caches successful
+loads and retries failures after a short cooldown so a server started before
+training picks the artifacts up once `data/models/` appears.
 Calls into a model are serialized per model, because the model classes may
 hold a DuckDB connection or a sklearn object that isn't safe to share across
 FastAPI's worker threads.
@@ -11,7 +11,6 @@ FastAPI's worker threads.
 
 from __future__ import annotations
 
-import hashlib
 import importlib
 import importlib.util
 import inspect
@@ -21,6 +20,10 @@ import time
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable
+
+from models.claim_verifier import FEATURED_SCHEMA_VERSION
+from models.player_names import display_name
+from models.season_baselines import DEFAULT_FORECAST, roster_file_sha256, season_baseline_responses
 
 from .db import DB_PATH, MANIFEST_PATH, METRICS_PATH, MODEL_DIR, dumps, read_json
 
@@ -58,11 +61,6 @@ def _file_version(path: Path) -> tuple[Path, int]:
     return path, path.stat().st_mtime_ns
 
 
-def roster_file_sha256(path: Path) -> str:
-    # Hash LF-normalized text so Windows checkouts match the same roster artifact.
-    return hashlib.sha256(path.read_text(encoding="utf-8").encode("utf-8")).hexdigest()
-
-
 @lru_cache(maxsize=8)
 def _validated_artifact_response(
     artifact: tuple[Path, int], manifest: tuple[Path, int], rosters: tuple[Path, int], *, featured: bool,
@@ -70,7 +68,7 @@ def _validated_artifact_response(
     try:
         payload = read_json(artifact[0])
         data_through = read_json(manifest[0])["last_match_date"]
-        if type(payload["schema_version"]) is not int or payload["schema_version"] != 1:
+        if type(payload["schema_version"]) is not int or payload["schema_version"] != (FEATURED_SCHEMA_VERSION if featured else 3):
             return None
         if payload["data_through"] != data_through:
             return None
@@ -83,8 +81,12 @@ def _validated_artifact_response(
                 return dumps(claims)
         else:
             simulation = payload["simulation"]
-            if (isinstance(simulation, dict) and isinstance(simulation.get("position_probs"), dict)
+            if (isinstance(simulation, dict) and simulation.get("squad_season") == 2026
+                    and isinstance(simulation.get("position_probs"), dict)
                     and isinstance(simulation.get("bracket_odds"), dict)):
+                for team in simulation.get("standings", []):
+                    for row in team.get("key_xi", []):
+                        row["full_name"] = display_name(row["player_id"], row["full_name"])
                 return dumps(simulation)
     except (OSError, ValueError, TypeError, KeyError):
         return None
@@ -95,6 +97,7 @@ class ModelRegistry:
     def __init__(self) -> None:
         self._instances: dict[str, Any] = {}
         self._errors: dict[str, tuple[float, str]] = {}
+        self._squads_response: bytes | None = None
         self._load_lock = threading.RLock()
         self._call_locks = {name: threading.RLock() for name in SPECS}
 
@@ -134,11 +137,15 @@ class ModelRegistry:
     @staticmethod
     def precomputed_response(name: str, method: str, *args: Any, **kwargs: Any) -> bytes | None:
         featured = (name, method) == ("claims", "get_featured_claims") and not args and not kwargs
+        squad_season = str(kwargs.get("squad_season") or "2026")
         default_season = (name, method) == ("season", "simulate_season") and not args and all(
-            value == {"n_seasons": 300, "era": "impact_sub", "seed": 42, "overrides": None}.get(key, object())
-            for key, value in kwargs.items()
+            value == DEFAULT_FORECAST.get(key, object()) for key, value in kwargs.items() if key != "squad_season"
         )
-        if not (featured or default_season):
+        if default_season:
+            payload = season_baseline_responses(MODEL_DIR, MANIFEST_PATH).get(squad_season)
+            if payload is not None or squad_season != "2026":
+                return payload
+        elif not featured:
             return None
         artifact = MODEL_DIR / ("featured_claims.json" if featured else "season_baseline.json")
         try:
@@ -152,6 +159,28 @@ class ModelRegistry:
         with self._load_lock:
             self._instances.clear()
             self._errors.clear()
+            self._squads_response = None
+
+    @property
+    def cached_squads_response(self) -> bytes | None:
+        return self._squads_response
+
+    def moneyball_squads_response(self) -> bytes:
+        with self._load_lock:
+            if self._squads_response is None:
+                try:
+                    squads = self.call("season", "get_serving_squads")
+                except ModelUnavailable:
+                    squads = self.call("moneyball", "get_default_squads")
+                self._squads_response = dumps({"squads": squads})
+            return self._squads_response
+
+    def season_baseline_xis(self) -> tuple:
+        try:
+            season = self.get("season")
+        except ModelUnavailable:
+            return ()
+        return tuple((team, tuple(squad["xi_ids"])) for team, squad in season.squads.items())
 
     # ------------------------------------------------------------------ loading
 

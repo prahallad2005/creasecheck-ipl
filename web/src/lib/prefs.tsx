@@ -1,6 +1,11 @@
 import { createContext, useContext, useEffect, useState, type ReactNode, type Dispatch, type SetStateAction } from "react";
 import type { SimulationEra } from "../types/api";
 
+export const ACTIVE_FRANCHISES = [
+  "Chennai Super Kings", "Delhi Capitals", "Gujarat Titans", "Kolkata Knight Riders", "Lucknow Super Giants",
+  "Mumbai Indians", "Punjab Kings", "Rajasthan Royals", "Royal Challengers Bengaluru", "Sunrisers Hyderabad",
+] as const;
+
 export const ERAS: { value: SimulationEra; label: string }[] = [
   { value: "impact_sub", label: "Impact Sub 2023–26" },
   { value: "pre_impact_sub", label: "Pre-Impact 2008–22" },

@@ -1,24 +1,19 @@
-import { useState } from "react";
 import { Bar, BarChart, CartesianGrid, Cell, ErrorBar, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { ArrowUpRight, FlaskConical, Swords } from "lucide-react";
 import { useMeta } from "../components/Filters";
 import { SearchCombobox } from "../components/SearchCombobox";
 import { C, Card, ChartLegend, DataTable, EmptyState, ErrorBanner, Field, FindingCard, PageHeader, Pill, SectionTitle, Segmented, Select, Skeleton, axisProps, cx, tooltipProps } from "../components/ui";
 import { api } from "../lib/api";
-import { fmtInt, fmtNum, fmtPct, fmtProb, isNum, shortVenue } from "../lib/format";
+import { fmtCount, fmtInt, fmtNum, fmtPct, fmtProb, fmtSigned, isNum, shortVenue } from "../lib/format";
 import { useAsync } from "../lib/hooks";
-import { href, type Route } from "../lib/router";
+import { href, replaceRoute, type Route } from "../lib/router";
 import { strikeRate } from "../lib/stats";
-import type { AdvantageLabel, MatchupBreakdownRow, MatchupParams, MatchupPredicted, MatchupResponse, Phase, SampleReliability } from "../types/api";
+import type { AdvantageLabel, MatchupBreakdownRow, MatchupInnings, MatchupParams, MatchupPhase, MatchupPredicted, MatchupResponse, SampleReliability } from "../types/api";
 import { BOWLING_TYPES, PHASES } from "../types/api";
-
-interface Picked {
-  id: string;
-  label: string;
-}
 
 /** Model probabilities and `league_baseline.dismissal_prob` are 0..1; every `*_pct` field is already per 100 balls. */
 const prob = (v: number | null | undefined) => (isNum(v) ? v * 100 : null);
+const PHASE_OPTIONS: MatchupPhase[] = ["All", ...PHASES];
 
 const ICONIC_MATCHUPS = [
   { label: "Kohli vs Bumrah", batter: { id: "ba607b88", label: "Virat Kohli" }, bowler: { id: "462411b3", label: "Jasprit Bumrah" } },
@@ -30,16 +25,23 @@ const ICONIC_MATCHUPS = [
 export default function MatchupPage({ route }: { route: Route }) {
   const q = route.query;
   const meta = useMeta();
-  const seed = !q.has("batter") && !q.has("bowler") && !q.has("bowling_type") ? ICONIC_MATCHUPS[0] : null;
+  const seed = !["batter", "bowler", "bowling_type", "mode"].some(key => q.has(key)) ? ICONIC_MATCHUPS[0] : null;
   const batterId = q.get("batter");
   const bowlerId = q.get("bowler");
-  const [batter, setBatter] = useState<Picked | null>(batterId ? { id: batterId, label: q.get("batter_name") ?? batterId } : seed?.batter ?? null);
-  const [mode, setMode] = useState<"bowler" | "type">(q.get("bowling_type") && !q.get("bowler") ? "type" : "bowler");
-  const [bowler, setBowler] = useState<Picked | null>(bowlerId ? { id: bowlerId, label: q.get("bowler_name") ?? bowlerId } : seed?.bowler ?? null);
-  const [bowlingType, setBowlingType] = useState(q.get("bowling_type") ?? "Left-arm Orthodox");
-  const [venue, setVenue] = useState(q.get("venue") ?? "");
-  const [phase, setPhase] = useState<Phase>((PHASES as string[]).includes(q.get("phase") ?? "") ? (q.get("phase") as Phase) : "Middle");
-  const [innings, setInnings] = useState<1 | 2>(q.get("innings") === "2" ? 2 : 1);
+  const batter = batterId ? { id: batterId, label: q.get("batter_name") || batterId } : seed?.batter;
+  const bowler = bowlerId ? { id: bowlerId, label: q.get("bowler_name") || bowlerId } : seed?.bowler;
+  const requestedMode = q.get("mode");
+  const mode = requestedMode === "bowler" || requestedMode === "type" ? requestedMode : q.get("bowling_type") && !bowler ? "type" : "bowler";
+  const bowlingType = q.get("bowling_type") || "Left-arm Orthodox";
+  const venue = q.get("venue") ?? "";
+  const phase = PHASE_OPTIONS.find(value => value.toLowerCase() === q.get("phase")?.toLowerCase()) ?? "All";
+  const inningsParam = q.get("innings");
+  const innings: MatchupInnings = inningsParam === "1" ? 1 : inningsParam === "2" ? 2 : "Both";
+  const update = (patch: Record<string, string | number | null>) => replaceRoute("matchup", [], {
+    ...Object.fromEntries(q), mode, phase, innings, venue,
+    batter: batter?.id, batter_name: batter?.label, bowler: bowler?.id, bowler_name: bowler?.label,
+    bowling_type: q.get("bowling_type") ?? (mode === "type" ? bowlingType : undefined), ...patch,
+  });
 
   const ready = !!batter && (mode === "type" ? !!bowlingType : !!bowler);
   const params: MatchupParams = {
@@ -50,7 +52,7 @@ export default function MatchupPage({ route }: { route: Route }) {
     phase,
     innings,
   };
-  const key = JSON.stringify(params);
+  const key = `matchup:${JSON.stringify(params)}`;
   const res = useAsync(async (signal) => ({ key, matchup: await api.matchup(params, signal) }), key, ready);
   const matchup = res.data?.key === key ? res.data.matchup : null;
   const types = (meta?.bowling_types?.length ? meta.bowling_types : BOWLING_TYPES).filter((t) => t !== "Unknown");
@@ -67,30 +69,30 @@ export default function MatchupPage({ route }: { route: Route }) {
       <div className="mb-3 flex flex-wrap gap-2" aria-label="Iconic matchups">
         {ICONIC_MATCHUPS.map((pair) => (
           <a key={pair.label}
-            href={href("matchup", [], { batter: pair.batter.id, batter_name: pair.batter.label, bowler: pair.bowler.id, bowler_name: pair.bowler.label, venue, phase, innings })}
+            href={href("matchup", [], { mode: "bowler", batter: pair.batter.id, batter_name: pair.batter.label, bowler: pair.bowler.id, bowler_name: pair.bowler.label, venue, phase, innings })}
             className={cx("cc-action !rounded-full", mode === "bowler" && batter?.id === pair.batter.id && bowler?.id === pair.bowler.id && "primary")}>
             {pair.label}
           </a>
         ))}
       </div>
       <Card className="mb-4">
-        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-[1.3fr_1.5fr_1.2fr_auto_auto] lg:items-end">
+        <div className="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-[1.3fr_1.5fr_1.2fr_auto_auto] lg:items-end">
           <Field label="Batter">
             <SearchCombobox
               include={["players"]}
               placeholder="Search a batter…"
-              selectedLabel={matchup?.batter.full_name ?? batter?.label}
-              onClear={() => setBatter(null)}
-              onSelect={(h) => h.kind === "player" && setBatter({ id: h.player.player_id, label: h.player.full_name || h.player.name })}
+              selectedLabel={matchup ? matchup.batter.display_name || matchup.batter.full_name || matchup.batter.name : batter?.label}
+              onClear={() => update({ batter: null, batter_name: null })}
+              onSelect={(h) => h.kind === "player" && update({ batter: h.player.player_id, batter_name: h.player.display_name || h.player.full_name || h.player.name })}
             />
           </Field>
           <div className="flex min-w-0 flex-col gap-1">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">Opponent</span>
-              <Segmented
+              <Segmented ariaLabel="Opponent mode"
                 size="sm"
                 value={mode}
-                onChange={setMode}
+                onChange={(mode) => update({ mode, bowling_type: mode === "type" ? bowlingType : q.get("bowling_type") })}
                 options={[
                   { value: "bowler", label: "Specific Bowler" },
                   { value: "type", label: "Bowling Type" },
@@ -101,31 +103,34 @@ export default function MatchupPage({ route }: { route: Route }) {
               <SearchCombobox
                 include={["players"]}
                 placeholder="Search a bowler…"
-                selectedLabel={matchup?.opponent.label ?? bowler?.label}
-                onClear={() => setBowler(null)}
-                onSelect={(h) => h.kind === "player" && setBowler({ id: h.player.player_id, label: h.player.full_name || h.player.name })}
+                selectedLabel={matchup?.opponent.display_name || matchup?.opponent.label || bowler?.label}
+                onClear={() => update({ bowler: null, bowler_name: null })}
+                onSelect={(h) => h.kind === "player" && update({ bowler: h.player.player_id, bowler_name: h.player.display_name || h.player.full_name || h.player.name })}
               />
             ) : (
-              <Select value={bowlingType} onChange={setBowlingType} options={types} />
+              <Select value={bowlingType} onChange={(bowling_type) => update({ bowling_type })} options={types} />
             )}
           </div>
           <Field label="Ground (optional)">
-            <Select value={venue} onChange={setVenue} placeholder="Any ground" options={[...new Set([...(meta?.grounds ?? []), ...(venue ? [venue] : [])])]} />
+            <Select value={venue} onChange={(venue) => update({ venue })} placeholder="Any ground" options={[...new Set([...(meta?.grounds ?? []), ...(venue ? [venue] : [])])]} />
           </Field>
-          <Field label="Phase">
-            <Segmented size="sm" value={phase} onChange={setPhase} options={PHASES.map((p) => ({ value: p, label: p }))} />
-          </Field>
-          <Field label="Innings">
-            <Segmented
+          <div className="flex flex-col gap-1">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">Phase</span>
+            <Segmented ariaLabel="Phase" size="sm" value={phase} onChange={(phase) => update({ phase })} options={PHASE_OPTIONS.map((p) => ({ value: p, label: p }))} />
+          </div>
+          <div className="flex flex-col gap-1">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">Innings</span>
+            <Segmented ariaLabel="Innings"
               size="sm"
               value={innings}
-              onChange={setInnings}
+              onChange={(innings) => update({ innings })}
               options={[
+                { value: "Both", label: "Both" },
                 { value: 1, label: "1st" },
                 { value: 2, label: "2nd" },
               ]}
             />
-          </Field>
+          </div>
         </div>
       </Card>
 
@@ -140,7 +145,7 @@ export default function MatchupPage({ route }: { route: Route }) {
       {ready && !res.error && !matchup && <ResultSkeleton />}
       {ready && matchup && (
         <div className={cx("transition-opacity", res.loading && "opacity-60")}>
-          <MatchupResult r={matchup} />
+          <MatchupResult r={matchup} seasonFrom={q.get("season_from")} seasonTo={q.get("season_to")} />
         </div>
       )}
     </div>
@@ -151,7 +156,7 @@ function ResultSkeleton() {
   return (
     <div className="space-y-5">
       <Skeleton className="h-36 w-full rounded-2xl" />
-      <div className="grid gap-4 md:grid-cols-3">
+      <div className="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-3">
         <Skeleton className="h-72 rounded-2xl" />
         <Skeleton className="h-72 rounded-2xl" />
         <Skeleton className="h-72 rounded-2xl" />
@@ -181,7 +186,7 @@ function AdvantageMeter({ label, score }: { label: AdvantageLabel; score: number
         <span className="text-[22px] font-extrabold tracking-tight" style={{ color }}>
           {label}
         </span>
-        <span className="num text-xs text-muted">score {isNum(score) ? (score > 0 ? "+" : "") + score.toFixed(2) : "—"}</span>
+        <span className="num text-xs text-muted">score {fmtSigned(score, 2)}</span>
       </div>
       <div className="relative mt-3 h-3 rounded-full" style={{ background: `linear-gradient(90deg, ${C.crimson}, #FCA5A5 30%, #E2E8F0 50%, #99F6E4 70%, ${C.turf})` }}>
         <div className="absolute top-1/2 h-5 w-5 -translate-x-1/2 -translate-y-1/2 rounded-full border-[3px] border-white shadow-md" style={{ left: `${pos}%`, background: color }} />
@@ -197,8 +202,16 @@ function AdvantageMeter({ label, score }: { label: AdvantageLabel; score: number
   );
 }
 
-function MatchupResult({ r }: { r: MatchupResponse }) {
-  const h = r.historical;
+function MatchupResult({ r, seasonFrom, seasonTo }: { r: MatchupResponse; seasonFrom: string | null; seasonTo: string | null }) {
+  const h = r.observed_filtered ?? r.head_to_head_in_context ?? r.historical;
+  const career = r.observed_career ?? r.head_to_head;
+  const batterName = r.batter.display_name || r.batter.full_name || r.batter.name;
+  const opponentName = r.opponent.display_name || r.opponent.label;
+  const profileContext = { batter: r.batter.player_id, batter_name: batterName, bowler: r.opponent.id,
+    bowler_name: opponentName, phase: r.context.phase === "All" ? undefined : r.context.phase,
+    innings: r.context.innings === "Both" ? undefined : r.context.innings, ground: r.context.venue_canonical };
+  const phaseLabel = !r.context.phase || r.context.phase === "All" ? "All phases" : r.context.phase;
+  const inningsLabel = !r.context.innings || r.context.innings === "Both" ? "Both innings" : `Innings ${r.context.innings}`;
   const p = r.predicted;
   const lb = r.league_baseline;
   const histDismissPct = h.balls > 0 ? (h.dismissals / h.balls) * 100 : null;
@@ -227,25 +240,30 @@ function MatchupResult({ r }: { r: MatchupResponse }) {
   return (
     <div className="space-y-5">
       <FindingCard>
-        <div className="grid gap-5 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
+        <div className="grid min-w-0 grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
           <div>
             <div className="mb-4 flex flex-wrap items-center gap-2 text-[13px]">
-              <a href={href("players", [r.batter.player_id])} className="font-bold text-ink hover:text-turf hover:underline">
-                {r.batter.full_name}
+              <a href={href("players", [r.batter.player_id], { ...profileContext, role: "batting" })} className="font-bold text-ink hover:text-turf hover:underline">
+                {batterName}
               </a>
               <span className="text-muted">vs</span>
               {r.opponent.type === "bowler" && r.opponent.id ? (
-                <a href={href("players", [r.opponent.id])} className="font-bold text-ink hover:text-turf hover:underline">
-                  {r.opponent.label}
+                <a href={href("players", [r.opponent.id], { ...profileContext, role: "bowling" })} className="font-bold text-ink hover:text-turf hover:underline">
+                  {opponentName}
                 </a>
               ) : (
-                <span className="font-bold text-ink">{r.opponent.label}</span>
+                <span className="font-bold text-ink">{opponentName}</span>
               )}
               {r.opponent.bowling_type && r.opponent.type === "bowler" && <Pill>{r.opponent.bowling_type}</Pill>}
-              <Pill tone="ink">{r.context.phase}</Pill>
-              <Pill>Innings {r.context.innings}</Pill>
+            </div>
+            <div className="flex flex-wrap items-center gap-2" aria-label="Observed matchup sample">
+              <Pill tone="ink">{phaseLabel} · {inningsLabel} · <strong className="num">{fmtCount(h.balls, "balls")}</strong></Pill>
+              <Pill>Career all-phase H2H · <strong className="num">{fmtCount(career.balls, "balls")}</strong></Pill>
               {r.context.venue_canonical && <Pill tone="turf">{shortVenue(r.context.venue_canonical)}</Pill>}
             </div>
+            <p className="num mb-4 mt-2 text-xs text-ink-soft">
+              {fmtCount(h.runs, "runs")} · {fmtCount(h.dismissals, "dismissals")} · {fmtNum(h.strike_rate ?? strikeRate(h))} SR
+            </p>
             {p ? (
               <AdvantageMeter label={p.advantage_label} score={p.advantage_score} />
             ) : (
@@ -258,9 +276,15 @@ function MatchupResult({ r }: { r: MatchupResponse }) {
             )}
             <div className="mt-4 flex flex-wrap gap-2">
               {r.opponent.type === "bowler" && r.opponent.id && <a className="cc-action" href={href("war-room", [], {
-                batter: r.batter.player_id, batter_name: r.batter.full_name, bowler: r.opponent.id, bowler_name: r.opponent.label,
-                venue: r.context.venue_canonical, innings: r.context.innings,
+                batter: r.batter.player_id, batter_name: batterName, bowler: r.opponent.id, bowler_name: opponentName,
+                venue: r.context.venue_canonical, innings: profileContext.innings, phase: profileContext.phase,
+                season_from: seasonFrom, season_to: seasonTo,
               })}>Open in War Room <ArrowUpRight size={14} /></a>}
+              {r.opponent.type === "bowler" && r.opponent.id && <a className="cc-action" href={href("compare", [], {
+                ids: [r.batter.player_id, r.opponent.id].join(","), role: "overall",
+                ground: profileContext.ground, phase: profileContext.phase, innings: profileContext.innings,
+                season_from: seasonFrom, season_to: seasonTo,
+              })}>Compare these two <ArrowUpRight size={14} /></a>}
               <a className="cc-action" href={href("simulator", [], { mode: "entry", player: r.batter.player_id })}>
                 Entry-Point Optimizer <ArrowUpRight size={14} />
               </a>
@@ -272,17 +296,17 @@ function MatchupResult({ r }: { r: MatchupResponse }) {
 
       {p && <OutcomeStrip prediction={p} historical={h} />}
 
-      <div className="grid gap-4 md:grid-cols-3">
+      <div className="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-3">
         <CompareCard
           title="Raw historical"
           tone="ink"
-          subtitle={`${fmtInt(h.balls)} balls · ${fmtInt(h.runs)} runs · ${fmtInt(h.dismissals)} outs`}
+          subtitle={`${fmtCount(h.balls, "balls")} · ${fmtCount(h.runs, "runs")} · ${fmtCount(h.dismissals, "outs")}`}
           rows={[
             { label: "Strike rate", value: fmtNum(h.strike_rate ?? strikeRate(h)) },
             { label: "Balls per dismissal", value: fmtNum(histBPD) },
             { label: "Average", value: fmtNum(h.average) },
             { label: "Boundary %", value: fmtPct(h.boundary_pct) },
-            { label: "Dot %", value: fmtPct(h.dot_pct) },
+            { label: "Observed dot %", value: fmtPct(h.dot_pct) },
           ]}
           warn={h.balls < 30 ? "Fewer than 30 balls: the raw numbers are mostly noise." : undefined}
         />
@@ -299,7 +323,7 @@ function MatchupResult({ r }: { r: MatchupResponse }) {
             { label: "Expected balls per dismissal", value: fmtNum(p?.expected_balls_per_dismissal) },
             { label: "Dismissal prob / ball", value: fmtPct(prob(p?.dismissal_prob_per_ball), 2) },
             { label: "Boundary %", value: fmtPct(prob(p?.boundary_prob)) },
-            { label: "Dot %", value: fmtPct(prob(p?.dot_prob)) },
+            { label: "Model-blended dot %", value: fmtPct(prob(p?.dot_prob)) },
           ]}
         />
         <CompareCard
@@ -331,7 +355,7 @@ function MatchupResult({ r }: { r: MatchupResponse }) {
             />
           }
         />
-        <div className="grid gap-6 lg:grid-cols-[1fr_1.4fr]">
+        <div className="grid min-w-0 grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)]">
           <div className="min-w-0">
             <div className="mb-1 text-xs font-semibold text-ink-soft">Strike rate</div>
             <ResponsiveContainer width="100%" height={240}>
@@ -367,15 +391,16 @@ function MatchupResult({ r }: { r: MatchupResponse }) {
       </Card>
 
       {(byPhase.length > 0 || byGround.length > 0 || byInnings.length > 0) && (
-        <div className="grid gap-5 lg:grid-cols-2">
-          {byPhase.length > 0 && <BreakdownCard title="Head-to-head by phase" rows={byPhase} keyOf={(r) => r.phase ?? "—"} />}
-          {byInnings.length > 0 && <BreakdownCard title="Head-to-head by innings" rows={byInnings} keyOf={(r) => (r.innings_num ? `Innings ${r.innings_num}` : "—")} />}
+        <section aria-label="Head-to-head breakdowns" className="grid min-w-0 grid-cols-1 gap-5 lg:grid-cols-2">
+          <h2 className="text-sm font-semibold text-ink lg:col-span-2">{batterName} vs {opponentName} · Observed splits</h2>
+          {byPhase.length > 0 && <BreakdownCard title="Head-to-head by phase" caption={`All phases · ${inningsLabel} · ${r.context.venue_canonical ?? "All grounds"}`} rows={byPhase} keyOf={(r) => r.phase ?? "—"} />}
+          {byInnings.length > 0 && <BreakdownCard title="Head-to-head by innings" caption={`${phaseLabel} · Both innings · ${r.context.venue_canonical ?? "All grounds"}`} rows={byInnings} keyOf={(r) => (r.innings_num ? `Innings ${r.innings_num}` : "—")} />}
           {byGround.length > 0 && (
             <div className="lg:col-span-2">
-              <BreakdownCard title="Head-to-head by ground" rows={byGround} keyOf={(r) => r.venue_canonical ?? "—"} />
+              <BreakdownCard title="Head-to-head by ground" caption={`${phaseLabel} · ${inningsLabel} · All grounds`} rows={byGround} keyOf={(r) => r.venue_canonical ?? "—"} />
             </div>
           )}
-        </div>
+        </section>
       )}
     </div>
   );
@@ -385,23 +410,23 @@ function ShrinkageFunnel({ matchup, prediction }: { matchup: MatchupResponse; pr
   const weight = prediction.shrinkage_weight;
   const prior = matchup.context_baseline ?? matchup.league_baseline;
   return (
-    <section aria-label="Empirical Bayes shrinkage" className="space-y-3 rounded-xl border border-hair bg-chalk p-3 sm:p-4">
+    <section aria-label="How much we trust the head-to-head" className="space-y-3 rounded-xl border border-hair bg-chalk p-3 sm:p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="font-semibold text-ink">Empirical Bayes shrinkage</h3>
+        <h3 className="font-semibold text-ink">How much we trust the head-to-head</h3>
         <Pill tone={REL_TONE[prediction.sample_reliability]}>{prediction.sample_reliability}</Pill>
       </div>
       <ol className="space-y-2 border-l border-hair pl-3 text-xs">
-        <li><strong>League prior</strong> <span className="num text-muted">· {fmtNum(matchup.league_baseline.strike_rate)} SR</span></li>
-        <li><strong>{matchup.opponent.type === "bowler" ? "Batter & bowler priors" : "Batter & style priors"}</strong>
+        <li><strong>IPL scoring rate</strong> <span className="num text-muted">· {fmtNum(matchup.league_baseline.strike_rate)} SR</span></li>
+        <li><strong>{matchup.opponent.type === "bowler" ? "Batter and bowler records" : "Batter record against this style"}</strong>
           <div className="text-muted">Wider player records adjust the context par of <span className="num">{fmtNum(prior.strike_rate)}</span> SR.</div>
         </li>
-        <li><strong>Blended posterior</strong> <span className="num text-turf-strong">· {fmtNum(prediction.expected_strike_rate)} SR</span></li>
+        <li><strong>Expected outcome</strong> <span className="num text-turf-strong">· {fmtNum(prediction.expected_strike_rate)} SR</span></li>
       </ol>
       <div className="flex h-2 overflow-hidden rounded-full bg-grid" aria-hidden="true">
         <span className="bg-turf" style={{ width: fmtProb(weight, 2) }} />
       </div>
       <div className="flex flex-wrap justify-between gap-x-2 text-xs text-muted">
-        <span><strong className="num text-turf-strong">{fmtProb(weight)}</strong> sample weight · <span className="num">{fmtInt(matchup.historical.balls)} balls</span></span>
+        <span><strong className="num text-turf-strong">{fmtProb(weight)}</strong> sample weight · <span className="num">{fmtCount((matchup.observed_filtered ?? matchup.head_to_head_in_context ?? matchup.historical).balls, "balls")}</span></span>
         <span><strong className="num">{fmtProb(1 - weight)}</strong> prior</span>
       </div>
       <p className="text-[11px] text-muted">With fewer head-to-head balls, the model gives more weight to the priors.</p>
@@ -503,11 +528,11 @@ function CIStrip({ lo, hi, mid, base }: { lo: number; hi: number; mid: number; b
   );
 }
 
-function BreakdownCard({ title, rows, keyOf }: { title: string; rows: MatchupBreakdownRow[]; keyOf: (r: MatchupBreakdownRow) => string }) {
+function BreakdownCard({ title, caption, rows, keyOf }: { title: string; caption: string; rows: MatchupBreakdownRow[]; keyOf: (r: MatchupBreakdownRow) => string }) {
   return (
     <Card>
-      <SectionTitle title={title} />
-      <DataTable
+      <SectionTitle title={title} subtitle={caption + " · Observed balls only"} />
+      <div className="min-w-0 overflow-x-auto"><DataTable
         rows={rows}
         rowKey={keyOf}
         initialSort="balls"
@@ -520,7 +545,7 @@ function BreakdownCard({ title, rows, keyOf }: { title: string; rows: MatchupBre
           { key: "sr", label: "SR", align: "right", sortValue: (r) => strikeRate(r), render: (r) => <span className="font-semibold text-turf">{fmtNum(strikeRate(r))}</span> },
           { key: "dot", label: "Dot %", align: "right", sortValue: (r) => r.dot_pct, render: (r) => fmtPct(r.dot_pct) },
         ]}
-      />
+      /></div>
     </Card>
   );
 }

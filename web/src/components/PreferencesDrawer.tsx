@@ -1,8 +1,8 @@
 import { useEffect, useRef } from "react";
 import { ArrowUpRight, SlidersHorizontal, Trash2, X } from "lucide-react";
-import { ERAS, savedHref, usePrefs } from "../lib/prefs";
+import { ACTIVE_FRANCHISES, ERAS, savedHref, usePrefs } from "../lib/prefs";
 import { useMeta } from "./Filters";
-import { Field, Segmented, Select } from "./ui";
+import { Field, Segmented, inputCls } from "./ui";
 
 export default function PreferencesDrawer({ onClose }: { onClose: () => void }) {
   const { favoriteTeam, defaultEra, tableDensity, savedQueries, setPrefs } = usePrefs();
@@ -19,9 +19,13 @@ export default function PreferencesDrawer({ onClose }: { onClose: () => void }) 
       <button className="cc-action" aria-label="Close preferences" onClick={onClose}><X size={16} /></button>
     </div>
     <div className="space-y-6 py-6">
-      <Field label="Favorite team"><Select value={favoriteTeam} onChange={favoriteTeam => setPrefs(p => ({ ...p, favoriteTeam }))} options={meta?.teams ?? []} placeholder="No favorite" /></Field>
-      <Field label="Default era"><Segmented value={defaultEra} options={ERAS} onChange={defaultEra => setPrefs(p => ({ ...p, defaultEra }))} /></Field>
-      <Field label="Table density"><Segmented value={tableDensity} options={[{ value: "comfortable", label: "Comfortable" }, { value: "compact", label: "Compact" }]} onChange={tableDensity => setPrefs(p => ({ ...p, tableDensity }))} /></Field>
+      <Field label="Favorite team"><select value={favoriteTeam} className={inputCls} onChange={e => setPrefs(p => ({ ...p, favoriteTeam: e.target.value }))}>
+        <option value="">No favorite</option>
+        <optgroup label="Active IPL franchises">{ACTIVE_FRANCHISES.map(team => <option key={team}>{team}</option>)}</optgroup>
+        <optgroup label="Historical teams">{[...new Set([...(meta?.teams ?? []), favoriteTeam])].filter(team => team && !(ACTIVE_FRANCHISES as readonly string[]).includes(team)).map(team => <option key={team}>{team}</option>)}</optgroup>
+      </select></Field>
+      <Field label="Default era"><Segmented ariaLabel="Default era" value={defaultEra} options={ERAS} onChange={defaultEra => setPrefs(p => ({ ...p, defaultEra }))} /></Field>
+      <Field label="Table density"><Segmented ariaLabel="Table density" value={tableDensity} options={[{ value: "comfortable", label: "Comfortable" }, { value: "compact", label: "Compact" }]} onChange={tableDensity => setPrefs(p => ({ ...p, tableDensity }))} /></Field>
     </div>
     <section className="border-t border-hair pt-5"><h3 className="font-editorial text-2xl">Saved queries</h3>
       {!savedQueries.length && <p className="mt-2 text-sm text-muted">Save a query in Statsguru or the Player Explorer to revisit it here.</p>}

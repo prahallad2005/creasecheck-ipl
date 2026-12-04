@@ -37,8 +37,8 @@ const groups: Record<Discipline, string[]> = {
   team: ["team", "season", "ground", "opposition", "phase", "over", "stage", "innings", "match_innings"],
 };
 const metrics = {
-  batting: "matches innings runs balls dismissals not_outs average strike_rate fours sixes fifties hundreds high_score boundary_pct dot_pct",
-  bowling: "matches innings balls overs maidens runs_conceded wickets economy average strike_rate three_w four_w best_figures dot_pct boundary_pct",
+  batting: "matches innings runs balls dismissals not_outs average strike_rate fours sixes fifties hundreds high_score boundaries boundary_pct dot_pct",
+  bowling: "matches innings balls overs maidens runs_conceded wickets economy average strike_rate three_w four_w best_figures dot_pct boundaries boundary_pct",
   partnerships: "innings runs balls run_rate fours sixes fifty_plus hundred_plus highest dot_pct boundary_pct",
   team: "matches innings wins win_pct runs balls wickets avg_total run_rate fours sixes boundary_pct dot_pct highest_total lowest_total",
 };
@@ -56,7 +56,7 @@ function options(keys: string[]) { return keys.map(value => ({ value, label: lab
 function display(value: StatsRow[string]) {
   if (value == null) return "—";
   if (typeof value === "boolean") return value ? "Yes" : "No";
-  return typeof value === "number" ? value.toLocaleString("en-IN", { maximumFractionDigits: 2 }) : value;
+  return typeof value === "number" ? value.toLocaleString("en-IN", { maximumFractionDigits: 2, signDisplay: "negative" }) : value;
 }
 
 function queryState(query: URLSearchParams): StatsguruParams & Required<Pick<StatsguruParams, "discipline" | "group_by" | "sort" | "order" | "limit">> {
@@ -69,6 +69,9 @@ function queryState(query: URLSearchParams): StatsguruParams & Required<Pick<Sta
     limit: Number(query.get("limit") || 100),
     min_innings: Number(query.get("min_innings") || 0), min_balls: Number(query.get("min_balls") || 0),
     player_id: query.get("player_id") || undefined,
+    vs_bowler_id: query.get("vs_bowler_id") || undefined, vs_batter_id: query.get("vs_batter_id") || undefined,
+    left_arm_spin: query.get("left_arm_spin") === "1" ? 1 : undefined, decided_only: query.get("decided_only") === "1" ? 1 : undefined,
+    min_matches: Number(query.get("min_matches")) || undefined,
   };
 }
 
@@ -79,7 +82,14 @@ export default function StatsguruPage({ route }: { route: Route }) {
   const params = queryState(seeded);
   const { discipline, group_by, sort, order } = params;
   const filters = filtersFromQuery(seeded);
-  const selection: Record<string, string> = { ...stringParams(params), ...(route.query.has("player_name") ? { player_name: route.query.get("player_name")! } : {}) };
+  const selection: Record<string, string> = { ...stringParams(params),
+    ...(route.query.has("player_name") ? { player_name: route.query.get("player_name")! } : {}),
+    ...(route.query.has("vs_name") ? { vs_name: route.query.get("vs_name")! } : {}) };
+  const playerId = params.player_id ?? "";
+  const playerDetail = useAsync(s => api.player(playerId, {}, s), `statsguru-player:${playerId}`, !!playerId && !selection.player_name);
+  const resolvedPlayer = playerDetail.data?.player.player_id === playerId ? playerDetail.data.player : undefined;
+  const playerName = selection.player_name || resolvedPlayer?.display_name || resolvedPlayer?.full_name
+    || resolvedPlayer?.name || (playerId ? (playerDetail.error ? "Unknown player" : "Loading…") : "");
   const hash = href("statsguru", [], selection);
   useEffect(() => {
     if (window.location.hash.split("?")[0] === "#/statsguru" && !route.query.size) replaceRoute("statsguru", [], selection);
@@ -126,8 +136,12 @@ export default function StatsguruPage({ route }: { route: Route }) {
     { label: "Batter hand", value: filters.batter_hand, patch: { batter_hand: "" } },
     { label: "Overs", value: filters.over_from || filters.over_to ? `${filters.over_from || 1}–${filters.over_to || 20}` : "", patch: { over_from: "", over_to: "" } },
     { label: "Seasons", value: !selectedEra && !singleSeason ? `${filters.season_from || "First"}–${filters.season_to || "Latest"}` : "", patch: eraRange("all_time") },
-    { label: "Player", value: selection.player_name || params.player_id || "", patch: { player_id: "", player_name: "" } },
+    { label: "Player", value: playerName, patch: { player_id: "", player_name: "" } },
     { label: "Min innings", value: params.min_innings ? String(params.min_innings) : "", patch: { min_innings: 0 } },
+    { label: "Versus player", value: selection.vs_name || params.vs_bowler_id || params.vs_batter_id || "", patch: { vs_name: "", vs_bowler_id: "", vs_batter_id: "" } },
+    { label: "Bowling group", value: params.left_arm_spin ? "Left-arm spin" : "", patch: { left_arm_spin: "" } },
+    { label: "Match result", value: params.decided_only ? "Decided matches" : "", patch: { decided_only: "" } },
+    { label: "Min matches", value: params.min_matches ? String(params.min_matches) : "", patch: { min_matches: 0 } },
     { label: "Limit", value: params.limit !== 100 ? String(params.limit) : "", patch: { limit: 100 } },
   ];
   const active = advanced.filter(f => f.value);
@@ -235,7 +249,7 @@ export default function StatsguruPage({ route }: { route: Route }) {
         <div className="flex flex-col gap-1">
           <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">Discipline</span>
           <div className="flex min-h-9 items-center">
-            <Segmented size="sm" value={discipline} options={disciplines} onChange={d => update({ discipline: d, group_by: groups[d][0], sort: defaultSort(d) })} />
+            <Segmented ariaLabel="Discipline" size="sm" value={discipline} options={disciplines} onChange={d => update({ discipline: d, group_by: groups[d][0], sort: defaultSort(d) })} />
           </div>
         </div>
         <Field label="Group by" className="w-32"><Select value={group_by} options={options(groups[discipline])} onChange={g => update({ group_by: g, sort: defaultSort(discipline) })} /></Field>
@@ -263,8 +277,8 @@ export default function StatsguruPage({ route }: { route: Route }) {
       </div>}
       <div id={advancedId} hidden={!expanded} className="mt-3 border-t border-hair pt-3">
         <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
-          <Field label="Player"><SearchCombobox placeholder="Search players…" include={["players"]} selectedLabel={selection.player_name || params.player_id}
-            onSelect={hit => { if (hit.kind === "player") update({ player_id: hit.player.player_id, player_name: hit.player.full_name }); }}
+          <Field label="Player"><SearchCombobox placeholder="Search players…" include={["players"]} selectedLabel={playerName}
+            onSelect={hit => { if (hit.kind === "player") update({ player_id: hit.player.player_id, player_name: hit.player.display_name || hit.player.full_name || hit.player.name }); }}
             onClear={() => update({ player_id: "", player_name: "" })} /></Field>
           <Field label="Sort by"><Select value={sort} options={options(sorts.includes(sort) ? sorts : [...sorts, sort])} onChange={sort => update({ sort })} /></Field>
           <Field label="Order"><Select value={order} options={[{ value: "desc", label: "Descending" }, { value: "asc", label: "Ascending" }]} onChange={order => update({ order })} /></Field>
@@ -287,15 +301,15 @@ function Results({ data }: { data: StatsguruResult }) {
   const { favoriteTeam, hiddenColumns } = usePrefs();
   const { discipline, group_by, rows, summary, chart_hint } = data;
   const identifier = rows[0]?.label != null ? "label" : "player_name";
-  const keys = Object.keys(rows[0] ?? {}).filter(k => ![identifier, "key", "match_id"].includes(k) && !k.endsWith("_id"));
+  const keys = Object.keys(rows[0] ?? {}).filter(k => ![identifier, "display_name", "key", "match_id"].includes(k) && !k.endsWith("_id"));
   const rates = ["strike_rate", "average", "economy", "boundary_pct", "win_pct"];
   const cohort = [`IPL ${discipline}`, data.filters.min_balls ? `min ${data.filters.min_balls} balls` : null, data.filters.min_innings ? `min ${data.filters.min_innings} innings` : null, "displayed rows"].filter(Boolean).join(" · ");
   const columns: Column<StatsRow>[] = [identifier, ...keys].map(k => ({
     heat: rates.includes(k) ? k === "economy" || (discipline === "bowling" && k !== "win_pct") ? "low" : "high" : undefined,
     key: k, label: k === identifier ? (k === "player_name" ? "Player" : label(group_by)) : label(k),
     align: rows.some(r => isNum(r[k])) ? "right" : "left",
-    render: r => k === identifier ? <strong>{display(r[k])}</strong> : k === "season" ? String(r[k] ?? "—") : display(r[k]),
-    sortValue: r => typeof r[k] === "boolean" ? Number(r[k]) : r[k] as string | number | null,
+    render: r => k === identifier ? <strong>{display(r.display_name || r[k])}</strong> : k === "season" ? String(r[k] ?? "—") : display(r[k]),
+    sortValue: r => k === identifier && r.display_name ? r.display_name : typeof r[k] === "boolean" ? Number(r[k]) : r[k] as string | number | null,
   }));
   const pickerId = `statsguru-${discipline}-${group_by}`;
   const defaultHidden = group_by === "player" && (discipline === "batting" || discipline === "bowling")
@@ -372,7 +386,7 @@ function QueryChart({ data }: { data: StatsguruResult }) {
     subtitle={!line && data.rows.length > 12 ? "First 12 groups in query order" : undefined}
     right={<Field label="Chart metric"><Select value={metric} onChange={setMetric} options={options(numeric.includes(metric) ? numeric : [metric, ...numeric])} /></Field>} />
     <ResponsiveContainer width="100%" height={245}><Chart data={rows} margin={{ left: 0, right: 16, bottom: 12 }}>
-      <CartesianGrid vertical={false} stroke={C.grid} /><XAxis dataKey={hint.x_key} {...axisProps} tickFormatter={v => String(v).length > 16 ? String(v).slice(0, 14) + "…" : String(v)} /><YAxis {...axisProps} />
+      <CartesianGrid vertical={false} stroke={C.grid} /><XAxis dataKey={hint.x_key === "label" || hint.x_key === "player_name" ? (row: StatsRow) => row.display_name || row[hint.x_key] : hint.x_key} {...axisProps} tickFormatter={v => String(v).length > 16 ? String(v).slice(0, 14) + "…" : String(v)} /><YAxis {...axisProps} />
       <Tooltip {...tooltipProps} />
       {line ? <Line dataKey={metric} name={label(metric)} stroke={C.turf} strokeWidth={2.5} dot={{ r: 3 }} isAnimationActive={false} /> :
         <Bar dataKey={metric} name={label(metric)} fill={C.turf} radius={[4, 4, 0, 0]} maxBarSize={45} isAnimationActive={false} />}

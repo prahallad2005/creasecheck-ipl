@@ -24,6 +24,7 @@ are a pandas filter away:
 from __future__ import annotations
 
 import json
+from functools import cached_property
 from threading import Lock
 import math
 from pathlib import Path
@@ -43,12 +44,15 @@ from models.common import (
     player_lookup,
     rnd,
 )
+from models.player_names import display_name, player_label
 
 XR_SMOOTHING_BALLS = 150.0   # pseudo-balls pulling a venue cell toward its all-venue parent
 STRIKER_SHARE = 0.58         # share of an over a set striker typically faces after rotation
 
 TABLES = ("impact_batting", "impact_bowling", "impact_batting_season", "impact_bowling_season",
           "impact_match_performances", "impact_match_ledger", "impact_eras")
+PHASE_TABLES = ("impact_batting_season_phase", "impact_bowling_season_phase", "impact_match_phase")
+LAZY_TABLES = {"impact_match_performances", *PHASE_TABLES}
 
 
 def _clutch_weight(pre: np.ndarray, is_death_chase: np.ndarray) -> np.ndarray:
@@ -135,7 +139,7 @@ def _clean(obj):
 
 
 class _ImpactTables(dict):
-    """Keep existing table access while deferring the large match parquet."""
+    """Defer match and phase data until a query needs it."""
 
     def __init__(self, directory):
         self._directory = directory
@@ -144,7 +148,7 @@ class _ImpactTables(dict):
                           for name in TABLES if name != "impact_match_performances"})
 
     def __missing__(self, key):
-        if key != "impact_match_performances":
+        if key not in self:
             raise KeyError(key)
         with self._lock:
             if key not in self.keys():
@@ -152,7 +156,9 @@ class _ImpactTables(dict):
             return self[key]
 
     def __contains__(self, key):
-        return key == "impact_match_performances" or super().__contains__(key)
+        return super().__contains__(key) or (
+            key in LAZY_TABLES and (self._directory / f"{key}.parquet").is_file()
+        )
 
     def get(self, key, default=None):
         return self[key] if key in self else default
@@ -163,6 +169,12 @@ class ImpactModel:
         self.t: dict[str, pd.DataFrame] = {}
         self.players: dict = {}
         self.metrics: dict = {}
+
+    @cached_property
+    def mvp(self):
+        from models.mvp import MvpIndex
+
+        return MvpIndex(self.t)
 
     # ----------------------------------------------------------------- training
     def train(self, db_path: str | Path = DEFAULT_DB, win_prob_model=None,
@@ -261,6 +273,7 @@ class ImpactModel:
 
         self.players = player_lookup(db_path)
         self._aggregate(d, db_path)
+        self.__dict__.pop("mvp", None)
         self.save(out)
 
         bat = self.t["impact_batting"]
@@ -349,6 +362,8 @@ class ImpactModel:
         b_all = bat_i.groupby("batter_id").agg(**bat_aggs).reset_index().rename(columns={"batter_id": "player_id"})
         b_season = bat_i.groupby(["batter_id", "season"]).agg(**bat_aggs).reset_index().rename(
             columns={"batter_id": "player_id"})
+        b_phase = bat_i.groupby(["batter_id", "season", "phase"]).agg(**bat_aggs).reset_index().rename(
+            columns={"batter_id": "player_id"})
 
         legal = d.is_legal_ball
         bw = d.assign(legal=legal.astype(int), inn_key=d.match_id + "|" + d.innings.astype(str))
@@ -362,8 +377,10 @@ class ImpactModel:
         w_all = bw.groupby("bowler_id").agg(**bowl_aggs).reset_index().rename(columns={"bowler_id": "player_id"})
         w_season = bw.groupby(["bowler_id", "season"]).agg(**bowl_aggs).reset_index().rename(
             columns={"bowler_id": "player_id"})
+        w_phase = bw.groupby(["bowler_id", "season", "phase"]).agg(**bowl_aggs).reset_index().rename(
+            columns={"bowler_id": "player_id"})
 
-        for t in (b_all, b_season, w_all, w_season):
+        for t in (b_all, b_season, b_phase, w_all, w_season, w_phase):
             t["full_name"] = t.player_id.map(pl["full_name"]).fillna(t.player_id.map(pl["name"]))
             t["name"] = t.player_id.map(pl["name"])
         for t in (b_all, b_season):
@@ -373,6 +390,9 @@ class ImpactModel:
             t["bowling_type"] = t.player_id.map(pl["bowling_type"])
             t["bowling_category"] = t.player_id.map(pl["bowling_category"])
             self._derive_bowling(t)
+        b_phase["batting_hand"] = b_phase.player_id.map(pl["batting_hand"])
+        w_phase["bowling_type"] = w_phase.player_id.map(pl["bowling_type"])
+        w_phase["bowling_category"] = w_phase.player_id.map(pl["bowling_category"])
         b_all["impact_rating"] = np.nan
         q = b_all.balls >= 250
         b_all.loc[q, "impact_rating"] = _rating(b_all[q], self._bat_rating_cols())
@@ -381,15 +401,21 @@ class ImpactModel:
         w_all.loc[q, "impact_rating"] = _rating(w_all[q], self._bowl_rating_cols())
 
         # --- per match, per player, per role: only matches with WPA, since that is what the table is read for
+        dismissals = d.loc[d.player_out_id.notna() & ~d.wicket_kind.isin(("retired hurt", "retired not out")),
+                           ["match_id", "innings", "player_out_id"]].drop_duplicates()
+        dismissed = pd.MultiIndex.from_frame(dismissals.rename(columns={"player_out_id": "batter_id"}))
+        bat_i = bat_i.assign(match_out=pd.MultiIndex.from_frame(bat_i[["match_id", "innings", "batter_id"]]).isin(dismissed))
         bm = bat_i[bat_i.wpa_scored].groupby(["match_id", "batter_id"]).agg(
-            runs=("runs_batter", "sum"), balls=("runs_batter", "size"), out=("batter_out", "max"),
+            runs=("runs_batter", "sum"), balls=("runs_batter", "size"), out=("match_out", "max"),
             wpa_added=("bat_wpa", "sum"), clutch_wpa=("bat_clutch", "sum"), fours=("is_four", "sum"),
+            raa=("raa_bat", "sum"),
             sixes=("is_six", "sum"), opponent=("bowling_team", "first"), team=("batting_team", "first"),
         ).reset_index().rename(columns={"batter_id": "player_id"})
         bm["role"] = "batting"
         wm = bw[bw.wpa_scored].groupby(["match_id", "bowler_id"]).agg(
             balls=("legal", "sum"), runs=("bowler_runs", "sum"), wickets=("is_bowler_wicket", "sum"),
             wpa_added=("bowl_wpa", "sum"), clutch_wpa=("bowl_clutch", "sum"),
+            raa=("raa_bowl", "sum"),
             opponent=("batting_team", "first"), team=("bowling_team", "first"),
         ).reset_index().rename(columns={"bowler_id": "player_id"})
         wm["role"] = "bowling"
@@ -408,6 +434,24 @@ class ImpactModel:
             (mp.balls.fillna(0).astype(int) // 6).astype(str) + "." + (mp.balls.fillna(0).astype(int) % 6).astype(str) +
             " ov) vs " + mp.opponent.astype(str),
         )
+
+        # Keep regulation figures even in matches where the WPA model cannot score the chase.
+        match_phase = pd.concat([
+            bat_i.groupby(["match_id", "batter_id", "phase"]).agg(
+                balls=("runs_batter", "size"), runs=("runs_batter", "sum"), wickets=("batter_out", "sum"),
+                out=("match_out", "max"),
+                raa=("raa_bat", "sum"), wpa_added=("bat_wpa", "sum"), clutch_wpa=("bat_clutch", "sum"),
+                team=("batting_team", "first"), opponent=("bowling_team", "first"),
+            ).reset_index().rename(columns={"batter_id": "player_id"}).assign(role="batting"),
+            bw.groupby(["match_id", "bowler_id", "phase"]).agg(
+                balls=("legal", "sum"), runs=("bowler_runs", "sum"), wickets=("is_bowler_wicket", "sum"),
+                raa=("raa_bowl", "sum"), wpa_added=("bowl_wpa", "sum"), clutch_wpa=("bowl_clutch", "sum"),
+                team=("bowling_team", "first"), opponent=("batting_team", "first"),
+            ).reset_index().rename(columns={"bowler_id": "player_id"}).assign(role="bowling"),
+        ], ignore_index=True)
+        match_phase["season"] = match_phase.match_id.map(mt.season).astype(int)
+        match_phase = match_phase[["match_id", "player_id", "role", "phase", "team", "opponent", "balls",
+                                   "runs", "wickets", "out", "raa", "wpa_added", "clutch_wpa", "season"]]
 
         # --- season scoring context
         mt_r = load_matches(db_path)
@@ -444,6 +488,8 @@ class ImpactModel:
             "impact_batting": b_all, "impact_bowling": w_all,
             "impact_batting_season": b_season, "impact_bowling_season": w_season,
             "impact_match_performances": mp, "impact_match_ledger": self._ledger(d), "impact_eras": eras,
+            "impact_batting_season_phase": b_phase, "impact_bowling_season_phase": w_phase,
+            "impact_match_phase": match_phase,
         }
 
     @staticmethod
@@ -481,7 +527,8 @@ class ImpactModel:
     def save(self, out_dir: str | Path) -> None:
         out = Path(out_dir)
         if isinstance(self.t, _ImpactTables):
-            self.t["impact_match_performances"]
+            for name in LAZY_TABLES:
+                self.t.get(name)
         for name, df in self.t.items():
             df.to_parquet(out / f"{name}.parquet", index=False)
 
@@ -510,15 +557,19 @@ class ImpactModel:
                  "runs_conceded", "wickets", "raw_econ", "expected_econ", "true_econ_delta", "bowling_raa",
                  "total_wpa", "clutch_wpa", "wpa_per_match", "impact_rating"]
 
-    def _filtered(self, role: str, min_balls: int, season_from: int | None, season_to: int | None) -> pd.DataFrame:
+    def _filtered(self, role: str, min_balls: int, season_from: int | None, season_to: int | None,
+                  phase: str | None = None) -> pd.DataFrame:
         batting = role == "batting"
-        if season_from is None and season_to is None:
+        if season_from is None and season_to is None and phase is None:
             df = self.t["impact_batting" if batting else "impact_bowling"].copy()
         else:
-            s = self.t["impact_batting_season" if batting else "impact_bowling_season"]
+            suffix = "_phase" if phase else ""
+            s = self.t[f"impact_{role}_season{suffix}"]
             lo = season_from if season_from is not None else 0
             hi = season_to if season_to is not None else 10_000
             s = s[(s.season >= lo) & (s.season <= hi)]
+            if phase:
+                s = s[s.phase == phase]
             add = (["runs", "balls", "dismissals", "xr", "xw", "batting_raa", "total_wpa", "clutch_wpa", "matches",
                     "wpa_matches", "innings", "fours", "sixes"] if batting else
                    ["balls", "deliveries", "runs_conceded", "wickets", "xr", "xw", "bowling_raa", "total_wpa",
@@ -546,7 +597,8 @@ class ImpactModel:
         ascending = sort_col == "true_econ_delta"  # conceding fewer than expected is better
         df = df.sort_values(sort_col, ascending=ascending).head(limit)
         cols = self.BAT_COLS if batting else self.BOWL_COLS
-        return [_clean(r) for r in df[cols].to_dict("records")]
+        return [_clean({**r, "display_name": display_name(r["player_id"], r["full_name"], r["name"])})
+                for r in df[cols].to_dict("records")]
 
     def _row(self, table: str, player_id: str, cols: list[str]) -> dict | None:
         t = self.t[table]
@@ -557,6 +609,7 @@ class ImpactModel:
         out = {c: rec[c] for c in cols if c in rec.index}
         extra = ["dismissals", "average", "fours", "sixes"] if table == "impact_batting" else ["dots", "extras_per_ball"]
         out.update({c: rec[c] for c in extra if c in rec.index})
+        out["display_name"] = display_name(player_id, rec.full_name, rec["name"])
         return _clean(out)
 
     def get_player_impact(self, player_id: str) -> dict:
@@ -595,6 +648,7 @@ class ImpactModel:
         return {
             "player_id": player_id,
             "full_name": info.get("full_name") or (bat or bowl).get("full_name"),
+            "display_name": (bat or bowl)["display_name"],
             "batting": bat,
             "bowling": bowl,
             "season_trend": trend,
@@ -641,13 +695,14 @@ class ImpactModel:
         evals = []
         states = []
         for bid in bowler_ids:
-            rs = matchup_model.ball_rates(striker_id, bid, venue_canonical, phase, innings)
-            rn = matchup_model.ball_rates(non_striker_id, bid, venue_canonical, phase, innings) if non_striker_id else rs
+            rs = matchup_model.ball_rates(striker_id, bid, venue_canonical, phase, innings, wickets_down=wickets)
+            rn = (matchup_model.ball_rates(non_striker_id, bid, venue_canonical, phase, innings, wickets_down=wickets)
+                  if non_striker_id else rs)
             extras = float(bowl_tab.loc[bid, "extras_per_ball"]) if bid in bowl_tab.index else 0.06
             exp_runs = n_s * rs["runs"] + n_n * rn["runs"] + n_balls * extras
-            p0 = (1 - rs["dis"]) ** n_s * (1 - rn["dis"]) ** n_n
-            lam = -math.log(max(p0, 1e-9))
-            pk = np.array([p0, lam * math.exp(-lam), 0.0])
+            p_ball = ns_share * rs["dis"] + (1 - ns_share) * rn["dis"]
+            p0 = (1 - p_ball) ** n_balls
+            pk = np.array([p0, n_balls * p_ball * (1 - p_ball) ** (n_balls - 1), 0.0])
             pk[2] = max(1 - pk[0] - pk[1], 0.0)
             # an over with a wicket in it usually yields fewer runs
             damp = np.array([1.0, 0.85, 0.7])
@@ -658,7 +713,7 @@ class ImpactModel:
                 for x, w in zip(gh_x, gh_w):
                     r_add = max(run_means[k] + x * sd, 0.0)
                     states.append((len(evals), pk[k] * w, br - n_balls, runs + r_add, min(wickets + k, 10)))
-            evals.append({"bowler_id": bid, "rs": rs, "rn": rn, "exp_runs": exp_runs, "p_wicket": 1 - p0})
+            evals.append({"bowler_id": bid, "rs": rs, "exp_runs": exp_runs, "p_ball": p_ball, "p_wicket": 1 - p0})
 
         st = np.array([s[1:] for s in states], dtype=float)
         owner = np.array([s[0] for s in states])
@@ -677,46 +732,49 @@ class ImpactModel:
             hb, hr, hd = h_s[0] + h_n[0], h_s[1] + h_n[1], h_s[2] + h_n[2]
             recs.append({
                 "bowler_id": bid, "full_name": info["full_name"], "bowling_type": info["bowling_type"],
+                "display_name": player_label(players, bid),
                 "bowling_category": info["bowling_category"],
                 "expected_over_runs": round(e["exp_runs"], 2),
                 "expected_wicket_prob": round(e["p_wicket"], 3),
+                "wicket_prob_per_ball": round(e["p_ball"], 6),
                 "expected_bowling_win_prob_after": round(float(after), 4),
                 "expected_wp_swing": round(float(after - cur_bowl), 4),
                 "historical_h2h_balls": int(hb),
                 "historical_h2h_sr": round(100 * hr / hb, 1) if hb else None,
                 "historical_h2h_dismissals": int(hd),
-                "_h2h_striker": h_s, "_rs": e["rs"], "_name": info.get("name") or info["full_name"],
+                "_h2h_striker": h_s, "_rs": e["rs"],
             })
         recs.sort(key=lambda r: r["expected_bowling_win_prob_after"], reverse=True)
         striker = players[striker_id]
         for i, r in enumerate(recs, start=1):
             r["rank"] = i
-            r["tactical_rationale"] = self._rationale(r, striker, innings, runs, wickets, target, br, bowled, recs)
+            r["tactical_rationale"] = self._rationale(
+                r, player_label(players, striker_id), striker["batting_hand"], innings, runs, wickets,
+                target, br, bowled, recs,
+            )
             r.pop("_h2h_striker")
             r.pop("_rs")
-            r.pop("_name")
         ordered = [{"rank": r.pop("rank"), **r} for r in recs]
 
         def person(pid):
             if not pid:
                 return None
             p = players[pid]
-            return {"player_id": pid, "full_name": p["full_name"], "batting_hand": p["batting_hand"]}
+            return {"player_id": pid, "full_name": p["full_name"], "display_name": player_label(players, pid),
+                    "batting_hand": p["batting_hand"]}
 
         return {
             "match_state": {"innings": innings, "over": over, "runs": runs, "wickets": wickets, "target": target,
                             "venue_canonical": venue_canonical, "phase": phase, "balls_in_simulated_over": n_balls,
-                            "current_bowling_win_prob": round(cur_bowl, 4)},
+                            "current_bowling_win_prob": cur_bowl, "current_batting_win_prob": state["batting_win_prob"]},
             "striker": person(striker_id),
             "non_striker": person(non_striker_id),
             "recommendations": ordered,
         }
 
     @staticmethod
-    def _rationale(r, striker, innings, runs, wickets, target, br, bowled, recs) -> str:
-        # scorecard names ("Rashid Khan", "B Kumar"): the last word of a full name gives "Arman", "Singh"
-        bat_name = striker.get("name") or striker["full_name"]
-        bowl_name = r["_name"]
+    def _rationale(r, bat_name, batting_hand, innings, runs, wickets, target, br, bowled, recs) -> str:
+        bowl_name = r["display_name"]
         b, rr, dis = r["_h2h_striker"][:3]
         if b >= 12 and dis >= 2:
             hook = f"{bowl_name} has removed {bat_name} {dis} times in {b} balls"
@@ -725,7 +783,7 @@ class ImpactModel:
         elif b >= 12 and 100 * rr / b > 165:
             hook = f"Risky: {bat_name} has struck {bowl_name} at {100 * rr / b:.0f} over {b} balls"
         else:
-            hook = (f"{r['bowling_type']} vs {striker['batting_hand'].lower()} {bat_name} projects a strike rate of "
+            hook = (f"{bowl_name} ({r['bowling_type']}) against {batting_hand.lower()} {bat_name} projects a strike rate of "
                     f"{100 * r['_rs']['runs']:.0f}")
         if innings == 2:
             need = target - runs
@@ -733,5 +791,9 @@ class ImpactModel:
         else:
             sit = f"at {runs}/{wickets} after {bowled // 6}.{bowled % 6} overs"
         verdict = "best option" if r is recs[0] else ("avoid here" if r is recs[-1] and len(recs) > 2 else "viable")
-        return (f"{hook}; model expects {r['expected_over_runs']:.1f} runs and a {100 * r['expected_wicket_prob']:.0f}% "
+        return (f"{hook}. The model expects {r['expected_over_runs']:.1f} runs and a {100 * r['expected_wicket_prob']:.0f}% "
                 f"wicket chance {sit} ({verdict}, {100 * r['expected_wp_swing']:+.1f} pts bowling win probability).")
+
+
+if __name__ == "__main__":
+    print(json.dumps(ImpactModel().train(), indent=2))

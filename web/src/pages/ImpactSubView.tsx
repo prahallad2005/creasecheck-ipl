@@ -2,16 +2,15 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Bar, CartesianGrid, ComposedChart, Legend, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { ArrowLeftRight, History, Loader2, Play, TriangleAlert, X } from "lucide-react";
 import { useMeta } from "../components/Filters";
-import { SearchCombobox, type SearchHit } from "../components/SearchCombobox";
+import { ImpactSubSkips } from "../components/ImpactSubSkips";
 import { C, Card, DataTable, EmptyState, ErrorBanner, Field, Pill, SectionTitle, Segmented, Select, Skeleton, SkeletonRows, axisProps, cx, inputCls, tooltipProps, type Column } from "../components/ui";
 import { api } from "../lib/api";
-import { fmtInt, fmtNum, fmtPct, fmtProb, isNum, shortVenue } from "../lib/format";
+import { fmtInt, fmtNum, fmtPct, fmtProb, fmtSigned, isNum, shortVenue } from "../lib/format";
 import { useAsync, useRunner } from "../lib/hooks";
 import { navigate } from "../lib/router";
-import type { DefaultSquad, ImpactSubHistoryRow, ImpactSubRecommendation, ImpactSubRequest, ImpactSubResponse, InningsNum, MoneyballSquadsResponse, WarRow } from "../types/api";
+import type { DefaultSquad, ImpactSubHistoryRow, ImpactSubRecommendation, ImpactSubRequest, ImpactSubResponse, InningsNum } from "../types/api";
 
 type Side = "batting" | "bowling" | "auto";
-const MAX_CANDIDATES = 5;
 
 interface Preset {
   id: string;
@@ -61,12 +60,13 @@ const PRESETS: Preset[] = [
 ];
 
 const intOr = (s: string) => (s.trim() === "" ? NaN : Number(s));
-const pts = (v: number) => `${v >= 0 ? "+" : "−"}${Math.abs(v * 100).toFixed(1)} pts`;
+const pts = (v: number) => fmtSigned(v * 100, 1, " pp");
 
 /** Picks reserves who can fill the role the side needs, best-known first. */
-function reserveCandidates(squad: DefaultSquad, side: "batting" | "bowling", exclude: Set<string>, war: Map<string, WarRow>): string[] {
-  const wanted = (r: WarRow) => (side === "batting" ? r.primary_role !== "Bowler" : r.primary_role !== "Batter");
-  return squad.reserves.filter((id) => !exclude.has(id) && war.has(id) && wanted(war.get(id)!)).slice(0, MAX_CANDIDATES);
+function reserveCandidates(squad: DefaultSquad, side: "batting" | "bowling", exclude: Set<string>): string[] {
+  const role = side === "batting" ? "Bowler" : "Batter";
+  return (squad.reserve_players ?? []).filter(player => !exclude.has(player.player_id) &&
+    (player.role !== role || player.has_ipl_history === false)).map(player => player.player_id);
 }
 
 export default function ImpactSubView() {
@@ -83,9 +83,6 @@ export default function ImpactSubView() {
 function Recommender() {
   const meta = useMeta();
   const squads = useAsync((s) => api.moneyballSquads(s), "moneyball-squads");
-  // Active players give us names and roles for reserves without a lookup per player.
-  const war = useAsync((s) => api.moneyballWar({ active_since: 2023, min_balls: 0, limit: 1000 }, s), "impact-sub-war-pool");
-  const warMap = useMemo(() => new Map((war.data?.players ?? []).map((r) => [r.player_id, r])), [war.data]);
 
   const [battingTeam, setBattingTeam] = useState("");
   const [bowlingTeam, setBowlingTeam] = useState("");
@@ -97,33 +94,37 @@ function Recommender() {
   const [target, setTarget] = useState("");
   const [side, setSide] = useState<Side>("auto");
   const [candidates, setCandidates] = useState<string[]>([]);
-  const [names, setNames] = useState<Record<string, string>>({});
   const [activePreset, setActivePreset] = useState<string | null>(null);
-  const res = useRunner<ImpactSubResponse>();
+  const res = useRunner<{ result: ImpactSubResponse; battingTeam: string; bowlingTeam: string }>();
 
   const sq = squads.data?.squads;
   const teams = useMemo(() => Object.keys(sq ?? {}).sort(), [sq]);
-  const batters = sq?.[battingTeam]?.batting_order ?? [];
-  const bowlers = sq?.[bowlingTeam]?.bowling_options ?? [];
+  const battingSquad = sq?.[battingTeam];
+  const bowlingSquad = sq?.[bowlingTeam];
+  const onField = new Set([...(battingSquad?.xi_ids ?? []), ...(bowlingSquad?.xi_ids ?? [])]);
+  const battingReserves = side === "bowling" ? [] : battingSquad?.reserve_players ?? [];
+  const bowlingReserves = side === "batting" ? [] : bowlingSquad?.reserve_players ?? [];
+  const reserveById = new Map([...battingReserves, ...bowlingReserves]
+    .filter(player => !onField.has(player.player_id)).map(player => [player.player_id, player]));
+  const eligibleCandidates = candidates.filter(id => reserveById.has(id));
+  const availableReserves = [...reserveById.values()].filter(player => !eligibleCandidates.includes(player.player_id));
   const venues = useMemo(() => {
     const list = meta?.grounds ?? [];
     return venue && !list.includes(venue) ? [venue, ...list] : list;
   }, [meta, venue]);
 
-  const nameFor = (id: string) => names[id] ?? warMap.get(id)?.full_name ?? id;
-  const rememberSquadNames = (all: MoneyballSquadsResponse["squads"]) =>
-    setNames((n) => {
-      const next = { ...n };
-      for (const s of Object.values(all)) for (const p of s.key_xi) next[p.player_id] = p.full_name;
-      return next;
-    });
+  const squadNames = useMemo(() => new Map(Object.values(sq ?? {}).flatMap(squad => [
+    ...squad.key_xi.map(player => [player.player_id, player.display_name || player.full_name] as const),
+    ...(squad.reserve_players ?? []).map(player => [player.player_id, player.display_name] as const),
+  ])), [sq]);
+  const nameFor = (id: string) => squadNames.get(id) ?? id;
 
   const overN = intOr(over);
   const runsN = intOr(runs);
   const wktsN = intOr(wickets);
   const targetN = intOr(target);
   const problems: string[] = [];
-  if (!battingTeam || !bowlingTeam) problems.push("Pick both teams.");
+  if (!battingSquad || !bowlingSquad) problems.push("Pick both teams.");
   else if (battingTeam === bowlingTeam) problems.push("The two teams must differ.");
   if (!venue) problems.push("Pick a venue.");
   if (!Number.isInteger(overN) || overN < 0 || overN > 19) problems.push("Overs completed must be 0–19.");
@@ -133,9 +134,10 @@ function Recommender() {
     if (!Number.isInteger(targetN) || targetN < 1) problems.push("Second innings needs a target.");
     else if (Number.isInteger(runsN) && runsN >= targetN) problems.push("The target is already reached.");
   }
-  if (candidates.length === 0) problems.push("Add at least one candidate sub.");
+  if (eligibleCandidates.length === 0) problems.push("Add at least one candidate sub.");
 
-  const submit = (body: ImpactSubRequest) => res.run((s) => api.recommendImpactSub(body, s));
+  const submit = (body: ImpactSubRequest, batting = battingTeam, bowling = bowlingTeam) =>
+    res.run(async signal => ({ result: await api.recommendImpactSub(body, signal), battingTeam: batting, bowlingTeam: bowling }));
   const buildRequest = (): ImpactSubRequest => ({
     innings,
     over: overN,
@@ -143,9 +145,13 @@ function Recommender() {
     wickets: wktsN,
     venue_canonical: venue,
     target: innings === 2 ? targetN : null,
-    batting_team_batters: batters,
-    bowling_team_bowlers: bowlers,
-    sub_candidates: candidates,
+    batting_team_batters: battingSquad?.batting_order ?? [],
+    bowling_team_bowlers: bowlingSquad?.bowling_options ?? [],
+    bowling_team_xi: bowlingSquad?.xi_ids,
+    batting_captain_id: battingSquad?.captain_id,
+    bowling_captain_id: bowlingSquad?.captain_id,
+    batting_sub_candidates: battingReserves.map(player => player.player_id).filter(id => eligibleCandidates.includes(id)),
+    bowling_sub_candidates: bowlingReserves.map(player => player.player_id).filter(id => eligibleCandidates.includes(id)),
     side,
     era: "impact_sub",
     n_sims: 600,
@@ -153,13 +159,12 @@ function Recommender() {
   });
 
   const applyPreset = (p: Preset) => {
-    if (!sq || !war.data) return;
+    if (!sq) return;
     const bat = sq[p.battingTeam];
     const bowl = sq[p.bowlingTeam];
     if (!bat || !bowl) return;
-    rememberSquadNames(sq);
-    const inMatch = new Set([...bat.batting_order, ...bowl.bowling_options]);
-    const subs = reserveCandidates(p.subsFrom === "batting" ? bat : bowl, p.side === "bowling" ? "bowling" : "batting", inMatch, warMap);
+    const inMatch = new Set([...bat.xi_ids, ...bowl.xi_ids]);
+    const subs = reserveCandidates(p.subsFrom === "batting" ? bat : bowl, p.side === "bowling" ? "bowling" : "batting", inMatch);
     const homeVenue = p.subsFrom === "batting" ? bat.venue_canonical : bowl.venue_canonical;
     setActivePreset(p.id);
     setBattingTeam(p.battingTeam);
@@ -182,36 +187,33 @@ function Recommender() {
       target: p.target,
       batting_team_batters: bat.batting_order,
       bowling_team_bowlers: bowl.bowling_options,
-      sub_candidates: subs,
+      bowling_team_xi: bowl.xi_ids,
+      batting_captain_id: bat.captain_id,
+      bowling_captain_id: bowl.captain_id,
+      batting_sub_candidates: p.subsFrom === "batting" ? subs : [],
+      bowling_sub_candidates: p.subsFrom === "bowling" ? subs : [],
       side: p.side,
       era: "impact_sub",
       n_sims: 600,
       seed: 42,
-    });
+    }, p.battingTeam, p.bowlingTeam);
   };
 
   // Run the first preset once its inputs have loaded, so the studio opens on a worked example.
   const booted = useRef(false);
   useEffect(() => {
-    if (booted.current || !sq || !war.data) return;
+    if (booted.current || !sq) return;
     booted.current = true;
     applyPreset(PRESETS[0]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sq, war.data]);
+  }, [sq]);
 
-  const addCandidate = (hit: SearchHit) => {
-    if (hit.kind !== "player" || candidates.length >= MAX_CANDIDATES || candidates.includes(hit.player.player_id)) return;
-    setNames((n) => ({ ...n, [hit.player.player_id]: hit.player.full_name }));
-    setCandidates((c) => [...c, hit.player.player_id]);
-    setActivePreset(null);
-  };
   const edited = <T,>(set: (v: T) => void) => (v: T) => {
     set(v);
     setActivePreset(null);
   };
 
-  const loadError = squads.error ?? war.error;
-  if (loadError && !(squads.data && war.data)) return <ErrorBanner error={loadError} onRetry={() => { squads.reload(); war.reload(); }} />;
+  if (squads.error && !squads.data) return <ErrorBanner error={squads.error} onRetry={squads.reload} />;
 
   return (
     <>
@@ -220,7 +222,7 @@ function Recommender() {
           <button
             key={p.id}
             onClick={() => applyPreset(p)}
-            disabled={!sq || !war.data}
+            disabled={!sq}
             className={cx(
               "rounded-2xl border p-4 text-left transition-colors disabled:opacity-50",
               activePreset === p.id ? "border-turf bg-turf-soft/50" : "border-hair bg-paper hover:border-turf/40",
@@ -233,7 +235,7 @@ function Recommender() {
       </div>
 
       <Card>
-        <SectionTitle icon={<ArrowLeftRight size={16} />} title="Match state" subtitle="Each team plays its likely 2026 XI. The batting sub replaces the last man in the order; a bowling sub takes the remaining overs of the weakest scheduled bowler." />
+        <SectionTitle icon={<ArrowLeftRight size={16} />} title="Match state" subtitle="A batting reserve slots in by natural batting position. A bowling reserve takes available overs." />
         <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
           <Field label="Batting team" className="col-span-2 md:col-span-1">
             <Select value={battingTeam} onChange={edited(setBattingTeam)} options={teams} placeholder={sq ? "Choose" : "Loading…"} />
@@ -245,7 +247,7 @@ function Recommender() {
             <Select value={venue} onChange={edited(setVenue)} options={venues.map((v) => ({ value: v, label: shortVenue(v) }))} placeholder="Choose a ground" />
           </Field>
           <Field label="Innings">
-            <Segmented size="sm" value={innings} onChange={edited(setInnings)} options={[{ value: 1 as InningsNum, label: "1st" }, { value: 2 as InningsNum, label: "2nd (chase)" }]} />
+            <Segmented ariaLabel="Innings" size="sm" value={innings} onChange={edited(setInnings)} options={[{ value: 1 as InningsNum, label: "1st" }, { value: 2 as InningsNum, label: "2nd (chase)" }]} />
           </Field>
           <Field label="Overs completed">
             <input className={inputCls} inputMode="numeric" value={over} onChange={(e) => edited(setOver)(e.target.value)} />
@@ -262,7 +264,7 @@ function Recommender() {
             </Field>
           )}
           <Field label="Sub for" className="col-span-2">
-            <Segmented
+            <Segmented ariaLabel="Impact substitute side"
               size="sm"
               value={side}
               onChange={edited(setSide)}
@@ -277,13 +279,15 @@ function Recommender() {
 
         <div className="mt-5">
           <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-muted">
-            Candidate subs <span className="num normal-case tracking-normal">({candidates.length}/{MAX_CANDIDATES})</span>
+            Candidate subs <span className="num normal-case tracking-normal">({eligibleCandidates.length})</span>
           </div>
           <div className="flex flex-wrap gap-1.5">
-            {candidates.map((id) => (
+            {eligibleCandidates.map((id) => (
               <span key={id} className="inline-flex items-center gap-1 rounded-full border border-hair bg-chalk py-1 pl-3 pr-1.5 text-[12px] font-semibold text-ink">
                 {nameFor(id)}
-                {warMap.get(id) && <span className="text-[10px] font-normal text-muted">{warMap.get(id)!.primary_role}</span>}
+                {reserveById.get(id) && <span className="text-[10px] font-normal text-muted" title="Natural batting position">
+                  {reserveById.get(id)?.role} · #{reserveById.get(id)?.natural_batting_position}
+                </span>}
                 <button aria-label={`Remove ${nameFor(id)}`} onClick={() => { setCandidates((c) => c.filter((x) => x !== id)); setActivePreset(null); }} className="rounded-full p-0.5 text-muted hover:bg-white hover:text-crimson">
                   <X size={13} />
                 </button>
@@ -291,9 +295,10 @@ function Recommender() {
             ))}
           </div>
           <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-center">
-            <div className={cx("sm:w-80", candidates.length >= MAX_CANDIDATES && "pointer-events-none opacity-50")}>
-              <SearchCombobox placeholder={candidates.length >= MAX_CANDIDATES ? "Five candidates is the limit" : "Add a candidate sub…"} include={["players"]} onSelect={addCandidate} />
-            </div>
+            {availableReserves.length > 0 && <Field label="Substitute candidate" className="sm:w-80">
+              <Select value="" placeholder="Add a reserve…" options={availableReserves.map(player => ({ value: player.player_id, label: player.display_name }))}
+                onChange={id => { if (id) edited(setCandidates)([...eligibleCandidates, id]); }} />
+            </Field>}
             <button
               onClick={() => submit(buildRequest())}
               disabled={problems.length > 0 || res.loading}
@@ -315,29 +320,31 @@ function Recommender() {
         res.loading || !sq ? <Skeleton className="h-56 w-full rounded-2xl" /> : null
       ) : (
         <div className={cx(res.loading && "opacity-60 transition-opacity")}>
-          <SubResults d={res.data} nameFor={nameFor} />
+          <SubResults d={res.data.result} battingTeam={res.data.battingTeam} bowlingTeam={res.data.bowlingTeam} nameFor={nameFor} />
         </div>
       )}
     </>
   );
 }
 
-function SubResults({ d, nameFor }: { d: ImpactSubResponse; nameFor: (id: string) => string }) {
+function SubResults({ d, nameFor, battingTeam, bowlingTeam }: { d: ImpactSubResponse; nameFor: (id: string) => string; battingTeam: string; bowlingTeam: string }) {
   const recs = d.recommendations;
-  const bestSide = recs[0]?.side ?? (d.side === "bowling" ? "bowling" : "batting");
+  const teamFor = (side: "batting" | "bowling") => side === "batting" ? battingTeam : bowlingTeam;
   return (
     <div className="space-y-4">
       <Card>
         <div className="grid gap-5 sm:grid-cols-[auto_1fr] sm:items-center">
           <div>
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">No-sub win probability</div>
-            <div className="num mt-1 text-[34px] font-extrabold leading-none text-ink">{fmtProb(d.no_sub_win_prob)}</div>
-            <div className="mt-1 text-[12px] text-muted">for the {bestSide} side, {fmtInt(d.n_sims)} simulations</div>
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">Impact Sub · No-sub baseline</div>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {(["batting", "bowling"] as const).map(side => <Pill key={side} className="num">{teamFor(side)} · {fmtProb(d.no_sub_win_prob_by_side[side], 1)}</Pill>)}
+            </div>
+            <div className="mt-1 text-xs text-muted">{fmtInt(d.n_sims)} ball simulations from this score</div>
           </div>
           <div className="text-[13px] leading-relaxed text-ink-soft">
             {d.recommended_player_id ? (
               <>
-                Send on <span className="font-bold text-turf">{nameFor(d.recommended_player_id)}</span>: the biggest lift of the candidates, {pts(recs[0].wp_gain_vs_no_sub)} on the win chance.
+                Send on <span className="font-bold text-turf">{nameFor(d.recommended_player_id)}</span>: the biggest lift of the candidates, {pts(d.delta_wp ?? recs[0].wp_gain_vs_no_sub)} on the win chance.
               </>
             ) : (
               "None of the candidates beats keeping the current XI. Hold the sub for a later moment."
@@ -351,28 +358,20 @@ function SubResults({ d, nameFor }: { d: ImpactSubResponse; nameFor: (id: string
       ) : (
         <div className="grid gap-3 md:grid-cols-2">
           {recs.map((r, i) => (
-            <SubCard key={r.player_id} r={r} rank={i + 1} best={r.player_id === d.recommended_player_id} replaced={nameFor(r.replaced_player_id)} />
+            <SubCard key={r.player_id} r={r} rank={i + 1} best={r.player_id === d.recommended_player_id} replaced={r.replaced_player_id ? nameFor(r.replaced_player_id) : null} baseline={r.baseline_win_prob ?? d.no_sub_win_prob_by_side[r.side]} team={teamFor(r.side)} />
           ))}
         </div>
       )}
 
-      {d.ineligible_candidates.length > 0 && (
-        <div className="rounded-xl border border-hair bg-chalk/60 px-4 py-3 text-[12px] text-ink-soft">
-          <div className="mb-1 font-semibold text-ink">Not eligible</div>
-          {d.ineligible_candidates.map((c) => (
-            <div key={c.player_id}>
-              <span className="font-semibold">{nameFor(c.player_id)}</span>: {c.reason}
-            </div>
-          ))}
-        </div>
-      )}
+      <ImpactSubSkips candidates={d.ineligible_candidates} nameFor={nameFor} />
     </div>
   );
 }
 
-function SubCard({ r, rank, best, replaced }: { r: ImpactSubRecommendation; rank: number; best: boolean; replaced: string }) {
-  const up = r.wp_gain_vs_no_sub > 0.0005;
-  const down = r.wp_gain_vs_no_sub < -0.0005;
+function SubCard({ r, rank, best, replaced, baseline, team }: { r: ImpactSubRecommendation; rank: number; best: boolean; replaced: string | null; baseline: number; team: string }) {
+  const delta = r.delta_wp ?? r.wp_gain_vs_no_sub;
+  const up = delta > 0.0005;
+  const down = delta < -0.0005;
   return (
     <Card className={cx(best && "border-turf ring-1 ring-turf/30")}>
       <div className="flex items-start justify-between gap-3">
@@ -380,7 +379,7 @@ function SubCard({ r, rank, best, replaced }: { r: ImpactSubRecommendation; rank
           <div className="flex items-center gap-2">
             <span className="num text-[13px] font-bold text-muted">#{rank}</span>
             <button onClick={() => navigate("players", [r.player_id])} className="truncate text-[15px] font-bold text-ink hover:text-turf">
-              {r.full_name}
+              {r.display_name || r.full_name}
             </button>
           </div>
           <div className="mt-1 flex flex-wrap gap-1.5">
@@ -391,13 +390,13 @@ function SubCard({ r, rank, best, replaced }: { r: ImpactSubRecommendation; rank
         </div>
         <div className="text-right">
           <div className="text-[10px] font-semibold uppercase tracking-wider text-muted">ΔWP gain</div>
-          <div className={cx("num text-[20px] font-extrabold leading-tight", up ? "text-turf" : down ? "text-crimson" : "text-ink")}>{pts(r.wp_gain_vs_no_sub)}</div>
+          <div className={cx("num text-[20px] font-extrabold leading-tight", up ? "text-turf" : down ? "text-crimson" : "text-ink")}>{pts(delta)}</div>
         </div>
       </div>
       <div className="mt-3 grid grid-cols-2 gap-3 border-t border-hair pt-3">
         <div>
-          <div className="text-[10px] font-semibold uppercase tracking-wider text-muted">Expected win</div>
-          <div className="num text-[16px] font-bold text-ink">{fmtProb(r.expected_win_prob)}</div>
+          <div className="text-[10px] font-semibold uppercase tracking-wider text-muted">{team} · Baseline → with sub</div>
+          <div className="num text-[16px] font-bold text-ink">{fmtProb(baseline, 1)} → {fmtProb(r.with_sub_win_prob ?? r.expected_win_prob, 1)}</div>
         </div>
         <div>
           <div className="text-[10px] font-semibold uppercase tracking-wider text-muted">{r.side === "batting" ? "Projected runs" : "Projected wickets"}</div>
@@ -405,7 +404,7 @@ function SubCard({ r, rank, best, replaced }: { r: ImpactSubRecommendation; rank
         </div>
       </div>
       <p className="mt-3 text-[12px] leading-relaxed text-ink-soft">
-        {r.tactical_rationale} <span className="text-muted">Out: {replaced}.</span>
+        {r.tactical_rationale} {replaced && !r.tactical_rationale.includes(replaced) && <span className="text-muted">Out: {replaced}.</span>}
       </p>
     </Card>
   );
@@ -454,10 +453,13 @@ function HistoryAudit() {
       key: "wo",
       label: "Win % without",
       align: "right",
-      sortValue: (r) => r.win_pct_without_sub,
+      sortValue: (r) => r.win_rate_without_sub,
       render: (r) => {
-        const n = r.matches_2023_26 - r.impact_sub_matches;
-        return <span className="text-ink-soft" title={`${n} match${n === 1 ? "" : "es"} without a sub`}>{fmtPct(r.win_pct_without_sub, 0)}<span className="ml-1 text-[10px] text-muted">({fmtInt(n)})</span></span>;
+        const n = r.decided_without_sub_matches;
+        if (!isNum(r.win_rate_without_sub)) return <span title="n < 10 decided matches" tabIndex={0}>—</span>;
+        return <span className="text-ink-soft" title={`${fmtInt(r.wins_without_sub)} wins in ${fmtInt(n)} decided matches without a sub`}>
+          {fmtPct(r.win_rate_without_sub, 0)}{n != null && <span className="ml-1 text-[10px] text-muted">({fmtInt(n)})</span>}
+        </span>;
       },
     },
     { key: "runs", label: "Sub runs", align: "right", sortValue: (r) => r.avg_sub_runs, render: (r) => fmtNum(r.avg_sub_runs, 1) },
@@ -470,7 +472,7 @@ function HistoryAudit() {
           {r.most_used_subs.map((p, i) => (
             <span key={p.player_id} className="whitespace-nowrap">
               {i > 0 && ", "}
-              {p.full_name} <span className="num text-muted">×{p.matches}</span>
+              {p.display_name || p.full_name} <span className="num text-muted">×{p.matches}</span>
             </span>
           ))}
         </span>
@@ -483,7 +485,7 @@ function HistoryAudit() {
       <SectionTitle
         icon={<History size={16} />}
         title="How franchises used the Impact Sub, 2023–26"
-        subtitle="Sub used = share of matches with a substitution. The bars split that share into batter and bowler subs; the line is the win rate in those matches. Win % without a sub rests on very few matches, so read it loosely."
+        subtitle="Sub used = share of matches with a substitution. The bars split that share into batter and bowler subs; the line is the win rate in those matches. Win % without a sub is shown for samples of ten or more decided matches."
       />
       {hist.error != null && !hist.data ? (
         <ErrorBanner error={hist.error} onRetry={hist.reload} />

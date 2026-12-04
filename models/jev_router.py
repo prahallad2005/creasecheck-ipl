@@ -8,11 +8,12 @@ import math
 import os
 import re
 from collections import OrderedDict
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from threading import BoundedSemaphore, Lock
-from time import monotonic
-from typing import Any, Literal, TypedDict
+from time import monotonic, perf_counter
+from typing import Any, Literal, NotRequired, TypedDict
 from urllib.parse import quote, urlencode
 
 import requests
@@ -20,7 +21,10 @@ import requests
 from api import statsguru
 from api.queries import BadRequest, Filters
 
+from .ipl_2027_rosters import load_rosters
 from .entity_resolver import extract_entities
+from .season_simulator import SQUAD_SEASONS
+from .transcript import split_transcript
 
 DEFAULT_URL = "https://api.typesafe.ai/v1/systemone"
 DEFAULT_MODEL = "jev-latest"
@@ -66,7 +70,7 @@ class JevDecision(TypedDict):
     schema_version: Literal["jev-v2"]
     model_requested: str
     model_returned: str | None
-    elapsed_ms: float
+    elapsed_ms: NotRequired[float]
     question_count: int
     token_usage: dict | None
     applied_fields: list[str]
@@ -83,6 +87,19 @@ HYPOTHESES = {
     "negative": "The claim asserts below-baseline performance or a negative effect.",
     "null": "The claim asserts no directional difference, or has no clear direction.",
 }
+_TWINS_CRITERION = (
+    "Find statistically similar players, cheaper alternatives or budget replacements for a named player "
+    "when no franchise is named and the player is outside any active roster. Use the supplied active roster "
+    "membership when present. Examples: Who can replace Bumrah for less than 8 crore? "
+    "Cheapest Bumrah replacement under 8 Cr. Find cheaper replacements for Jasprit Bumrah on the CSK roster page."
+)
+_ROSTER_CRITERION = (
+    "Swap a player out of a specific IPL franchise, fill its squad gap, or plan a roster move. "
+    "Choose this when the query names a franchise for the move or the named player belongs to the active roster "
+    "according to the supplied membership. Examples: Replace CSK's overseas death bowler under 6 Cr. "
+    "Replace Jamie Overton with an overseas death bowler under 8 Cr on the CSK roster page."
+)
+
 DESTINATIONS = {
     "entity_player": "Player profile or directory",
     "entity_team": "IPL franchise profile or directory",
@@ -91,18 +108,19 @@ DESTINATIONS = {
     "statsguru": "IPL statistics query, statistical splits, records or leaderboard",
     "fact_check": "Fact-check a commentary claim about a measurable IPL tendency",
     "moneyball_board": "Moneyball valuations, player shortlists or value leaderboard",
-    "moneyball_twins": "Find similar players or a cheaper statistical twin",
-    "moneyball_roster": "Replace a player, plan a roster or fill squad gaps",
+    "moneyball_twins": _TWINS_CRITERION,
+    "moneyball_roster": _ROSTER_CRITERION,
     "moneyball_auction": "Auction targets, budget planning or auction optimizer",
     "simulator_match": "Simulate a future or hypothetical match",
+    "matches": "Find historical IPL fixtures between franchises or at a venue",
     "simulator_season": "Simulate a season, standings or a team what-if",
     "matchup": "Batter against a bowler or bowling style",
     "war_room": "War Room or Impact Sub recommendations",
     "unsupported": "Unrelated to the available IPL tools",
 }
 ACTIONS = {
-    "roster_swap": "Replace an IPL squad player or fill a specific roster gap",
-    "find_twins": "Find statistically similar alternatives to an IPL player",
+    "roster_swap": _ROSTER_CRITERION,
+    "find_twins": _TWINS_CRITERION,
     "shortlist": "Find auction candidates or hidden gems by roster constraints",
     "season_whatif": "Simulate a changed roster or its effect on the season",
     "match_sim": "Simulate a specific IPL matchup",
@@ -191,13 +209,14 @@ def _model() -> str:
 def _rules(reason: str, *, start: float | None = None, question_count: int = 0) -> JevDecision:
     return {
         "source": "rules", "reason": reason, "cache_hit": False, "schema_version": SCHEMA_VERSION,
-        "model_requested": _model(), "model_returned": None, "elapsed_ms": _elapsed(start) if start else 0.0,
+        "model_requested": _model(), "model_returned": None,
         "question_count": question_count, "token_usage": None, "applied_fields": [], "answers": [],
-    }
+    } | ({"elapsed_ms": _elapsed(start)} if start is not None else {})
 
 
 def _elapsed(start: float) -> float:
-    return round((monotonic() - start) * 1000, 3)
+    elapsed = (perf_counter() - start) * 1000
+    return round(elapsed, 3) or elapsed
 
 
 def _json(value: Any) -> str:
@@ -217,11 +236,11 @@ def _request(key: str, url: str, model: str, state: str, questions: dict, timeou
 
 
 def _decide(task: str, text: str, questions: dict, context: dict | None = None, timeout: float = _TIMEOUT) -> JevDecision:
+    start = perf_counter()
     key = _api_key()
     if not key:
-        return _rules("no_api_key")
+        return _rules("no_api_key", start=start)
 
-    start = monotonic()
     model = _model()
     url = os.getenv("JEV_BASE_URL", "").strip() or DEFAULT_URL
     endpoint_context = _json([context, questions, url, hashlib.sha256(key.encode()).hexdigest()])
@@ -231,7 +250,7 @@ def _decide(task: str, text: str, questions: dict, context: dict | None = None, 
     cache_key = (task, normalized, context_hash, model, SCHEMA_VERSION)
     with _CACHE_LOCK:
         cached = _CACHE.pop(cache_key, None)
-        if cached and start < cached[0]:
+        if cached and monotonic() < cached[0]:
             _CACHE[cache_key] = cached
             return {**deepcopy(cached[1]), "cache_hit": True, "elapsed_ms": _elapsed(start)}
 
@@ -247,7 +266,7 @@ def _decide(task: str, text: str, questions: dict, context: dict | None = None, 
     future.add_done_callback(lambda _: _IN_FLIGHT.release())
     try:
         # Requests' read deadline is per read. Bound the caller's entire wait as well.
-        answers, returned_model, usage = future.result(timeout=max(0, budget - (monotonic() - start)))
+        answers, returned_model, usage = future.result(timeout=max(0, budget - (perf_counter() - start)))
     except (TimeoutError, requests.Timeout):
         future.cancel()
         return _rules("timeout_fallback", start=start, question_count=count)
@@ -311,8 +330,9 @@ def _testable(text: str, entities: dict) -> bool:
     measure = _matches(
         text, r"\b(?:runs?|scor\w*|wickets?|averag\w*|econom\w*|strike[ -]rate|dismiss\w*|"
         r"sixes|boundar\w*|conced\w*|chas\w*|toss|defend\w*|dot balls?|win(?:s|ning)?|lose?s?|won|"
-        r"struggl\w*|domin\w*|destroy\w*|smash\w*|destroy\w*|better|worst|best|unplayable)\b",
+        r"struggl\w*|domin\w*|destroy\w*|smash\w*|better|worst|best|unplayable)\b",
     )
+    measure = measure or bool(entities["phase"] and entities["players"] and _matches(text, _BATTING_RATE_CLAIM))
     subject = (entities["players"] or entities["teams"] or entities["grounds"]
                or _matches(text, r"\b(?:ipl|left[ -]handers?|right[ -]handers?|batters?|bowlers?|teams?|spinners?|pacers?)\b"))
     return bool(measure and subject)
@@ -328,9 +348,23 @@ def _sarcastic(text: str) -> bool:
     )
 
 
-def triage_transcript_with_jev(lines: list[str], timeout: float = 1.5) -> dict:
-    """Classify up to 20 commentary lines, preserving their original indices."""
-    selected = lines[:20]
+def split_claim_transcript(lines: list[str], is_claim: Callable[[str], bool] | None = None, **options) -> list[str]:
+    return split_transcript(lines, is_claim=is_claim or _testable_segment, **options)
+
+
+def _testable_segment(text: str) -> bool:
+    return _testable(text, extract_entities(text))
+
+
+def triage_transcript_with_jev(lines: list[str], timeout: float = 1.5,
+                               *, is_claim: Callable[[str], bool] | None = None) -> dict:
+    """Split commentary into sentences and classify up to 20 segments in order."""
+    return triage_segments(split_claim_transcript(lines, is_claim), timeout, is_claim=is_claim)
+
+
+def triage_segments(segments: list[str], timeout: float = 1.5,
+                    *, is_claim: Callable[[str], bool] | None = None) -> dict:
+    selected = segments[:20]
     questions = {
         f"line_{i}_{kind}": _noul(f"Consider only line at index {i} in the JSON array. {NOUL_QUESTIONS[prompt]}")
         for i, _ in enumerate(selected)
@@ -342,15 +376,15 @@ def triage_transcript_with_jev(lines: list[str], timeout: float = 1.5) -> dict:
     for i, line in enumerate(selected):
         testable = answers.get(f"line_{i}_testable")
         sarcastic = answers.get(f"line_{i}_sarcastic")
-        entities = extract_entities(line)
+        parsable = (is_claim or _testable_segment)(line)
         results.append({
             "index": i, "text": line,
-            "is_testable": testable["noul"] >= 0.55 if testable else _testable(line, entities),
+            "is_testable": parsable and (testable is None or testable["noul"] >= 0.55),
             "is_sarcastic": sarcastic["noul"] >= 0.65 if sarcastic else _sarcastic(line),
         })
     if answers:
         decision["applied_fields"] = ["is_testable", "is_sarcastic"]
-    return {"lines": results, "decision": decision}
+    return {"lines": results, "input_segments": len(segments), "decision": decision}
 
 
 def _hash(tab: str, rest: list[str] | None = None, query: dict | None = None) -> str:
@@ -433,6 +467,8 @@ def _stats_rules(text: str, entities: dict, base: dict) -> dict:
         discipline = "team"
     elif metric in {"economy", "wickets"} or _matches(text, r"\b(?:bowlers?|bowling (?:stats|average|strike rate)|spinners?|wicket takers?)\b"):
         discipline = "bowling"
+        if not metric and _matches(text, _RANKING_REQUEST):
+            metric = "economy"
     elif metric or _matches(text, r"\b(?:batters?|batting|batsmen|scorers?|hitters?)\b"):
         discipline = "batting"
     else:
@@ -441,10 +477,12 @@ def _stats_rules(text: str, entities: dict, base: dict) -> dict:
     order = None
     if _matches(text, r"\b(?:lowest|least|fewest|ascending|smallest|most economical|best economy)\b"):
         order = "asc"
-    elif _matches(text, r"\b(?:highest|most|descending|largest|top)\b"):
+    elif _matches(text, r"\b(?:highest|most|descending|largest)\b"):
         order = "desc"
     elif metric == "economy":
         order = "asc"
+    elif _matches(text, r"\btop\b"):
+        order = "desc"
     return {"discipline": discipline, "group_by": group, "sort": metric, "order": order}
 
 
@@ -492,6 +530,9 @@ def _compile_stats(text: str, entities: dict, existing: dict | None, answers: di
         unresolved.append("discipline")
         discipline = "batting"
         selected["discipline"] = None
+    if (discipline == "bowling" and rules["sort"] == "economy" and entities["role"] == "Bowler"
+            and _matches(text, _RANKING_REQUEST)):
+        params.setdefault("min_balls", 24 if "ground" in params else 60)
 
     groups = statsguru.GROUPS[discipline]
     group = candidate("group_by", groups[0])
@@ -585,15 +626,71 @@ _SCENARIO_PATTERNS = {
     r"\b(?:season (?:simulator|simulation|what[ -]if)|simulate (?:the |this |an? |ipl )*season|"
     r"project(?:ed)? standings|playoff odds|what[ -]if\b.*\b(?:season|standings|qualif(?:y|ies)|lose|lost|without))\b": "season_whatif",
     r"\b(?:simulat\w*|monte[ -]carlo|play out)\b": "match_sim",
-    r"\b(?:replace|replacement|swap|fill (?:the |a )?(?:gap|slot)|"
+    r"\b(?:replace|replacements?|swap|fill (?:the |a )?(?:gap|slot)|"
     r"roster (?:swap|change)|squad[ -]gaps?|who (?:should|could) replace)\b": "roster_swap",
     r"\b(?:shortlist|gems?|bargains?|auction targets?|undervalued|recruit|auction optimizer|"
     r"who (?:can|could|should) (?:we |they )?(?:buy|sign|bid for))\b": "shortlist",
 }
+_CHEAPER_REPLACEMENT = r"\b(?:cheap(?:er|est)?|low[ -]cost|less expensive|budget|affordable)\b"
+_REPLACEMENT_REQUEST = r"\b(?:replace|replacements?)\b"
+_REPLACEMENT_SUBJECT = re.compile(r"\b(?:replace|replacements?\s+for)\s+([^?!.]+)", re.IGNORECASE)
 
 
-def _scenario_action(text: str, entities: dict) -> str:
+def _is_replacement(text: str) -> bool:
+    return _matches(text, _REPLACEMENT_REQUEST) or (
+        _matches(text, _CHEAPER_REPLACEMENT) and _matches(text, r"\balternatives?\b")
+    )
+
+
+def _routing_context(text: str, entities: dict, context: dict) -> dict:
+    if "active_roster_player_membership" in context:
+        context = {key: value for key, value in context.items() if key != "active_roster_player_membership"}
+    if not _is_replacement(text):
+        return context
+    active_team = context.get("team") if context.get("page", "roster") == "roster" else None
+    team = entities["team"] or active_team
+    if not isinstance(team, str) or not entities["players"]:
+        return context
+    xi = context.get("xi_ids") if isinstance(active_team, str) and active_team.casefold() == team.casefold() else None
+    if not isinstance(xi, list):
+        xi = next((roster["xi_ids"] for name, roster in load_rosters().items() if name.casefold() == team.casefold()), [])
+    membership = {
+        player["display_name"]: player["player_id"] in xi
+        for player in entities["players"]
+    }
+    return context | {"active_roster_player_membership": membership}
+
+
+def _replacement_subject(text: str, entities: dict) -> dict | None:
+    if match := _REPLACEMENT_SUBJECT.search(text):
+        outgoing = re.split(r"\s+(?:with|at|under|for)\s+", match[1], maxsplit=1, flags=re.IGNORECASE)[0]
+        return next((player for player in entities["players"] if re.search(
+            rf"\b{re.escape(player['match_text'])}\b", outgoing, re.IGNORECASE,
+        )), None)
+    return None
+
+
+def _replacement_action(text: str, entities: dict, context: dict) -> str | None:
+    if subject := _replacement_subject(text, entities):
+        membership = context.get("active_roster_player_membership", {})
+        return "roster_swap" if membership.get(subject["display_name"]) else "find_twins"
+    return None
+
+
+def _season_player_loss(text: str, entities: dict) -> bool:
+    return bool(entities["team"] and _matches(
+        text, r"\bwithout\s+\S|\bwhat[ -]if\b.*\b(?:lose|loses|lost)\s+\S",
+    ))
+
+
+def _scenario_action(text: str, entities: dict, context: dict | None = None) -> str:
+    if _season_player_loss(text, entities):
+        return "season_whatif"
     action = _pattern_value(text, _SCENARIO_PATTERNS)
+    if action in ("roster_swap", "find_twins", None) and len(entities["players"]) == 1 and _is_replacement(text):
+        local = context or {}
+        has_target_team = any(local.get("active_roster_player_membership", {}).values()) or entities["team"]
+        return "roster_swap" if has_target_team else "find_twins"
     if action:
         return action
     if _matches(text, r"\bwhat[ -]if\b") and entities["teams"] and entities["players"]:
@@ -631,16 +728,17 @@ def _scenario_draft(text: str, action: str, strategy: str, entities: dict, conte
     if entities["grounds"]:
         draft["ground"] = entities["grounds"][0]
     players = [player["player_id"] for player in entities["players"]]
+    subject = _replacement_subject(text, entities)
     team_list = entities["teams"] or context.get("teams", [])
     teams = list(dict.fromkeys(team for team in team_list if isinstance(team, str))) if isinstance(team_list, list) else []
     unresolved = []
     if len(entities["grounds"]) > 1:
         unresolved.append("ground")
     if action == "find_twins":
-        player_id = players[0] if players else context.get("player_id")
+        player_id = subject["player_id"] if subject else players[0] if players else context.get("player_id")
         if isinstance(player_id, str) and player_id:
             draft["player_id"] = player_id
-        if not draft.get("player_id") or len(players) > 1:
+        if not draft.get("player_id") or len(players) > 1 and not subject:
             unresolved.append("player_id")
     elif action == "match_sim":
         draft.pop("team", None)
@@ -649,17 +747,31 @@ def _scenario_draft(text: str, action: str, strategy: str, entities: dict, conte
         if len(teams) != 2:
             unresolved.append("teams")
     elif action in {"roster_swap", "season_whatif"}:
+        if action == "season_whatif":
+            year = str(entities["season_from"])
+            if (entities["season_from"] == entities["season_to"] and year in SQUAD_SEASONS
+                    and _matches(text, rf"\b{year}\b")):
+                draft["squad_season"] = year
+        if isinstance(remove_player_id := context.get("remove_player_id"), str) and remove_player_id:
+            draft["remove_player_id"] = remove_player_id
         roster_change = _matches(text, r"\b(?:what[ -]if|lose|lost|drop|without|remove|add|sign|replace)\b")
         if (not draft.get("team") and (action == "roster_swap" or roster_change or players)) or len(entities["teams"]) > 1:
             unresolved.append("team")
-        if players:
+        if subject:
+            draft["remove_player_id"] = subject["player_id"]
+            incoming = [pid for pid in players if pid != subject["player_id"]]
+            if len(incoming) == 1:
+                draft["add_player_id"] = incoming[0]
+            if len(incoming) > 1:
+                unresolved.append("players")
+        elif players:
             adding = _matches(text, r"\b(?:add|adds|added|sign|signs|buy|buys|bring in|gain|gains)\b")
             draft["add_player_id" if adding else "remove_player_id"] = players[0]
             if len(players) > 1:
                 draft["add_player_id"] = players[1]
             if len(players) > 2 or adding and len(players) > 1:
                 unresolved.append("players")
-        elif action == "roster_swap" and not draft.get("role"):
+        elif action == "roster_swap" and not (draft.get("role") or draft.get("remove_player_id")):
             unresolved.append("role_or_player")
         elif action == "season_whatif" and _matches(text, r"\b(?:lose|lost|drop|without|remove|add|sign|replace)\b"):
             unresolved.append("player_id")
@@ -672,7 +784,7 @@ def _scenario_draft(text: str, action: str, strategy: str, entities: dict, conte
 
 
 _ACTION_ROUTES = {
-    "roster_swap": ("moneyball", {"mode": "roster"}),
+    "roster_swap": ("moneyball", {"tab": "roster"}),
     "find_twins": ("moneyball", {"mode": "twins"}),
     "shortlist": ("moneyball", {"mode": "board"}),
     "season_whatif": ("simulator", {"mode": "season"}),
@@ -690,6 +802,24 @@ def _draft_query(draft: dict) -> dict:
     return query
 
 
+def _scenario_query(action: str, text: str, draft: dict) -> dict:
+    query = _ACTION_ROUTES[action][1] | _draft_query(draft)
+    if action == "season_whatif" and re.search(r"\b(?:what[ -]if|without)\b", text, re.I):
+        query["whatif"] = text
+    cheaper_twins = action == "find_twins" and (
+        _matches(text, _CHEAPER_REPLACEMENT)
+        or (draft.get("max_cr") is not None and _matches(text, _REPLACEMENT_REQUEST))
+    )
+    if cheaper_twins:
+        query = {"tab": "twins", "player": query.get("player_id"), "twins": "cheaper",
+                 **{key: value for key, value in query.items() if key not in {"mode", "player_id", "strategy", "team"}}}
+    if action == "roster_swap" and isinstance(draft.get("phase"), str):
+        query["specialty"] = draft["phase"].lower()
+    if (action == "roster_swap" or cheaper_twins) and isinstance(query.get("max_cr"), (int, float)):
+        query["max_cr"] = format(query["max_cr"], "g")
+    return query
+
+
 def parse_scenario(text: str, context: dict | None = None) -> dict:
     """Build a roster or simulation draft from a plain-English IPL scenario."""
     entities = extract_entities(text)
@@ -697,21 +827,32 @@ def parse_scenario(text: str, context: dict | None = None) -> dict:
         "action": _choice("What kind of IPL front-office or simulation scenario is requested?", ACTIONS),
         "strategy": _choice("Which roster or valuation objective does the user prefer?", STRATEGIES),
     }
-    decision = _decide("scenario", text, questions, context) if text.strip() else _rules("empty_input")
+    local_context = _routing_context(text, entities, context or {})
+    season_loss = _season_player_loss(text, entities)
+    if season_loss:
+        decision = _rules("season_player_loss" if jev_enabled() else "no_api_key")
+    else:
+        decision = _decide("scenario", text, questions, local_context or None) if text.strip() else _rules("empty_input")
     answers = _answers(decision)
-    local_context = context or {}
-    action = answers["action"]["choice"] if answers else _scenario_action(text, entities)
+    action = answers["action"]["choice"] if answers else _scenario_action(text, entities, local_context)
+    replacement_action = _replacement_action(text, entities, local_context)
+    if replacement_action and not season_loss and (action != "season_whatif" or replacement_action == "find_twins"):
+        action = replacement_action
     strategy = answers["strategy"]["choice"] if answers else _strategy(text, entities, local_context)
     draft, unresolved = _scenario_draft(text, action, strategy, entities, local_context)
-    tab, query = _ACTION_ROUTES.get(action, ("", {}))
-    chips = [_chip("action", action, answers.get("action"))]
+    tab, _ = _ACTION_ROUTES.get(action, ("", {}))
+    action_answer = answers.get("action")
+    if action_answer and action_answer["choice"] != action:
+        action_answer = None
+    chips = [_chip("action", action, action_answer)]
     chips.extend(_chip(field, value, answers.get(field)) for field, value in draft.items())
     if answers:
-        decision["applied_fields"] = ["action", "strategy"] if draft else ["action"]
+        decision["applied_fields"] = (["action"] if action_answer else []) + (["strategy"] if draft else [])
     return {
         "status": "unsupported" if not tab else "clarify" if unresolved else "resolved",
         "action": action, "draft": draft, "chips": chips, "unresolved": unresolved,
-        "target_hash": _hash(tab, query=query | _draft_query(draft)), "decision": decision,
+        "target_hash": _hash(tab, query=_scenario_query(action, text, draft)) if tab else "", "decision": decision,
+        **({"squad_season": draft["squad_season"]} if "squad_season" in draft else {}),
     }
 
 
@@ -719,6 +860,10 @@ _COMMAND_ACTIONS = {
     "roster_swap": "moneyball_roster", "find_twins": "moneyball_twins", "shortlist": "moneyball_board",
     "season_whatif": "simulator_season", "match_sim": "simulator_match", "impact_sub": "war_room",
 }
+_RANKING_REQUEST = r"^\s*(?:(?:who are|show me|list|find)\s+)?(?:the\s+)?(?:best|top|leading)\b"
+_BATTING_RATE_CLAIM = r"\b(?:slow(?:er)?|fast(?:er)?|explosive)\b"
+_MATCHUP_CLAIM = r"\b(?:struggl\w*|dominat\w*|destroy\w*|smash\w*|excel\w*|thriv\w*|weak|vulnerab\w*|poor)\b"
+_ARCHIVE_CLAIM = r"\b(?:bat(?:s|ted|ting)?|bowl(?:s|ed|ing)?|hit(?:s|ting)?|gets? out|underperform\w*|outperform\w*)\b"
 _COMMAND_PATTERNS = {
     r"\b(?:fact[ -]?check|verify|is (?:it|this|that) true|true or false|test (?:this |the )?claim)\b": "fact_check",
     r"\b(?:moneyball auction|auction(?:[ -]+(?:targets?|optimizer|planning|budget))?|bidding)\b": "moneyball_auction",
@@ -737,15 +882,15 @@ _ROUTE_LABELS = {
     "statsguru": "Statsguru", "fact_check": "Fact-Checker", "moneyball_board": "Moneyball Board",
     "moneyball_twins": "Moneyball Twins", "moneyball_roster": "Moneyball Roster",
     "moneyball_auction": "Moneyball Auction", "simulator_match": "Match Simulator", "simulator_season": "Season Simulator",
-    "matchup": "Matchup Lab", "war_room": "War Room", "unsupported": "Unsupported command",
+    "matchup": "Matchup Lab", "matches": "Match Archive", "war_room": "War Room", "unsupported": "Unsupported command",
 }
 
 
-def _command_destination(text: str, entities: dict) -> str:
+def _command_destination(text: str, entities: dict, context: dict) -> str:
     explicit = _pattern_value(text, _COMMAND_PATTERNS)
     if explicit in {"fact_check", "matchup", "compare", "statsguru"}:
         return explicit
-    scenario = _scenario_action(text, entities)
+    scenario = _scenario_action(text, entities, context)
     if explicit == "moneyball_auction" and scenario in {"shortlist", "unsupported"}:
         return explicit
     if scenario in _COMMAND_ACTIONS:
@@ -756,6 +901,12 @@ def _command_destination(text: str, entities: dict) -> str:
         if kind := next((kind for kind in ("players", "teams", "grounds") if len(entities[kind]) == 1), None):
             return _ENTITY_DESTINATIONS[kind]
     versus = _matches(text, r"\b(?:v\.?|vs\.?|versus|against)\b")
+    if len(entities["teams"]) >= 2 and versus and not _testable(text, entities):
+        return "matches"
+    if entities["role"] and _matches(text, _RANKING_REQUEST):
+        return "statsguru"
+    if entities["players"] and _matches(text, _MATCHUP_CLAIM) and _testable(text, entities):
+        return "fact_check"
     if versus and entities["players"] and entities["bowling_type"] and not _pattern_value(text, _STATS_METRICS):
         return "matchup"
     if len(entities["players"]) >= 2 and versus and not _pattern_value(text, _STATS_METRICS):
@@ -767,6 +918,13 @@ def _command_destination(text: str, entities: dict) -> str:
     if _testable(text, entities):
         return "fact_check"
     return "unsupported"
+
+
+def _chase_equation(text: str) -> tuple[int, int] | None:
+    match = re.search(r"\b(\d{1,3})\s*(?:runs?\s+)?(?:off|from)\s+(\d{1,3})\s*(?:balls?)?\b", text, re.I)
+    if match and (not text[:match.start()].strip() or _matches(text, r"\b(?:chas\w*|need\w*|required)\b")) and 1 <= int(match[1]) <= 400 and 1 <= int(match[2]) <= 120:
+        return int(match[1]), int(match[2])
+    return None
 
 
 def _local_lens(text: str, context: dict) -> str:
@@ -792,6 +950,24 @@ def _command_route(destination: str, text: str, entities: dict, context: dict, l
         tab = "statsguru"
         existing = context.get("existing_filters")
         query, unresolved, _ = _compile_stats(text, entities, existing if isinstance(existing, dict) else None, {})
+        if player := next((player for player in players if player["player_id"] == query.get("player_id")), None):
+            query["player_name"] = player["display_name"]
+        if query["discipline"] == "bowling":
+            query["role"] = "bowling"
+    elif destination == "matches":
+        tab = "matches"
+        if title := _IPL_TITLE_QUERY.fullmatch(text):
+            return tab, rests, {"season": title["season"], "stage": "Final"}, unresolved
+        if teams:
+            query["team"] = teams[0]
+        if len(teams) > 1:
+            query["opponent"] = teams[1]
+        if grounds:
+            query["ground"] = grounds[0]
+        for field in ("season_from", "season_to", "stage"):
+            query[field] = entities[field]
+        if len(teams) > 2 or len(grounds) > 1:
+            unresolved.append("match_filters")
     elif destination == "fact_check":
         tab = "fact-check"
         claim = re.sub(r"^\s*(?:fact[ -]?check|verify(?: this claim)?|is it true(?: that)?)[\s:,-]+", "", text,
@@ -824,14 +1000,26 @@ def _command_route(destination: str, text: str, entities: dict, context: dict, l
         tab = "moneyball"
         draft, unresolved = _scenario_draft(text, "shortlist", _strategy(text, entities, context), entities, context)
         query = {"mode": "auction", **_draft_query(draft)}
+    elif destination == "war_room" and (chase := _chase_equation(text)):
+        tab = "war-room"
+        needed, balls = chase
+        whole, partial = divmod(120 - balls, 6)
+        target_match = re.search(r"\btarget\s+(?:of\s+)?(\d{1,3})\b", text, re.I)
+        wickets = re.search(r"\b([0-9])\s+(?:wickets?\s+down|down)\b", text, re.I)
+        target = int(target_match[1]) if target_match else max(186, needed)
+        query = {"innings": 2, "over": f"{whole}.{partial}", "runs": max(0, target - needed), "target": target,
+                 "wickets": int(wickets[1]) if wickets else 3, "venue": grounds[0] if grounds else None,
+                 "batting_team": teams[0] if teams else None, "bowling_team": teams[1] if len(teams) > 1 else None}
     elif destination in _COMMAND_ACTIONS.values():
         action = next(action for action, route in _COMMAND_ACTIONS.items() if route == destination)
-        tab, defaults = _ACTION_ROUTES[action]
+        tab, _ = _ACTION_ROUTES[action]
         draft, unresolved = _scenario_draft(text, action, _strategy(text, entities, context), entities, context)
         if destination == "war_room" and _scenario_action(text, entities) != "impact_sub":
             query, unresolved = {}, []
         else:
-            query = defaults | _draft_query(draft)
+            query = _scenario_query(action, text, draft)
+        if destination == "simulator_match" and "ground" in query:
+            query["venue"] = query.pop("ground")
         if destination == "simulator_match" and not teams and re.fullmatch(r"\s*(?:match )?simulator\s*", text, flags=re.IGNORECASE):
             unresolved = []
     else:
@@ -860,39 +1048,164 @@ def _summary(destination: str, entities: dict) -> str:
     return label
 
 
+_IPL_TITLE_QUERY = re.compile(
+    r"\s*who\s+won\s+(?:the\s+)?ipl\s+(?P<season>20\d{2})\s*[?.!]?\s*", re.IGNORECASE,
+)
+
+
+def archive_refusal(text: str, problem: tuple[str, str] | None, entities: dict, decision: JevDecision) -> dict:
+    query = {"claim": text}
+    chips = [_chip("destination", "fact_check", label="Destination")]
+    if entities["players"]:
+        chips.append(_chip("players", [player["display_name"] for player in entities["players"]]))
+    if problem:
+        term, reason = problem
+        chips.append(_chip("unsupported_filter", f"{term} ({reason})", label="Not in archive"))
+    return {
+        "status": "resolved", "destination": "fact_check", "route_tab": "fact-check",
+        "route_rest": [], "route_query": query, "target_hash": _hash("fact-check", query=query),
+        "summary": "Unable to test", "chips": chips, "alternatives": [], "uncertain": False,
+        "entities": entities, "decision": {**decision, "applied_fields": []},
+    }
+
+
 def route_command(text: str, context: dict | None = None) -> dict:
     """Resolve a command bar query to a canonical CreaseCheck route."""
-    entities = extract_entities(text)
-    local_context = context or {}
+    from .claim_verifier import (
+        BATTING_AVERAGE_QUERY, PHASE_ALIASES, PLAYOFF_WORDS, ClaimVerifier, _find, is_two_player_metric_query,
+    )
+    from .delivery_filters import (
+        BATTING_AVERAGES, BOWLING_STAT, FINISHER, MATCHUP, OWN_STYLE, PLAYER_RECORD, PLAYER_STAT,
+        UNTESTABLE_PROSE, VENUE_COMPARISON, bowling_mentions, matchup_clauses, team_locations,
+        detect_residual_unsupported_qualifier, mask_delivery_filters, missing_player_stat, named_archive_limit,
+        unresolved_context,
+    )
+    from .entity_resolver import _directory, mask_entity_mentions
+    from .leaderboard_qa import _THRESHOLD, is_open_leaderboard_question
+
+    start = perf_counter()
+    entities = extract_entities(text, fuzzy=False)
+    local_context = _routing_context(text, entities, context or {})
     exact = entities["exact_entity"]
-    if exact:
-        decision = _rules("exact_entity")
+    title = _IPL_TITLE_QUERY.fullmatch(text)
+    leaderboard = is_open_leaderboard_question(text)
+    explicit = _pattern_value(text, _COMMAND_PATTERNS)
+    season_loss = explicit is None and _season_player_loss(text, entities)
+    comparison = ClaimVerifier._PLAYER_ORDER.search(text.casefold())
+    metric_query = (explicit is None and len(entities["players"]) == 2 and _matches(text, r"\b(?:vs\.?|versus)\s")
+                    and is_two_player_metric_query(mask_entity_mentions(text)))
+    player_comparison = len(entities["players"]) == 2 and (bool(comparison) or metric_query)
+    archive_limit = named_archive_limit(text)
+    prose = UNTESTABLE_PROSE.search(text)
+    subject = entities["players"] or entities["teams"] or entities["grounds"] or entities["role"]
+    scope = any(entities[key] for key in ("phase", "innings", "bowling_category", "stage", "batter_hand"))
+    analytical = (explicit in {"fact_check", "statsguru", "matchup", "compare"} or leaderboard or player_comparison
+                  or _pattern_value(text, _STATS_METRICS) or _pattern_value(text, _STATS_GROUPS) or scope
+                  or archive_limit or prose and subject
+                  or _testable(text, entities) or ClaimVerifier._lr_cue(text.casefold())
+                  or subject and (MATCHUP.search(text) or _matches(text, _ARCHIVE_CLAIM)
+                                  or _matches(text, _MATCHUP_CLAIM)))
+    archive_destinations = {"fact_check", "statsguru", "matchup", "compare"}
+    if (analytical and not exact and not title and not _chase_equation(text)
+            and (explicit in archive_destinations or explicit is None and _scenario_action(text, entities, local_context) == "unsupported")):
+        names = mask_entity_mentions(text)
+        archive = _directory()
+        command_patterns = [re.compile(pattern, re.I) for pattern, destination in _COMMAND_PATTERNS.items()
+                            if destination in archive_destinations]
+        masked = mask_delivery_filters(names, archive.first_season, archive.last_season, extra_patterns=(
+            *command_patterns, _THRESHOLD, r"\b(?:matchup lab|by opposition|by opponents?|batter vs bowler)\b",
+            r"\b(?:by|per|each|across)\s+(?:the\s+)?(?:years?|stages?|bowling (?:types?|styles?))\b",
+        ))
+        problem = named_archive_limit(text, entity_mask=names) if archive_limit else None
+        context_problem = unresolved_context(text, masked)
+        if not (problem or context_problem) and not leaderboard and (
+            subject and prose and UNTESTABLE_PROSE.search(names)
+            or not entities["players"] and not entities["teams"] and missing_player_stat(text, names)
+        ):
+            return archive_refusal(text, None, entities, _rules("unmatched_claim", start=start))
+        # Desk resolves the metric and its remaining qualifiers together for player comparisons.
+        residual = None if player_comparison else detect_residual_unsupported_qualifier(text, masked)
+        problem = problem or residual or context_problem
+        if problem:
+            return archive_refusal(text, problem, entities, _rules("archive_limit", start=start))
+    if not analytical and not exact:
+        entities = extract_entities(text)
+        local_context = _routing_context(text, entities, context or {})
+    style = next(bowling_mentions(text), None) if len(entities["players"]) == 1 and scope else None
+    own_style = style and not MATCHUP.search(text) and (
+        BOWLING_STAT.search(text) or OWN_STYLE.search(text[:style[0].start()])
+    )
+    metric = PLAYER_STAT.search(text) if len(entities["players"]) == 1 else None
+    style_matchup = style and any(start <= style[0].start() < end for _, start, end in matchup_clauses(text))
+    location = next(team_locations(text), None)
+    if title:
+        decision = _rules("season_title", start=start)
+        destination = "matches"
+    elif exact:
+        decision = _rules("exact_entity", start=start)
         destination = _ENTITY_DESTINATIONS[exact]
     elif not text.strip():
         decision = _rules("empty_input")
         destination = "unsupported"
+    elif season_loss:
+        decision = _rules("season_player_loss" if jev_enabled() else "no_api_key", start=start)
+        destination = "simulator_season"
+    elif player_comparison:
+        if not entities["phase"] and FINISHER.search(text):
+            lowered = text.casefold()
+            phase = next((phase for alias, phase in PHASE_ALIASES if _find(lowered, alias) >= 0), "Death")
+            start_over, end_over = {"Powerplay": (1, 6), "Middle": (7, 15), "Death": (16, 20)}[phase]
+            entities.update(phase=phase, over_from=start_over, over_to=end_over)
+        decision, destination = _rules("player_comparison", start=start), "fact_check"
+    elif leaderboard:
+        decision, destination = _rules("leaderboard_question", start=start), "fact_check"
+    elif explicit is None and (
+        entities["players"] and (VENUE_COMPARISON.search(text) or PLAYER_RECORD.search(text))
+        or entities["teams"] and location and _testable(text, entities)
+        or own_style
+        or style and comparison
+        or metric and not _pattern_value(text, _STATS_GROUPS) and (
+            style_matchup or entities["phase"] or metric["metric"].lower() in BATTING_AVERAGES and (comparison or location)
+            or entities["season_from"] is not None and entities["season_from"] == entities["season_to"]
+            or not (scope or entities["grounds"] or entities["season_from"] or entities["season_to"] or MATCHUP.search(text))
+        )
+    ):
+        decision, destination = _rules("scoped_claim", start=start), "fact_check"
+    elif len(entities["players"]) == 1 and PLAYOFF_WORDS.search(text.casefold()) and BATTING_AVERAGE_QUERY.search(text):
+        decision, destination = _rules("playoff_average", start=start), "fact_check"
+    elif _chase_equation(text):
+        decision, destination = _rules("chase_equation", start=start), "war_room"
+    elif not entities["players"] and entities["batter_hand"] and _matches(text, r"\bbowlers?\b"):
+        decision, destination = _rules("bowling_split", start=start), "statsguru"
     else:
         questions = {
             "destination": _choice("Which CreaseCheck feature best answers the user?", DESTINATIONS),
             "is_question_or_claim": _noul("Is this a natural-language question or a testable claim rather than a bare name or navigation command?"),
             "lens": _choice("Which valuation horizon is explicitly requested?", LENSES),
         }
-        decision = _decide("command", text, questions, context)
-        destination = _command_destination(text, entities)
+        decision = _decide("command", text, questions, local_context or None)
+        if decision["source"] == "rules":
+            destination = _command_destination(text, entities, local_context)
     answers = _answers(decision)
     if answers:
         destination = answers["destination"]["choice"]
+    replacement_action = _replacement_action(text, entities, local_context)
+    if replacement_action and not season_loss and (destination != "simulator_season" or replacement_action == "find_twins"):
+        destination = _COMMAND_ACTIONS[replacement_action]
     lens = answers["lens"]["choice"] if answers else _local_lens(text, local_context)
     tab, rest, query, unresolved = _command_route(destination, text, entities, local_context, lens)
     alternatives = []
-    for alternative in _alternatives(answers.get("destination")):
+    destination_answer = answers.get("destination")
+    if destination_answer and destination_answer["choice"] != destination:
+        destination_answer = None
+    for alternative in _alternatives(destination_answer):
         value = alternative["value"]
         alt_tab, alt_rest, alt_query, _ = _command_route(value, text, entities, local_context, lens)
         alternatives.append({**alternative, "destination": value, "label": _ROUTE_LABELS[value],
                              "target_hash": _hash(alt_tab, alt_rest, alt_query)})
-    chips = [_chip("destination", destination, answers.get("destination"), label="Destination")]
+    chips = [_chip("destination", destination, destination_answer, label="Destination")]
     if answers:
-        decision["applied_fields"] = ["destination"]
+        decision["applied_fields"] = ["destination"] if destination_answer else []
     if lens != "unspecified" and tab == "moneyball":
         chips.append(_chip("lens", lens, answers.get("lens"), label="Valuation horizon"))
         if answers:

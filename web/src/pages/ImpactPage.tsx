@@ -41,23 +41,25 @@ const MIN_BALLS = [100, 250, 500, 1000, 1500, 2000].map((n) => ({ value: String(
 
 const isBat = (r: ImpactRow): r is ImpactBattingRow => "true_sr_delta" in r;
 
-type ImpactView = "wpa" | "pacing" | "bowling" | "left-right";
+type ImpactView = "mvp" | "wpa" | "pacing" | "bowling" | "left-right";
 
 const KimberPacingView = lazy(() => import("./KimberPacingView"));
 const BowlerQuadrantsView = lazy(() => import("./BowlerQuadrantsView"));
 const LeftRightView = lazy(() => import("./LeftRightView"));
+const MvpRaceView = lazy(() => import("./MvpRaceView"));
 
 export default function ImpactPage({ route }: { route?: Route } = {}) {
   const currentRoute = useRoute();
   const requested = (route ?? currentRoute).query.get("view");
-  const view: ImpactView = requested === "pacing" || requested === "bowling" || requested === "left-right" ? requested : "wpa";
+  const view: ImpactView = requested === "wpa" || requested === "pacing" || requested === "bowling" || requested === "left-right" ? requested : "mvp";
   return (
     <div>
       <div className="no-scrollbar mb-4 flex overflow-x-auto">
-        <Segmented
+        <Segmented ariaLabel="Impact analysis view"
           value={view}
-          onChange={(view) => replaceRoute("impact", [], { view })}
+          onChange={(view) => replaceRoute("impact", [], { view: view === "mvp" ? undefined : view })}
           options={[
+            { value: "mvp", label: <span className="whitespace-nowrap">MVP Race</span> },
             { value: "wpa", label: <span className="whitespace-nowrap">Impact &amp; WPA</span> },
             { value: "pacing", label: <span className="whitespace-nowrap">Batter Kimber Pacing</span> },
             { value: "bowling", label: <span className="whitespace-nowrap">Bowler Kimber Quadrants</span> },
@@ -69,7 +71,7 @@ export default function ImpactPage({ route }: { route?: Route } = {}) {
         <ImpactWpaView />
       ) : (
         <Suspense fallback={<Skeleton className="h-[480px] rounded-2xl" />}>
-          {view === "pacing" ? <KimberPacingView /> : view === "bowling" ? <BowlerQuadrantsView /> : <LeftRightView />}
+          {view === "mvp" ? <MvpRaceView route={route ?? currentRoute} /> : view === "pacing" ? <KimberPacingView /> : view === "bowling" ? <BowlerQuadrantsView /> : <LeftRightView />}
         </Suspense>
       )}
     </div>
@@ -134,7 +136,7 @@ function ImpactWpaView() {
         />
         <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:flex lg:flex-wrap lg:items-end">
           <Field label="Role" className="col-span-2 sm:col-span-1">
-            <Segmented
+            <Segmented ariaLabel="Impact discipline"
               value={role}
               onChange={changeRole}
               options={[
@@ -238,8 +240,8 @@ function EraBody({ rows }: { rows: EraSeason[] }) {
         <ComposedChart data={data} margin={{ top: 18, right: 8, bottom: 0, left: 4 }}>
           <CartesianGrid vertical={false} stroke={C.grid} />
           <XAxis dataKey="season" {...axisProps} tick={{ ...axisProps.tick, fontSize: 10 }} interval="preserveStartEnd" />
-          <YAxis yAxisId="rpo" width="auto" {...axisProps} domain={["dataMin - 0.5", "dataMax + 0.5"]} tickFormatter={(v: number) => v.toFixed(0)} />
-          <YAxis yAxisId="score" orientation="right" {...axisProps} domain={[100, "dataMax + 10"]} tickFormatter={(v: number) => v.toFixed(0)} width={36} />
+          <YAxis yAxisId="rpo" width="auto" {...axisProps} domain={["dataMin - 0.5", "dataMax + 0.5"]} tickFormatter={(v: number) => fmtNum(v, 0)} />
+          <YAxis yAxisId="score" orientation="right" {...axisProps} domain={[100, "dataMax + 10"]} tickFormatter={(v: number) => fmtNum(v, 0)} width={36} />
           {impactSeasons.length > 0 && (
             <ReferenceArea
               yAxisId="rpo"
@@ -296,10 +298,10 @@ function ImpactTable({ rows, role, minBalls, onPick }: { rows: ImpactRow[]; role
   const name: Column<ImpactRow> = {
     key: "name",
     label: role === "batting" ? "Batter" : "Bowler",
-    sortValue: (r) => r.full_name,
+    sortValue: (r) => r.display_name || r.full_name || r.name,
     render: (r) => (
       <button type="button" className="flex min-w-0 flex-col text-left hover:underline" aria-haspopup="dialog" onClick={(event) => onPick(r, event.currentTarget)}>
-        <span className="truncate font-sans font-semibold text-ink">{r.full_name || r.name}</span>
+        <span className="truncate font-sans font-semibold text-ink">{r.display_name || r.full_name || r.name}</span>
         <span className="truncate font-sans text-[11px] text-muted">{isBat(r) ? (r.batting_hand ?? "") : ((r as ImpactBowlingRow).bowling_type ?? "")}</span>
       </button>
     ),
@@ -390,7 +392,7 @@ function ImpactDrawer({ row, role, onClose }: { row: ImpactRow; role: Role; onCl
   return (
     <dialog
       ref={dialog}
-      aria-label={`${row.full_name || row.name} impact profile`}
+      aria-label={`${row.display_name || row.full_name || row.name} impact profile`}
       className="fixed inset-y-0 right-0 left-auto m-0 h-dvh max-h-none w-full max-w-2xl bg-chalk p-0 shadow-2xl backdrop:bg-ink/30"
       onCancel={(event) => { event.preventDefault(); onClose(); }}
       onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}
@@ -401,7 +403,7 @@ function ImpactDrawer({ row, role, onClose }: { row: ImpactRow; role: Role; onCl
             <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-turf">
               <Flame size={12} /> Impact profile
             </div>
-            <div className="truncate text-[18px] font-extrabold text-ink">{row.full_name || row.name}</div>
+            <div className="truncate text-[18px] font-extrabold text-ink">{row.display_name || row.full_name || row.name}</div>
           </div>
           <div className="flex shrink-0 items-center gap-2">
             <a

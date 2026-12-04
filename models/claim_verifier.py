@@ -29,22 +29,38 @@ from typing import Callable
 import numpy as np
 import pandas as pd
 import pyarrow as pa
+import pyarrow.compute as pc
 from scipy.stats import norm as normal, t as student_t
 
 from models.common import (
+    BATTING_ORDER_CTES,
     DEFAULT_DB,
     DEFAULT_MODEL_DIR,
+    ORDER_BRACKET_SQL,
     connect,
     load_matches,
     load_players,
 )
+from models.delivery_filters import (
+    BATTING_AVERAGES, BOWLING_GROUPS, BOWLING_STAT, FILTER_LABELS, FINISHER, MATCHUP, OWN_STYLE,
+    PLAYER_FILTER_COLUMNS, PLAYER_RECORD, PLAYER_STAT,
+    UNTESTABLE_PROSE, VENUE_COMPARISON, applied_filter_chips, bowling_mentions,
+    detect_residual_unsupported_qualifier, matchup_clauses, metadata_predicate, named_limit_outside_entities,
+    missing_player_stat, player_filters, season_mentions, team_locations, unresolved_context, unsupported_scope,
+)
+from models.entity_resolver import _COMMON_NAMES, _directory, entity_mentions
+from models.player_names import display_name
 
 EFFECT_FLOOR = 0.05      # a relative gap below 5% is not a story, however significant
 MIN_BALLS = 60
 MIN_H2H_BALLS = 30
 DISMISSAL_WORDS = re.compile(r"\b(number|bunny|nemesis|owns?|wood|gets? (?:him )?out|dismiss\w*|wickets?|kryptonite)\b",
                              re.I)
-FEATURED_SCHEMA_VERSION = 1
+FEATURED_SCHEMA_VERSION = 2
+DISMISSAL_EFFECT_FLOOR = 0.20
+BAT_PEER_STRATA = ["phase", "order_bracket", "season"]
+LEFT_RIGHT_STRATA = ["phase", "season", "batter_hand", "bowling_type"]
+ORDER_LABELS = {"Top 1-3": "#1–3", "Middle 4-6": "#4–6", "Lower 7+": "#7+"}
 MIN_MATCHES = 15
 MIN_INNINGS = 10
 QUALIFY_BALLS = 250      # leaderboard qualification for rank claims
@@ -54,6 +70,8 @@ BOWLING_TYPES = ("Right-arm Pace", "Left-arm Pace", "Off-spin", "Leg-spin", "Lef
                  "Left-arm Wrist-spin")
 CATEGORY_OF = {"Right-arm Pace": "Pace", "Left-arm Pace": "Pace", "Off-spin": "Spin", "Leg-spin": "Spin",
                "Left-arm Orthodox": "Spin", "Left-arm Wrist-spin": "Spin"}
+LEFT_ARM_SPIN = "Left-arm Spin"
+LEFT_ARM_SPIN_TYPES = set(BOWLING_GROUPS[LEFT_ARM_SPIN])
 
 PLAYER_ALIASES = {
     "ba607b88": ["virat kohli", "kohli", "virat", "vk", "king kohli", "chiku"],
@@ -98,19 +116,6 @@ PLAYER_ALIASES = {
     "ce820073": ["sandeep sharma"],
     "f986ca1a": ["harshal patel", "harshal"],
 }
-# words that look like a surname match but are ordinary English in a claim
-AMBIGUOUS_WORDS = {"head", "jos", "kl", "boom", "russ", "mali", "polly", "viru", "surya"}
-# Surnames that are also everyday words in a cricket sentence: "scores more" (Ronit More), "a green top"
-# (Cameron Green), "little to offer" (Josh Little), "bats deep" (Akash Deep), "no hope" (Shai Hope), "white
-# ball" (Cameron White), "record holder" (Jason Holder). Lower-cased text cannot tell the word from the player,
-# so a bare one names the player only where the writer's capital letter says so (see _capital_names_player);
-# the full name always works. A miss is the cheaper mistake: an unrecognised surname gets asked again with the
-# first name, while a wrong match answers confidently about someone the reader never mentioned. The second
-# line is not in the league's data today, but would break "the chase", "the best" or "short ball" the day a
-# player of that name faces 30 balls.
-COMMON_WORD_SURNAMES = {"more", "little", "green", "deep", "hope", "hopes", "white", "cutting", "holder",
-                        "chase", "best", "short", "ball", "king", "young", "wood", "stone", "cook", "bell"}
-
 GROUND_ALIASES = {
     "M. Chinnaswamy Stadium": ["chinnaswamy", "bengaluru", "bangalore"],
     "Wankhede Stadium": ["wankhede", "mumbai"],
@@ -120,7 +125,7 @@ GROUND_ALIASES = {
     "Narendra Modi Stadium": ["motera", "narendra modi stadium", "ahmedabad"],
     "Rajiv Gandhi International Stadium": ["uppal", "rajiv gandhi", "hyderabad"],
     "BRSABV Ekana Cricket Stadium": ["ekana", "lucknow"],
-    "Punjab Cricket Association IS Bindra Stadium": ["mohali", "pca stadium", "bindra"],
+    "Punjab Cricket Association IS Bindra Stadium": ["mohali", "pca stadium", "bindra", "punjab cricket association stadium"],
     "Sawai Mansingh Stadium": ["sawai mansingh", "jaipur", "sms stadium"],
     "Dubai International Cricket Stadium": ["dubai"],
     "Sharjah Cricket Stadium": ["sharjah"],
@@ -158,10 +163,26 @@ TEAM_SHORT = {"Chennai Super Kings": "CSK", "Mumbai Indians": "MI", "Royal Chall
               "Delhi Capitals": "DC", "Punjab Kings": "PBKS", "Gujarat Titans": "GT", "Lucknow Super Giants": "LSG",
               "Deccan Chargers": "Deccan", "Pune Warriors": "PWI", "Rising Pune Supergiant": "RPS",
               "Gujarat Lions": "GL", "Kochi Tuskers Kerala": "Kochi"}
-# Two-letter abbreviations are ordinary letters in lower case ("mi", "dc"), so they name a side only in capitals.
-# "Punjab" stays a ground word in "Punjab Cricket Association Stadium".
-TEAM_UPPER_ONLY = {"mi", "rr", "dc", "dd", "gt"}
 TEAM_ALIAS_LIST = sorted(((a, team) for team, names in TEAM_ALIASES.items() for a in names), key=lambda x: -len(x[0]))
+HOME_VENUE_PREFIXES = {
+    "Chennai Super Kings": ("M. A. Chidambaram Stadium",),
+    "Mumbai Indians": ("Wankhede Stadium",),
+    "Royal Challengers Bengaluru": ("M. Chinnaswamy Stadium",),
+    "Kolkata Knight Riders": ("Eden Gardens",),
+    "Sunrisers Hyderabad": ("Rajiv Gandhi International Stadium",),
+    "Rajasthan Royals": ("Sawai Mansingh Stadium",),
+    "Delhi Capitals": ("Arun Jaitley Stadium", "Feroz Shah Kotla"),
+    "Punjab Kings": ("Punjab Cricket Association IS Bindra Stadium", "Maharaja Yadavindra Singh International",
+                     "Himachal Pradesh Cricket Association Stadium"),
+    "Gujarat Titans": ("Narendra Modi Stadium",),
+    "Lucknow Super Giants": ("BRSABV Ekana Cricket Stadium",),
+    "Deccan Chargers": ("Rajiv Gandhi International Stadium",),
+    "Pune Warriors": ("Maharashtra Cricket Association Stadium", "Dr. DY Patil Sports Academy"),
+    "Rising Pune Supergiant": ("Maharashtra Cricket Association Stadium",),
+    "Gujarat Lions": ("Saurashtra Cricket Association Stadium", "Green Park"),
+    "Kochi Tuskers Kerala": ("Nehru Stadium", "Holkar Cricket Stadium"),
+}
+_WIN_LOSS = re.compile(r"\b(?:win\w*|won|los(?:e[sd]?|ing|t|ses)|loss(?:es)?)\b", re.I)
 
 MIN_PLAYOFF_BALLS = 60
 MIN_FINAL_BALLS = 40
@@ -181,6 +202,7 @@ PLAYOFF_WORDS = re.compile(r"\b(play[- ]?offs?|knock[- ]?outs?|qualifiers?|elimi
 OTHER_PLAYOFF_WORDS = re.compile(r"\b(play[- ]?offs?|knock[- ]?outs?|qualifiers?|eliminators?|semi[- ]?finals?|"
                                  r"elimination finals?)\b")
 FINAL_WORD = re.compile(r"\bfinals?" + _NOT_INNINGS_END + r"\b")
+BATTING_AVERAGE_QUERY = re.compile(r"\b(?:batting average|average(?:\s+(?:in|at|against|during|vs)\b|(?=[?.!]*\s*$)))", re.I)
 # a change over time needs both a word for the change and a point in time it is measured from
 FORM_CHANGE = re.compile(r"\b(improv\w*|declin\w*|transform\w*|reinvent\w*|regress\w*|fallen off|fell off|"
                          r"falling off|dropped off|changed|evolved|better|worse|faster|slower|quicker|"
@@ -239,36 +261,12 @@ NEGATOR = re.compile(r"\b(not|never|isn't|aren't|wasn't|doesn't|don't|hasn't|hav
 AGAINST = re.compile(r"\b(against|vs\.?|versus|facing|off)\b")
 
 # (alias, bowling_type or category). Longest aliases are matched first.
-BOWLING_ALIASES = [
-    ("left-arm wrist-spin", "Left-arm Wrist-spin"), ("left arm wrist spin", "Left-arm Wrist-spin"),
-    ("left-arm wrist", "Left-arm Wrist-spin"), ("left arm wrist", "Left-arm Wrist-spin"),
-    ("chinaman", "Left-arm Wrist-spin"),
-    ("left-arm orthodox", "Left-arm Orthodox"), ("left arm orthodox", "Left-arm Orthodox"),
-    ("left-arm spinners", "Left-arm Orthodox"), ("left arm spinners", "Left-arm Orthodox"),
-    ("left-arm spinner", "Left-arm Orthodox"), ("left arm spinner", "Left-arm Orthodox"),
-    ("left-arm spin", "Left-arm Orthodox"), ("left arm spin", "Left-arm Orthodox"),
-    ("slow left-arm", "Left-arm Orthodox"), ("slow left arm", "Left-arm Orthodox"), ("sla", "Left-arm Orthodox"),
-    ("left-arm pace", "Left-arm Pace"), ("left arm pace", "Left-arm Pace"), ("left-arm seam", "Left-arm Pace"),
-    ("left arm seam", "Left-arm Pace"), ("left-arm quicks", "Left-arm Pace"), ("left arm quicks", "Left-arm Pace"),
-    ("left-arm fast", "Left-arm Pace"), ("left arm fast", "Left-arm Pace"), ("left-armers", "Left-arm Pace"),
-    ("right-arm pace", "Right-arm Pace"), ("right arm pace", "Right-arm Pace"),
-    ("right-arm fast", "Right-arm Pace"), ("right arm fast", "Right-arm Pace"),
-    ("leg-spinners", "Leg-spin"), ("leg spinners", "Leg-spin"), ("leg-spinner", "Leg-spin"),
-    ("leg spinner", "Leg-spin"), ("leg-spin", "Leg-spin"), ("leg spin", "Leg-spin"), ("leggies", "Leg-spin"),
-    ("leggie", "Leg-spin"), ("wrist spinners", "Leg-spin"), ("wrist-spin", "Leg-spin"), ("wrist spin", "Leg-spin"),
-    ("off-spinners", "Off-spin"), ("off spinners", "Off-spin"), ("off-spinner", "Off-spin"),
-    ("off spinner", "Off-spin"), ("off-spin", "Off-spin"), ("off spin", "Off-spin"), ("offies", "Off-spin"),
-    ("offie", "Off-spin"), ("finger spin", "Off-spin"),
-    ("spinners", "Spin"), ("spinner", "Spin"), ("spin bowling", "Spin"), ("spin", "Spin"), ("slow bowlers", "Spin"),
-    ("fast bowlers", "Pace"), ("fast bowling", "Pace"), ("pace bowling", "Pace"), ("pacers", "Pace"),
-    ("pacemen", "Pace"), ("seamers", "Pace"), ("quicks", "Pace"), ("pace", "Pace"), ("seam", "Pace"),
-    ("fast", "Pace"),
-]
 PHASE_ALIASES = [
     ("power play", "Powerplay"), ("powerplay", "Powerplay"), ("first six overs", "Powerplay"),
     ("opening overs", "Powerplay"), ("pp", "Powerplay"), ("middle overs", "Middle"), ("middle phase", "Middle"),
-    ("middle-overs", "Middle"), ("death overs", "Death"), ("at the death", "Death"), ("death bowler", "Death"),
-    ("death", "Death"), ("slog overs", "Death"), ("final overs", "Death"), ("last four overs", "Death"),
+    ("middle-overs", "Middle"), ("in the middle", "Middle"), ("in middle", "Middle"),
+    ("death overs", "Death"), ("at the death", "Death"), ("death bowler", "Death"),
+    ("death", "Death"), ("slog overs", "Death"), ("final overs", "Death"),
     ("last 5 overs", "Death"), ("last five overs", "Death"),
 ]
 
@@ -284,7 +282,7 @@ POS_WORDS = ["dominat", "destroy", " love", "feast", "thriv", "excel", "better",
              "flourish", "murder", "smash", " king", "master", "great", "brilliant", "boss", " owns", "owner",
              "high-scoring", "high scoring", "economical", "miserly",
              "has the wood", "has the number", "number over", "favour", "favor", "paradise", "heaven", "advantage",
-             "more", "higher", "inflat", "increas", " rise", " rising", "up ", "explod", "clutch", "match-winner",
+             "more", "higher", "inflat", "increas", " rise", " rising", "up ", "explod", "explosive", "clutch", "match-winner",
              "match winner", "impact", "elite", "deadly", "lethal", "effective", "superb", "prefer", "easier",
              "loves", "tears", "dangerous", "destructive", "devastating", "crucial", "matters", "key", "big"]
 NULL_WORDS = ["doesn't matter", "does not matter", "no advantage", "no difference", "makes no difference",
@@ -300,6 +298,49 @@ SUPERLATIVE = re.compile(r"\b(most|best|greatest|highest|top|no\.? ?1|number one
                          r"ultimate|unmatched|king of|worst|weakest|poorest|slowest|(?<!at )least)\b")
 BOWLER_WORDS = re.compile(r"\b(bowl|bowler|bowling|bowls|economy|economical|wickets?|spell|death bowler|"
                           r"concede|concedes|defend)\w*")
+# Match rate phrases before count nouns so that 'fewer runs per wicket' keeps its denominator.
+_H2H_METRICS = tuple((metric, re.compile(rf"\b(?:{pattern})\b")) for metric, pattern in (
+    ("bowling_avg", r"bowling (?:averages?|avg)|runs per wicket|"
+                    r"averages? (?:less|fewer|lower|better|more|higher|worse) with the ball"),
+    ("bowling_sr", r"(?:bowling|ball) (?:strike[ -]rate|sr)|balls per wicket|"
+                   r"(?:a )?wicket every(?: (?:fewer|more|less) (?:legal )?balls)?"),
+    ("wicket_frequency", r"(?:(?:takes?|gets?) wickets|dismiss(?:es)? batters) (?:more often|less often|faster|slower)|"
+                         r"strikes? (?:more|less) often with the ball|wickets per ball|(?:more|less) frequent wicket[- ]taker"),
+    ("economy", r"(?:bowling )?economy|econ|rpo|runs per over|(?:economical|restrictive|tighter)(?: bowler)?"),
+    ("average", r"batting (?:averages?|avg)|runs per dismissal"),
+    ("strike_rate", r"(?:batting )?(?:strike[ -]rate|sr)|(?:scores?|strikes?) (?:faster|slower)"),
+    ("role_average", r"averages?|avg"),
+    ("role_frequency", r"strikes? (?:more|less) often"),
+    ("wickets", r"(?:total )?wickets|wicket[- ]takers?"),
+    ("runs", r"(?:total )?runs|outscores?|outscored|outscoring"),
+    ("sixes", r"(?:total )?sixes|six[- ]hitters?"),
+    ("fours", r"(?:total )?fours"),
+    ("boundaries", r"(?:total )?boundaries"),
+    ("adjusted_economy", r"bowlers?"),
+    ("adjusted_strike_rate", r"batters?|batsm[ae]n|openers?|finishers?|chasers?"),
+    ("clutch", r"clutch(?: wpa)?"),
+))
+_H2H_BOWLING = {"bowling_avg", "bowling_sr", "economy", "wickets", "adjusted_economy"}
+_H2H_WORDS = set("""
+    a an the has have had is was were are be been being does do did not never isn't doesn't didn't
+    it who which what show compare fact-check verify both and or between vs versus v than against off facing
+    at in on over under during for from since through until before after while when with by as of to
+    more most less least fewer fewest higher highest lower lowest greater better best worse worst faster slower
+    take takes taken took get gets hit hits hitting score scores scored scoring
+    all all-time time career ipl history overall only respectively
+    often always usually generally consistently clearly really much significantly ever
+""".split())
+_H2H_WORDS_PATTERN = re.compile(r"\b[\w]+(?:[-'][\w]+)*\b")
+_RUNS_CONCEDED = re.compile(r"\b(?:conced(?:e|es|ed|ing)|giv(?:e|es|ing) away|gave away)\b")
+_H2H_VERSUS = re.compile(r"\b(?:vs\.?|versus)\s")
+_H2H_METRIC_QUERY = re.compile(r"^\s*#+\s+(?:vs\.?|versus)\s+#+[\s:,-]+(?P<metric>\w.*)")
+
+
+def is_two_player_metric_query(entity_mask: str) -> bool:
+    query = _H2H_METRIC_QUERY.search(entity_mask.lower())
+    return bool(query and any(pattern.search(query["metric"]) for _, pattern in _H2H_METRICS))
+
+
 # "Eden Gardens is a batting paradise" is a claim about how fast runs come, not about who wins the chase
 GROUND_SCORING = re.compile(
     r"(high[- ]scoring|low[- ]scoring|run[- ]?fest|batting (paradise|heaven|track|wicket|beauty)|"
@@ -315,29 +356,16 @@ GROUND_LOW_SCORING = re.compile(
 
 
 def _norm(text: str) -> str:
-    t = text.lower().replace("’", "'").replace("‘", "'")
-    t = re.sub(r"[^\w\s'\-.#/]", " ", t)
+    t = text.translate(str.maketrans("’‘–—−", "''---"))
+    t = re.sub(r"[^\w\s'\-.#/+=<>]", " ", t)
     return " " + re.sub(r"\s+", " ", t).strip() + " "
 
 
 def _find(text: str, phrase: str) -> int:
+    if phrase not in text:
+        return -1
     m = re.search(r"(?<![\w-])" + re.escape(phrase) + r"(?![\w-])", text)
     return m.start() if m else -1
-
-
-def _capital_names_player(raw: str, word: str) -> bool:
-    """Is `word` written with a capital letter somewhere a capital is a choice ("Kohli dominates Green")?
-
-    A capital at the start of a sentence is automatic ("More runs are scored at the Wankhede"), and so is every
-    capital in a headline or in all capitals, so neither is evidence that the writer meant a person.
-    """
-    if not any(w[:1].islower() for w in raw.split()):
-        return False
-    for m in re.finditer(r"(?<![\w-])" + re.escape(word.capitalize()) + r"(?![\w-])", raw):
-        before = raw[:m.start()].rstrip()
-        if before and before[-1] not in ".!?:;\"'(":
-            return True
-    return False
 
 
 def _z_to_p(z: float) -> float:
@@ -430,50 +458,64 @@ class _Cmp:
     Frames with one row per match or innings have no `mcode` and each row is its own unit.
     """
 
-    def __init__(self, A: pd.DataFrame, B: pd.DataFrame, val: str, strata: list[str] | None):
-        self.n = len(A)
-        x = A[val].to_numpy(float)
-        y = B[val].to_numpy(float)
+    def __init__(self, A: pd.DataFrame, B: pd.DataFrame, val: str, strata: list[str] | None,
+                 *, keep_influence: bool = False):
+        self.total_n = len(A)
+        x = A[val].to_numpy()
+        y = B[val].to_numpy()
+        ca = A.mcode.to_numpy() if "mcode" in A else None
+        cb = B.mcode.to_numpy() if "mcode" in B else None
+        if strata:
+            ia, ib, size = self._codes(A, B, strata)
+            na = np.bincount(ia, minlength=size)
+            nb = np.bincount(ib, minlength=size)
+            supported = (na > 0) & (nb >= 2)
+            supported[0] = False  # missing stratum labels
+            use_b = supported[ib]
+            y, ib = y[use_b], ib[use_b]
+            if cb is not None:
+                cb = cb[use_b]
+                # Pick any reference match in each cell. A second match is
+                # present if any row disagrees with that representative.
+                representative = np.zeros(size, dtype=cb.dtype)
+                representative[ib] = cb
+                supported &= np.bincount(ib[cb != representative[ib]], minlength=size) > 0
+                keep = supported[ib]
+                if not keep.all():
+                    y, ib, cb = y[keep], ib[keep], cb[keep]
+            self.covered = supported[ia]
+            x, ia = x[self.covered], ia[self.covered]
+            if ca is not None:
+                ca = ca[self.covered]
+            y = y.astype(float, copy=False)
+            means = np.bincount(ib, weights=y, minlength=size) / np.maximum(nb, 1)
+            mu = means[ia]
+            weights = na / np.maximum(nb, 1) / max(len(x), 1)
+            pull_b = (y - means[ib]) * weights[ib]
+            correction = (nb / np.maximum(nb - 1, 1))[ib]
+            self.b = float(mu.mean()) if len(mu) else float("nan")
+        else:
+            self.covered = np.ones(len(x), dtype=bool)
+            self.b = float(y.mean()) if len(y) else float("nan")
+            mu = self.b
+            correction = len(y) / max(len(y) - 1, 1)
+            pull_b = (y - self.b) / max(len(y), 1)
+        self.n = self.covered_n = len(x)
+        self.reference_n = len(y)
         self.a = float(x.mean()) if self.n else float("nan")
-        pull_a = (x - self.a) / self.n if self.n else x
-        # pull_d: each A row's pull on the gap a - b. It differs from pull_a once the baseline is matched,
-        # because A's own mix of strata sets the baseline's weights: a row is then judged against the
-        # baseline for its own stratum, so a gap that only reflects A's mix adds no uncertainty.
-        pull_d = pull_a
-        # pull_b: each baseline row's pull on b; cnt_b: rows sharing its stratum (for the n/(n-1) correction)
-        self.b, pull_b, cnt_b = float("nan"), np.zeros(len(y)), np.full(len(y), float(len(y)))
-        if strata and self.n and len(y):
-            # weight each baseline row by group A's share of its stratum, spread over the rows in it
-            share = A.groupby(strata, observed=True).size() / self.n
-            grp = B.groupby(strata, observed=True)[val]
-            mean_i, cnt_i = grp.transform("mean").to_numpy(float), grp.transform("count").to_numpy(float)
-            keys = B[strata[0]] if len(strata) == 1 else pd.MultiIndex.from_frame(B[strata])
-            w_i = np.nan_to_num(share.reindex(keys).to_numpy(float))
-            w_i = np.where(cnt_i >= 2, w_i / np.maximum(cnt_i, 1), 0.0)
-            if w_i.sum() > 0:
-                w_i = w_i / w_i.sum()
-                self.b = float((w_i * y).sum())
-                pull_b, cnt_b = w_i * (y - mean_i), cnt_i
-                # strata with fewer than two baseline rows are left out of b, so they pull only on a
-                per = grp.agg(["mean", "count"])
-                keys_a = A[strata[0]] if len(strata) == 1 else pd.MultiIndex.from_frame(A[strata])
-                used = np.nan_to_num(per["count"].reindex(keys_a).to_numpy(float)) >= 2
-                mu = np.where(used, per["mean"].reindex(keys_a).to_numpy(float), self.b)
-                pull_d = pull_a - (mu - self.b) / used.sum()
-        if not np.isfinite(self.b) and len(y):
-            self.b = float(y.mean())
-            pull_b = (y - self.b) / len(y)
+        pull_a = (x - self.a) / max(self.n, 1)
+        # Center the contrast within its strata so fluctuations in the mix add no uncertainty.
+        pull_d = (x - mu - (self.a - self.b)) / max(self.n, 1) if np.isfinite(self.b) else pull_a
         units = self.n
         small = self.n / (self.n - 1) if self.n > 1 else float("nan")
         va, vd = float((pull_a ** 2).sum()) * small, float((pull_d ** 2).sum()) * small
-        vb = float((pull_b ** 2 * cnt_b / np.maximum(cnt_b - 1, 1)).sum())
+        vb = float((pull_b ** 2 * correction).sum())
         se_a = math.sqrt(va) if np.isfinite(va) else float("nan")
         se = math.sqrt(vd + vb) if np.isfinite(vd) else float("nan")
-        if "mcode" in A.columns and self.n > 1:
-            ca = A["mcode"].to_numpy()
+        if ca is not None and self.n:
             m_se_a, units = _match_se([(ca, pull_a)])
-            if "mcode" in B.columns:
-                m_se, _ = _match_se([(ca, pull_d), (B["mcode"].to_numpy(), -pull_b)])
+            if cb is not None:
+                m_se, _ = _match_se([(ca, pull_d), (cb, -pull_b)])
             else:
                 m_se = math.sqrt(_match_se([(ca, pull_d)])[0] ** 2 + vb)
             # one match is one reading: there is no spread to estimate, so nothing can be concluded
@@ -486,6 +528,54 @@ class _Cmp:
         self.z = (self.a - self.b) / se if np.isfinite(se) and se > 1e-12 and np.isfinite(self.b) else 0.0
         self.p = _t_to_p(self.z, units) if self.z else 1.0
         self.rel = (self.a - self.b) / self.b if self.b and np.isfinite(self.b) else 0.0
+        if keep_influence:
+            self.influence = [(ca, pull_d), (cb, -pull_b)]
+
+    @staticmethod
+    def _codes(a: pd.DataFrame, b: pd.DataFrame, strata: list[str]):
+        """Pack the small cricket dimensions into integers, with zero reserved for missing values."""
+        if strata == BAT_PEER_STRATA and "_bat_peer_cell" in a and "_bat_peer_cell" in b:
+            ac = a["_bat_peer_cell"].to_numpy(dtype=np.intp)
+            bc = b["_bat_peer_cell"].to_numpy(dtype=np.intp)
+            return ac, bc, int(max(ac.max(initial=0), bc.max(initial=0))) + 1
+        ac, bc = np.zeros(len(a), dtype=np.intp), np.zeros(len(b), dtype=np.intp)
+        missing_a, missing_b = None, None
+        size = 1
+        for key in strata:
+            left, right = a[key], b[key]
+            if (isinstance(left.dtype, pd.CategoricalDtype) and isinstance(right.dtype, pd.CategoricalDtype)
+                    and left.cat.categories.equals(right.cat.categories)):
+                lc, rc = left.cat.codes.to_numpy(), right.cat.codes.to_numpy()
+                width = len(left.cat.categories)
+            elif (isinstance(left.dtype, np.dtype) and left.dtype.kind in "iu"
+                  and isinstance(right.dtype, np.dtype) and right.dtype.kind in "iu" and len(a) and len(b)):
+                lo, hi = min(int(left.min()), int(right.min())), max(int(left.max()), int(right.max()))
+                if hi - lo <= 100:
+                    lc, rc = left.to_numpy(dtype=np.intp) - lo, right.to_numpy(dtype=np.intp) - lo
+                    width = hi - lo + 1
+                else:
+                    lc, labels = pd.factorize(left)
+                    rc, width = labels.get_indexer(right), len(labels)
+            else:
+                lc, labels = pd.factorize(left)
+                rc, width = labels.get_indexer(right), len(labels)
+            if lc.min(initial=0) < 0:
+                missing_a = lc < 0 if missing_a is None else missing_a | (lc < 0)
+            if rc.min(initial=0) < 0:
+                missing_b = rc < 0 if missing_b is None else missing_b | (rc < 0)
+            width = max(width, 1)
+            ac *= width
+            bc *= width
+            ac += lc
+            bc += rc
+            size *= width
+        ac += 1
+        bc += 1
+        if missing_a is not None:
+            ac[missing_a] = 0
+        if missing_b is not None:
+            bc[missing_b] = 0
+        return ac, bc, size + 1
 
 
 def _metric(label, actual, baseline, unit="", nd=1):
@@ -505,7 +595,8 @@ class ClaimVerifier:
                       "player_out_id", "wicket_kind"}
         with connect(db_path) as con:
             deliveries = con.sql(
-                """
+                f"""
+                WITH {BATTING_ORDER_CTES}
                 SELECT match_id, season::SMALLINT AS season, venue_canonical, innings::TINYINT AS innings,
                        phase, batting_team, bowling_team, batter_id, batter_hand, non_striker_id, bowler_id,
                        bowling_type, bowling_category, runs_batter::SMALLINT AS runs_batter,
@@ -514,9 +605,11 @@ class ClaimVerifier:
                        (is_four OR is_six) AS is_boundary, is_bowler_wicket,
                        player_out_id, wicket_kind,
                        date_diff('day', DATE '2000-01-01', date)::INTEGER AS match_day,
-                       over_num::TINYINT AS over_num, ball_in_over::SMALLINT AS ball_in_over
-                FROM deliveries
-                WHERE innings IN (1, 2) AND NOT is_super_over
+                       over_num::TINYINT AS over_num, ball_in_over::SMALLINT AS ball_in_over,
+                       bat_pos, {ORDER_BRACKET_SQL} AS order_bracket
+                FROM deliveries AS d
+                JOIN batting_order AS o USING (match_id, innings)
+                WHERE o.player_id = d.batter_id AND innings IN (1, 2) AND NOT is_super_over
                 """
             ).to_arrow_table()
         # Encode repeated labels before creating pandas objects for nearly 300,000 deliveries.
@@ -528,8 +621,10 @@ class ClaimVerifier:
         # Sorting compact columns leaves DuckDB's limited buffer pool available to other requests.
         d["match_id"] = d.match_id.cat.reorder_categories(sorted(d.match_id.cat.categories))
         d = d.sort_values(["match_day", "match_id", "innings", "over_num", "ball_in_over"], ignore_index=True)
-        d = d.drop(columns=["match_day", "over_num", "ball_in_over"])
-        d["mcode"] = d.match_id.cat.codes
+        d = d.drop(columns=["match_day", "ball_in_over"])
+        d["order_bracket"] = d["order_bracket"].astype("category")
+        d["_bat_peer_cell"] = _Cmp._codes(d, d.iloc[:0], BAT_PEER_STRATA)[0]
+        d["mcode"] = d.match_id.cat.codes.astype(np.intp)
         d["rpb"] = d.runs_batter
         d["out"], d["bout"] = self._dismissals_on_faced_balls(d)
         for short, flag in (("isdot", "is_dot"), ("bnd", "is_boundary"), ("six", "is_six"), ("bwk", "is_bowler_wicket")):
@@ -544,16 +639,34 @@ class ClaimVerifier:
         d["stage"] = d["match_id"].map(stage).astype("string").fillna("League").astype("category")
         d["playoff"] = d["stage"] != "League"
         self.matches = load_matches(db_path)
+        self.first_season, self.latest_season = int(self.matches.season.min()), int(self.matches.season.max())
         pl = load_players(db_path).set_index("player_id")
         self.pl = pl
-        bat_cols = ["match_id", "mcode", "season", "venue_canonical", "innings", "phase", "batting_team",
+        # The delivery frames share the player-ID dictionaries. Store each filter's flags once
+        # per player ID and reuse the existing delivery codes to index them.
+        self._metadata_filters = {}
+        self._nullable_player_ids = {field for field in ("batter_id", "bowler_id") if d[field].hasnans}
+        for key, source in PLAYER_FILTER_COLUMNS.items():
+            player_ids = d[f"{key.split('_')[0]}_id"].cat.categories
+            metadata = pl[source].reindex(player_ids).astype("category")
+            predicates = {}
+            for label in FILTER_LABELS[source]:
+                test, values = metadata_predicate(key, label)
+                flags = metadata.isin(values)
+                if test == "outside":
+                    flags = metadata.notna() & ~flags
+                predicates[label] = pa.array(flags.to_numpy(dtype=np.uint8))
+            self._metadata_filters[key] = predicates
+        bat_cols = ["match_id", "mcode", "season", "venue_canonical", "innings", "phase", "batting_team", "bowling_team",
                     "batter_id", "batter_hand", "bowler_id", "bowling_type", "bowling_category",
                     "player_out_id", "wicket_kind",
-                    "rpb", "out", "bout", "isdot", "bnd", "six", "bfb", "stage", "playoff"]
+                    "rpb", "out", "bout", "isdot", "bnd", "six", "bfb", "stage", "playoff",
+                    "bat_pos", "order_bracket", "_bat_peer_cell"]
         folded = self._per_legal_ball(d)
-        bowl_cols = ["match_id", "mcode", "season", "venue_canonical", "innings", "phase",
+        bowl_cols = ["match_id", "mcode", "season", "venue_canonical", "innings", "phase", "batting_team", "bowling_team",
                      "batter_id", "batter_hand", "bowler_id", "bowling_type", "bowling_category",
-                     "isdot", "bnd", "six", "bwk", "brun", "rt", "stage", "playoff"]
+                     "isdot", "bnd", "six", "bwk", "brun", "rt", "stage", "playoff",
+                     "bat_pos", "order_bracket", "over_num", "_bat_peer_cell"]
         folded_cols = ["brun", "bwk", "rt"]
         self.bowl = d.loc[folded.index, [col for col in bowl_cols if col not in folded_cols]].join(folded[folded_cols])
         bat_mask = d["is_batter_ball"]
@@ -568,7 +681,6 @@ class ClaimVerifier:
                   "player_out_id", "wicket_kind", "brun", "bwk", "out", "bout"]
         self.d = d[d_cols].copy()
         del d
-        self._build_aliases()
         self._impact = None
         self._featured: list[dict] | None = None
 
@@ -661,111 +773,97 @@ class ClaimVerifier:
         out[cols] = sums.loc[out.index]
         return out
 
-    def _build_aliases(self) -> None:
-        involved = set(self.bat_balls[self.bat_balls >= 30].index) | set(self.bowl_balls[self.bowl_balls >= 30].index)
-        alias: dict[str, str] = {}
-        surname_count: dict[str, list[str]] = {}
-        for pid in involved:
-            if pid not in self.pl.index:
-                continue
-            r = self.pl.loc[pid]
-            for nm in {str(r["full_name"] or ""), str(r["name"] or ""), str(r["unique_name"] or "")}:
-                k = _norm(nm).strip()
-                if len(k) >= 4:
-                    alias.setdefault(k, pid)
-            last = _norm(str(r["full_name"] or r["name"] or "")).split()
-            if last:
-                surname_count.setdefault(last[-1], []).append(pid)
-        for sn, pids in surname_count.items():
-            if len(pids) == 1 and len(sn) >= 4:
-                alias.setdefault(sn, pids[0])
-        for pid, names in PLAYER_ALIASES.items():
-            if pid in self.pl.index:
-                for nm in names:
-                    alias[nm] = pid
-        self.player_alias = sorted(alias.items(), key=lambda kv: -len(kv[0]))
-
-        venues = self.matches.groupby("venue_canonical").size().sort_values(ascending=False)
-        galias: dict[str, str] = {}
-        for v in venues.index:
-            name, _, city = v.partition(",")
-            galias.setdefault(_norm(name).strip(), v)
-        for prefix, names in GROUND_ALIASES.items():
-            hits = [v for v in venues.index if v.startswith(prefix)]
-            if hits:
-                for nm in names:
-                    galias[nm] = hits[0]
-        self.ground_alias = sorted(galias.items(), key=lambda kv: -len(kv[0]))
-
     def _name(self, pid: str) -> str:
         r = self.pl.loc[pid]
         return str(r["full_name"] or r["name"])
 
     def _short(self, pid: str) -> str:
-        for nm in PLAYER_ALIASES.get(pid, []):
-            if " " in nm:
-                return nm.title().replace("Ms ", "MS ").replace("Kl ", "KL ").replace("Ab ", "AB ")
-        return str(self.pl.loc[pid]["name"] or self._name(pid))
+        r = self.pl.loc[pid]
+        return display_name(pid, r["full_name"], r["name"])
 
     # ------------------------------------------------------------------ parsing
-    def parse(self, claim_text: str) -> dict:
+    def parse(self, claim_text: str, *, bowler_subject: bool | None = None, ranking_mask=()) -> dict:
         raw = claim_text
-        t = _norm(raw)
-        # franchises first, so "Mumbai Indians" is not read as the Wankhede and "Super Kings" not as praise
-        teams: list[tuple[int, str]] = []
-        for alias, team in TEAM_ALIAS_LIST:
-            if alias in TEAM_UPPER_ONLY and not re.search(r"(?<![\w-])" + alias.upper() + r"(?![\w-])", raw):
-                continue
-            tail = r"(?! cricket)" if alias == "punjab" else ""
-            for m in list(re.finditer(r"(?<![\w-])" + re.escape(alias) + r"(?![\w-])" + tail, t)):
-                teams.append((m.start(), team))
-                t = t[:m.start()] + "#" * len(alias) + t[m.end():]
-        seen: list[str] = []
-        for _, team in sorted(teams):
-            if team not in seen:
-                seen.append(team)
-        work = t
+        written = _norm(raw)
+        t = written.lower()
+        index = _directory(self.db_path)
+        player_mentions, team_mentions, ground_mentions = entity_mentions(written, index)
+        players = list(dict.fromkeys((player.player_id for player, _, _ in player_mentions)))
+        teams = [(start, team) for team, start, _ in team_mentions]
+        seen = list(dict.fromkeys(team for _, team in teams))
+        grounds = list(dict.fromkeys(ground for ground, _, _ in ground_mentions))
+        ground, gpos, _ = ground_mentions[0] if ground_mentions else (None, -1, -1)
+        entity_mask = t
+        for group in (player_mentions, team_mentions, ground_mentions):
+            for _, start, end in group:
+                entity_mask = entity_mask[:start] + "#" * (end - start) + entity_mask[end:]
+        player_order = self._PLAYER_ORDER.search(entity_mask)
+        comparison_metric = metric_phrase = None
+        inverse_rate = False
+        if len(players) == 2:
+            both_bowlers = all(self._is_bowler(pid, {"text": "", "bowler_words": False}) for pid in players)
+            versus = _H2H_VERSUS.search(entity_mask)
+            role_hint = {"text": entity_mask, "bowler_words": bool(BOWLER_WORDS.search(entity_mask))}
+            if player_order or is_two_player_metric_query(entity_mask) or (
+                versus and self._is_bowler(players[0], role_hint) == self._is_bowler(players[1], role_hint)
+            ):
+                comparison_metric = "adjusted_economy" if both_bowlers else "adjusted_strike_rate"
+                for candidate, pattern in _H2H_METRICS:
+                    if metric_phrase := pattern.search(entity_mask):
+                        comparison_metric = candidate
+                        break
+                if comparison_metric == "role_average":
+                    comparison_metric = "bowling_avg" if both_bowlers else "average"
+                elif comparison_metric == "wicket_frequency" or comparison_metric == "role_frequency" and both_bowlers:
+                    comparison_metric, inverse_rate = "bowling_sr", True
 
-        players: list[tuple[int, str]] = []
-        unread: list[str] = []      # players whose surname turned up only as what reads like an everyday word
-        for nm, pid in self.player_alias:
-            if nm in AMBIGUOUS_WORDS and not re.search(r"(?<![\w-])" + re.escape(nm) + r"(?![\w-])", raw.lower()):
-                continue
-            if nm in AMBIGUOUS_WORDS and nm == "head" and "travis" not in work:
-                continue
-            if nm in COMMON_WORD_SURNAMES and not (_capital_names_player(raw, nm)
-                                                   or self._given_name_before(work, nm, pid)):
-                if _find(work, nm) >= 0:
-                    unread.append(pid)
-                continue
-            pos = _find(work, nm)
-            if pos >= 0 and all(p != pid for _, p in players):
-                players.append((pos, pid))
-                work = work[:pos] + "#" * len(nm) + work[pos + len(nm):]
-        players.sort()
+        work = entity_mask
+        periods = season_mentions(work, self.first_season, self.latest_season)
+        seasons = periods[0][2] if periods else None
+        for start, end, _, _ in periods:
+            work = work[:start] + "#" * (end - start) + work[end:]
 
-        ground = None
-        gpos = -1
-        for nm, v in self.ground_alias:
-            pos = _find(work, nm)
-            if pos >= 0:
-                ground, gpos = v, pos
-                work = work[:pos] + "#" * len(nm) + work[pos + len(nm):]
-                break
+        subject = MATCHUP.split(t, maxsplit=1)[0]
+        bowler_words = bool(BOWLER_WORDS.search(subject))
+        if bowler_subject is None:
+            bowler_subject = comparison_metric in _H2H_BOWLING if comparison_metric else (
+                self._is_bowler(players[0], {"text": subject, "bowler_words": bowler_words}) if players else bowler_words
+            )
+        metadata, metadata_spans, conflict = player_filters(work, bowler_subject=bowler_subject)
+        for start, end in metadata_spans:
+            work = work[:start] + "#" * (end - start) + work[end:]
 
         btypes: list[tuple[int, str]] = []
-        for nm, bt in BOWLING_ALIASES:
-            pos = _find(work, nm)
-            if pos >= 0:
-                btypes.append((pos, bt))
-                work = work[:pos] + "#" * len(nm) + work[pos + len(nm):]
+        for match, label in list(bowling_mentions(work)):
+            start, end = match.span()
+            btypes.append((start, label))
+            work = work[:start] + "#" * (end - start) + work[end:]
+        if match := re.search(r"\b(?:against|facing|versus|vs\.?)\s+(?:the\s+)?(fast)\b", work):
+            start, end = match.span(1)
+            btypes.append((start, "Pace"))
+            work = work[:start] + "#" * (end - start) + work[end:]
         btypes.sort()
 
-        phase = None
-        for nm, ph in PHASE_ALIASES:
-            if _find(work, nm) >= 0:
-                phase = ph
-                break
+        phase_matches = []
+        for alias, phase in PHASE_ALIASES:
+            while (pos := _find(work, alias)) >= 0:
+                phase_matches.append((pos, phase, alias))
+                work = work[:pos] + "#" * len(alias) + work[pos + len(alias):]
+        metric_match = PLAYER_STAT.search(entity_mask)
+        metric = ({"bowling_avg": "bowling average", "bowling_sr": "bowling strike rate",
+                   "average": "batting average"}.get(comparison_metric) if comparison_metric
+                  else metric_match["metric"].replace("-", " ") if metric_match else None)
+        average = metric in BATTING_AVERAGES
+        if average and player_order and len(players) == 1:
+            if middle := re.search(r"\b(?:in|than)\s+(?:the\s+)?(middle)\b(?![- ]order\b)", work):
+                start, end = middle.span(1)
+                phase_matches.append((start, "Middle", middle[1]))
+                work = work[:start] + "#" * (end - start) + work[end:]
+        phase_matches.sort()
+        phases = list(dict.fromkeys(match[1] for match in phase_matches))
+        phase = next(iter(phases), None)
+        if not phase and len(players) == 2 and player_order and FINISHER.search(entity_mask):
+            phase = "Death"
 
         # `innings` is the innings the player's side bats in: "chasing" is 2, "defending" and "setting a target"
         # are 1, and with a player named "bowling first" is 2 seen from the other side. Where a claim names
@@ -779,30 +877,24 @@ class ClaimVerifier:
         said = [(m.start(), n) for n, pat in ((1, bats_1), (2, bats_2))
                 for m in [re.search(rf"\b(?:{pat})\b", t)] if m]
         role = min(said)[1] if said else (2 if re.search(r"\btarget\b", t) else None)
+        both_innings = len({value for _, value in said}) == 2
         m = re.search(r"\b(first|1st|second|2nd) innings\b", t)
         innings_named = None if not m else 1 if m.group(1) in ("first", "1st") else 2
         innings = role or innings_named
 
         hand = None
-        if re.search(r"\b(left[- ]?hand\w*|lefties|left[- ]handers|lhb|southpaws?)\b", t):
+        hand_left = re.search(r"\b(left[- ]?hand\w*|lefties|left[- ]handers|lhb|southpaws?)\b", work)
+        hand_right = re.search(r"\b(right[- ]?hand\w*|righties|rhb)\b", work)
+        if hand_left:
             hand = "Left-hand"
-        elif re.search(r"\b(right[- ]?hand\w*|righties|rhb)\b", t):
+        elif hand_right:
             hand = "Right-hand"
 
-        years = [int(y) for y in re.findall(r"\b(20[0-2]\d)\b", t)]
-        seasons = None
-        if years:
-            if len(years) >= 2 and re.search(r"(-|to|and|until|till)", t):
-                seasons = (min(years), max(years))
-            elif re.search(r"\b(since|after|from|post|onwards)\b", t):
-                seasons = (years[0], 10_000)
-            elif re.search(r"\b(before|pre|until|till)\b", t):
-                seasons = (0, years[0] - 1)
-            else:
-                seasons = (years[0], years[0])
-
         # "impact player" is the rule's name, and "biggest" only amplifies ("biggest choker"): neither is praise
-        votes = t.replace("impact player", " ").replace("biggest", "most")
+        votes = t
+        for start, end, _, _ in reversed(periods):
+            votes = votes[:start] + " " + votes[end:]
+        votes = votes.replace("impact player", " ").replace("biggest", "most")
         neg = sum(votes.count(w) for w in NEG_WORDS)
         pos_ = sum(votes.count(w) for w in POS_WORDS)
         negated_sup = bare_sup = False
@@ -817,26 +909,159 @@ class ClaimVerifier:
                 bare_sup = bare_sup or flip == 0
         null = any(w in t for w in NULL_WORDS)
         hypothesis = "null" if null else ("negative" if (neg > pos_) != bare_sup else "positive")
+        scope_text = work
+        for match in (hand_left, hand_right):
+            if match:
+                scope_text = scope_text[:match.start()] + "#" * len(match[0]) + scope_text[match.end():]
+        for pattern in (PLAYOFF_WORDS, r"\b(?:first|1st|second|2nd) innings\b", rf"\b(?:{bats_1}|{bats_2})\b"):
+            scope_text = re.sub(pattern, lambda match: "#" * len(match[0]), scope_text)
+        for pattern in ranking_mask:
+            scope_text = re.sub(pattern, lambda match: "#" * len(match[0]), scope_text)
+        assertion = ""
+        comparison_want = 0
+        if comparison_metric and player_order:
+            assertion = re.split(r"\bthan\b", scope_text, maxsplit=1)[0]
+            comparison_want = self._comparison_direction(comparison_metric, assertion, inverse_rate)
+        if metric_phrase:
+            start, end = metric_phrase.span()
+            scope_text = scope_text[:start] + "#" * (end - start) + scope_text[end:]
+        clauses = list(matchup_clauses(t))
+        opponent_teams = [(pos, value) for pos, value in sorted(teams) if any(start <= pos < end for _, start, end in clauses)]
+        own_teams = [(pos, value) for pos, value in sorted(teams)
+                     if re.search(r"\bfor\s+(?:the\s+)?$", t[:pos])]
+        opponent_styles = [(pos, style) for pos, style in btypes if any(start <= pos < end for _, start, end in clauses)]
+        own_style = btypes[0][1] if (btypes and not average and (
+            metric == "economy" or not opponent_styles and (
+                BOWLING_STAT.search(entity_mask) or OWN_STYLE.search(entity_mask[:btypes[0][0]]))
+        )) else None
+        comparison = VENUE_COMPARISON.search(entity_mask)
+        comparison_ground = None
+        if comparison and len(players) == 1 and len(grounds) == 2:
+            if (comparison.start() < ground_mentions[0][1] < comparison.end() <= ground_mentions[1][1]
+                    and re.fullmatch(r"\s*(?:the\s+)?", t[comparison.end():ground_mentions[1][1]])):
+                comparison_ground = grounds[1]
+        locations = [match["location"].split()[-1] for match in team_locations(entity_mask)
+                     if not re.search(r"\b(?:straight|right)\s*$", t[:match.start()])]
+        team_location = locations[0] if locations else None
+        batting_location = bool(average and len(players) == 1 and team_location)
+        problem = unsupported_scope(written, t, scope_text, ground_mentions, conflict)
+        if not problem and comparison and not batting_location and len(grounds) < 2 and len(players) == 1:
+            tail = t[comparison.end():].strip(" .?")
+            if tail and "#" not in tail:
+                problem = (tail, "the Desk could not resolve both comparison venues")
+        if not problem and team_location and not batting_location and (
+            not seen or players or len(set(locations)) > 1 or ranking_mask or not _WIN_LOSS.search(entity_mask)
+        ):
+            problem = (team_location, "use home or away with one franchise win-rate claim")
+        home_venues = []
+        if team_location and seen:
+            home_venues = sorted({venue for venue in index.grounds.values()
+                                  if venue.startswith(HOME_VENUE_PREFIXES.get(seen[0], ()))})
+            if not home_venues:
+                problem = problem or (team_location, "this franchise has no mapped home venue")
+        context_problem = unresolved_context(t, scope_text)
+        untestable = False
+        record = PLAYER_RECORD.search(entity_mask)
+        if comparison_metric and not problem and not context_problem:
+            # Every remaining word must be comparison syntax or part of the selected metric.
+            # Generic 'better' is valid, but cannot stand in for a different requested measure.
+            remainder = _RUNS_CONCEDED.sub("", scope_text) if comparison_metric in {"bowling_avg", "economy"} else scope_text
+            untestable = (
+                comparison_metric == "role_frequency"
+                or metric_phrase is None and player_order and not re.search(r"\b(?:better|worse|outperform\w*)\b", assertion)
+                or any(word[0] not in _H2H_WORDS for word in _H2H_WORDS_PATTERN.finditer(remainder))
+            )
+        elif not problem:
+            residual = detect_residual_unsupported_qualifier(t, scope_text)
+            untestable = not ranking_mask and (
+                bool((players or seen or grounds) and UNTESTABLE_PROSE.search(entity_mask))
+                or not players and not seen and missing_player_stat(t, entity_mask)
+                or bool(residual and players and not (PLAYER_STAT.search(entity_mask) or MATCHUP.search(t)
+                                                      or re.search(r"\b(?:bowls?|hits?|in|on|at|with|under)\b", t)))
+            )
+            problem = context_problem if untestable else residual or context_problem
+            if problem:
+                phrase, reason = problem
+                pattern = r"\s+".join(map(re.escape, phrase.split())).replace(r"\-", r"[-–—−]").replace("'", "['’‘]")
+                original = re.search(pattern, raw, re.I)
+                problem = (original[0] if original else phrase, reason)
+        if ranking_mask and len(grounds) > 1:
+            problem = problem or ("multiple grounds", "the Desk can apply one venue to a leaderboard")
+        if not ranking_mask and (len(grounds) > 1 and not comparison_ground
+                                 or comparison and not comparison_ground and not batting_location
+                                 or len(players) > 2 and player_order
+                                 or record and not comparison_metric and (
+                                     len(players) != 1 or NEGATOR.search(entity_mask[:record.start()]))):
+            untestable = True
+        if not problem and periods and (seasons is None or any(period[2] != seasons for period in periods)):
+            period = next((period for period in periods if period[2] != seasons), periods[0])
+            problem = (period[3], "the Desk can apply one valid season range at a time")
+        if seasons and all(bound is not None for bound in seasons):
+            seasons = tuple(sorted(seasons))
+        phase_comparison = average and len(players) == 1 and len(phases) == 2 and player_order
+        if not problem and len(phases) > 1 and not phase_comparison:
+            extra = next(match[2] for match in phase_matches if match[1] != phase)
+            problem = (extra, "the Desk can apply one phase to this test")
+        if not problem and len({style for _, style in btypes}) > 1 and (ranking_mask or comparison_metric):
+            problem = (btypes[1][1], "the Desk can apply one bowling style to this comparison")
+        if not problem and own_style and len({style for _, style in btypes}) > 1:
+            problem = (btypes[1][1], "the Desk can apply one style to a bowler's economy")
+        style_comparison = (len(players) == 1 and len({style for _, style in btypes}) == 2 and player_order
+                            and re.search(r"\bthan\b", t[btypes[0][0]:btypes[1][0]]))
+        if len({value for _, value in opponent_styles}) > 1 and not style_comparison:
+            start, end = next((start, end) for _, start, end in clauses if start <= opponent_styles[1][0] < end)
+            problem = problem or (t[start:end].strip(" ."), "the Desk can apply one bowling style per matchup")
+        if len({value for _, value in opponent_teams}) > 1:
+            problem = problem or (opponent_teams[1][1], "the Desk can apply one opposing team per matchup")
+        if len({value for _, value in own_teams}) > 1:
+            problem = problem or (own_teams[1][1], "the Desk can apply one player's team per matchup")
+        matchup_hand = hand and any(start <= match.start() < end for _, start, end in clauses
+                                   for match in (hand_left, hand_right) if match)
+        # Keep the public claim parser's existing open-range representation.
+        if seasons and not ranking_mask:
+            seasons = (seasons[0] or 0, seasons[1] or 10_000)
+        # Preserve the hint for a sentence-initial surname that also reads as an everyday word.
+        first_word = t.split()[0] if t.split() else ""
+        unread = [index.players[first_word].player_id] if (not players and first_word in _COMMON_NAMES
+                                                           and first_word in index.players) else []
         return {
-            "text": t, "players": [p for _, p in players], "ground": ground, "ground_pos": gpos,
-            "bowling": [b for _, b in btypes], "phase": phase, "innings": innings, "hand": hand,
+            "text": t, "players": players, "ground": ground, "ground_pos": gpos,
+            "comparison_ground": comparison_ground, "venue_metric": comparison.lastgroup if comparison_ground else None,
+            "team_location": team_location, "home_venues": home_venues, "untestable": untestable,
+            "metric": metric, "batting_average": average, "own_style": own_style,
+            "comparison_metric": comparison_metric, "comparison_want": comparison_want,
+            "record_metric": record["metric"].lower() if record else None,
+            "bowling": [b for _, b in btypes], "phase": phase, "other_phase": phases[1] if phase_comparison else None,
+            "innings": innings, "hand": hand,
             "seasons": seasons, "hypothesis": hypothesis, "superlative": bool(SUPERLATIVE.search(t)),
             "negated_superlative": negated_sup, "bowler_words": bool(BOWLER_WORDS.search(t)),
-            "innings_named": innings_named, "unread_names": unread, "teams": seen, "raw": raw,
+            "innings_named": innings_named, "both_innings": both_innings, "unread_names": unread, "teams": seen, "raw": raw,
+            "team": own_teams[0][1] if own_teams else None,
+            "opposition": opponent_teams[0][1] if opponent_teams else None,
+            "matchup_hand": hand if matchup_hand else None,
+            "matchup_style": opponent_styles[0][1] if opponent_styles else None,
+            **metadata, "unsupported_filter": problem,
         }
 
-    def _given_name_before(self, work: str, surname: str, pid: str) -> bool:
-        """Is the surname preceded by the player's given name or a short form of it ("cameron green", "josh little")?"""
-        first = _norm(self._name(pid)).split()[0]
-        if len(first) < 3:
-            return False
-        return any(first.startswith(m.group(1)) or m.group(1).startswith(first)
-                   for m in re.finditer(r"(?<![\w-])([a-z]{3,}) " + re.escape(surname) + r"(?![\w-])", work))
-
     def _is_bowler(self, pid: str, p: dict) -> bool:
+        if p.get("metric") in {"bowling average", "bowling strike rate"}:
+            return True
+        subject = p["text"]
+        bowling_words = p["bowler_words"]
+        if p.get("matchup_style") or any(p.get(key) for key in PLAYER_FILTER_COLUMNS):
+            subject = MATCHUP.split(subject, maxsplit=1)[0]
+            bowling_words = bool(BOWLER_WORDS.search(subject))
+        if metric := PLAYER_STAT.search(subject):
+            explicit = metric["metric"].replace("-", " ")
+            if explicit in {"strike rate", "batting strike rate"} | BATTING_AVERAGES:
+                return False
+            if explicit in {"economy", "bowling strike rate", "ball strike rate", "bowling average"}:
+                return True
+        if re.search(r"\b(?:batter|batsman|hitter|opener|striker|batting)\b", subject):
+            return False
         bb = int(self.bowl_balls.get(pid, 0))
         fb = int(self.bat_balls.get(pid, 0))
-        if p["bowler_words"] and bb >= 120:
+        if bowling_words and bb >= 120:
             return True
         return bb > 1.5 * fb
 
@@ -850,15 +1075,60 @@ class ClaimVerifier:
         innings he bowls in, so it is kept as said.
         """
         inn = p["innings_named"] or (3 - p["innings"] if p["innings"] else None)
-        return {**p, "innings": inn, "innings_named": inn}      # named now, so a second call changes nothing
+        return {**p, "innings": inn, "innings_named": inn, "bowler_scope": True}
 
     _BOWLING_INNINGS = {1: "bowling first", 2: "defending a total"}
 
+    _PLAYER_ORDER = re.compile(
+        r"\b(?:better|best|worse|worst|faster|slower|tighter|higher|lower|greater|more|most|less|fewer|fewest|"
+        r"wicket every)\b.*\bthan\b|\b(?:outperform\w*|outscores?|outscored|outscoring)\b", re.I
+    )
+
+    @staticmethod
+    def _comparison_direction(metric: str, assertion: str, inverse_rate: bool) -> int:
+        less = re.search(r"\b(?:lower|less|fewer|least|fewest|lowest)\b", assertion)
+        more = re.search(r"\b(?:higher|greater|highest|more|most)\b", assertion)
+        worse = re.search(r"\b(?:worse|worst|slower)\b", assertion)
+        if inverse_rate:
+            want = 1 if less or worse else -1
+        elif metric in _H2H_BOWLING - {"wickets"}:
+            quality = re.search(r"\b(?:economical|restrictive)\b", assertion)
+            want = 1 if worse or (less if quality else more) else -1
+        else:
+            want = -1 if less or worse else 1
+        if re.search(r"\b(?:not|never|doesn't|didn't)\s+(?:(?:a|an|the|have|take|score|hit|concede)\s+)*"
+                     r"(?:better|worse|higher|lower|more|less|fewer|faster|slower|outperform\w*|outscore\w*)\b", assertion):
+            want = -want
+        return want
+
     def classify(self, p: dict) -> str | None:
         t = p["text"]
+        if p["team_location"]:
+            return "player_home_away" if p["batting_average"] and p["players"] else "team_venue_record"
+        if p["record_metric"] and len(p["players"]) == 1:
+            return "player_count_record"
+        if p["comparison_ground"]:
+            return "player_venue_comparison"
+        if p["comparison_metric"]:
+            return "player_comparison"
+        if len(p["players"]) == 1 and p["own_style"]:
+            return "bowler_style_economy"
+        if len(p["players"]) == 1 and p["batting_average"] and self._PLAYER_ORDER.search(t):
+            if len(set(p["bowling"])) == 2:
+                return "player_vs_bowling_type"
+            if p["both_innings"]:
+                return "player_innings_split"
+        if p["other_phase"]:
+            return "player_in_phase"
         newer = self._classify_extended(p)
         if newer:
             return newer
+        if len(p["players"]) == 1 and p["metric"] and (
+            ((not p["seasons"] or p["seasons"][0] == p["seasons"][1]) and not self._PLAYER_ORDER.search(t)
+             and not (p["phase"] or p["ground"] or p["innings"] or MATCHUP.search(t)))
+            or p["metric"] in {"bowling strike rate", "ball strike rate", "bowling average"}
+        ):
+            return "player_stat"
         if re.search(r"\b(clutch|finisher|match[- ]winner|highest[- ]impact|most impactful|impact player of|"
                      r"pressure|big moments?|big[- ]match|win probability|wpa|chokers?)\b", t) and p["players"]:
             return "player_clutch_wpa"
@@ -866,7 +1136,7 @@ class ClaimVerifier:
                      r"high[- ]scoring|run[- ]fest)\b", t) and not p["players"] and not p["ground"] and not p["hand"]:
             return "era_scoring_shift"
         if not p["players"]:
-            if p["hand"] and p["bowling"]:
+            if p["hand"] and (p["bowling"] or p.get("bowler_role") or p.get("bowler_country")):
                 return "batting_hand_vs_bowling_type"
             if p["ground"]:
                 if "toss" in t:
@@ -885,7 +1155,7 @@ class ClaimVerifier:
             return "batter_vs_bowler"
         pid = p["players"][0]
         bowler = self._is_bowler(pid, p)
-        if p["bowling"] and not bowler:
+        if (p["bowling"] or p.get("bowler_role") or p.get("bowler_country") or p["opposition"]) and not bowler:
             return "player_vs_bowling_type"
         if bowler and p["phase"]:
             return "bowler_in_phase"
@@ -895,6 +1165,8 @@ class ClaimVerifier:
             return "bowler_in_phase" if bowler else "player_in_phase"
         if p["innings"]:
             return "player_innings_split"
+        if bowler and (p["matchup_hand"] or p["opposition"] or any(p.get(key) for key in PLAYER_FILTER_COLUMNS)):
+            return "bowler_in_phase"
         if p["bowling"]:
             return "player_vs_bowling_type"
         return None
@@ -918,7 +1190,7 @@ class ClaimVerifier:
         if len(players) == 1:
             if FORM_CHANGE.search(t) and FORM_WHEN.search(t) and not re.search(r"\bthan\b", t):
                 return "player_form_shift"
-            if not p["bowler_words"] and self._pacing_cue(p):
+            if not p["bowler_words"] and not p["batting_average"] and self._pacing_cue(p):
                 return "player_pacing"
             return None
         if players or not teams:
@@ -948,8 +1220,21 @@ class ClaimVerifier:
         return bool(PACING_SET_GENERIC.search(t)) and not p["phase"]
 
     # ------------------------------------------------------------------ public
+    def can_verify(self, text: str) -> bool:
+        from .leaderboard_qa import is_open_leaderboard_question
+
+        if is_open_leaderboard_question(text):
+            return True
+        p = self.parse(text)
+        if not p["untestable"] and self.classify(p):
+            return True
+        return bool(p["players"] and (named_limit_outside_entities(text)
+                                      or p["unsupported_filter"] and MATCHUP.search(p["text"])))
+
     def _jev_entities_ready(self, kind: str, p: dict) -> bool:
         """Guard Jev fallback routing so a handler is only invoked when its required entities exist."""
+        if kind == "player_comparison":
+            return bool(p["comparison_metric"])
         if kind == "batter_vs_bowler":
             return len(p["players"]) >= 2
         if kind in ("player_vs_bowling_type", "player_at_ground", "player_in_phase", "player_innings_split",
@@ -974,12 +1259,20 @@ class ClaimVerifier:
         # compares every left-right ball in scope with every same-hand one: no player or ground is required
         return kind in ("era_scoring_shift", "left_right_partnership")
 
-    def verify_claim(self, claim_text: str) -> dict:
+    def verify_claim(self, claim_text: str, min_balls: int | None = None) -> dict:
         if not claim_text or not claim_text.strip():
             raise ValueError("claim text is empty")
+        if problem := named_limit_outside_entities(claim_text):
+            return self._unsupported(claim_text, {"unsupported_filter": problem})
         from models import jev_router
+        from models.leaderboard_qa import leaderboard_answer, parse_open_question
+
+        if question := parse_open_question(claim_text, self):
+            return leaderboard_answer(claim_text, question, self, min_balls)
 
         p = self.parse(claim_text)
+        if p["unsupported_filter"] or p["untestable"]:
+            return self._unsupported(claim_text, p)
         kind = self.classify(p)
         rule_kind = kind
         jev = None
@@ -987,18 +1280,32 @@ class ClaimVerifier:
             "player_vs_bowling_type": self._player_vs_type, "player_at_ground": self._player_at_ground,
             "player_in_phase": self._player_in_phase, "player_innings_split": self._innings_split,
             "batter_vs_bowler": self._batter_vs_bowler, "bowler_in_phase": self._bowler_in_phase,
+            "player_comparison": lambda parsed: self._player_comparison(parsed, min_balls),
             "ground_chasing_bias": self._ground_chasing, "ground_toss_impact": self._ground_toss,
             "ground_pace_vs_spin": self._ground_pace_spin, "batting_hand_vs_bowling_type": self._hand_vs_type,
             "era_scoring_shift": self._era_shift, "player_clutch_wpa": self._clutch,
             "ground_scoring": self._ground_scoring, "playoff_performance": self._playoffs,
             "franchise_performance": self._franchise, "player_pacing": self._pacing,
             "player_form_shift": self._form_shift, "left_right_partnership": self._left_right,
+            "player_count_record": self._player_count_record, "player_venue_comparison": self._player_venue_comparison,
+            "player_stat": self._player_stat, "team_venue_record": self._team_venue_record,
+            "bowler_style_economy": self._bowler_style_economy,
+            "player_home_away": lambda parsed: self._batting_average_comparison(parsed, "player_home_away"),
         }
         router_used = "deterministic"
         sarcastic = False
         has_jev = jev_router.jev_enabled()
-        if has_jev:
-            jev = jev_router.route_claim_with_jev(claim_text, list(handlers))
+        deterministic = {"player_comparison", "player_count_record", "player_venue_comparison", "player_stat",
+                         "team_venue_record", "bowler_style_economy", "player_home_away"}
+        average_comparison = p["batting_average"] and kind in {
+            "player_vs_bowling_type", "player_at_ground", "player_in_phase", "player_innings_split",
+            "player_comparison", "batter_vs_bowler", "player_form_shift", "playoff_performance",
+        }
+        if kind == "playoff_performance" and not self._PLAYER_ORDER.search(p["text"]):
+            average_comparison = False
+        if has_jev and kind not in deterministic and not average_comparison:
+            jev = jev_router.route_claim_with_jev(claim_text, [key for key in handlers if key not in deterministic
+                                                               or key == "player_comparison"])
             if jev is not None:
                 router_used = "jev"
                 sarcastic = bool(jev.get("is_sarcastic", 0.0) >= 0.65)
@@ -1019,31 +1326,75 @@ class ClaimVerifier:
         if jev:
             decision = dict(jev.get("decision") or {"source": "jev"})
         else:
-            reason = "jev_unavailable" if has_jev else "no_api_key"
+            reason = kind if kind in deterministic or average_comparison else "jev_unavailable" if has_jev else "no_api_key"
             decision = jev_router._rules(reason)
         decision.update(router=router_used, rule_claim_type=rule_kind, resolved_claim_type=kind)
         handler = handlers.get(kind)
+        comparison_ids = p["players"] if len(p["players"]) == 2 else []
+        metadata = {key: p[key] for key in PLAYER_FILTER_COLUMNS if key in p}
+        match_level = kind in {"ground_chasing_bias", "ground_scoring", "ground_toss_impact",
+                               "era_scoring_shift", "player_clutch_wpa", "franchise_performance", "team_venue_record"} or (
+                                   kind == "playoff_performance" and not p["players"]
+                               )
+        team_h2h = kind in {"franchise_performance", "team_venue_record"} and len(p["teams"]) >= 2
+        target = (next(iter(metadata.values()), None) or p["matchup_hand"] or p["matchup_style"]
+                  or (p["team"] if kind != "franchise_performance" else None)
+                  or (p["opposition"] if not team_h2h else None))
+        if target and match_level:
+            p["unsupported_filter"] = (target, "that filter cannot be applied to this comparison")
+            return self._unsupported(claim_text, p)
+        if kind == "player_comparison" and p["comparison_metric"] == "clutch":
+            if clutch_filter := (target or p["phase"] or p["hand"] or next(iter(p["bowling"]), None)):
+                p["unsupported_filter"] = (clutch_filter, "that filter is unavailable for match-level clutch WPA")
+                return self._unsupported(claim_text, p)
         if handler is None:
             out = self._unsupported(claim_text, p)
+            if comparison_ids:
+                out["compare_ids"] = comparison_ids
             out["parsed_intent"]["router"] = router_used
             out["decision"] = decision
             if sarcastic:
                 out["parsed_intent"]["sarcastic"] = True
             return out
-        res = handler(p)
+        res = self._batting_average_comparison(p, kind, min_balls) if average_comparison else handler(p)
         res["claim"] = claim_text
         st = res.get("statistics") or {}
-        if res["verdict"] == "SMALL SAMPLE" and st.get("sample_size", 0) < 30:
+        if (res["verdict"] == "SMALL SAMPLE" and st.get("sample_size", 0) < 30
+                and kind not in deterministic and not average_comparison):
             n = st.get("sample_size", 0)
             unit = st.get("sample_unit", "balls")
             res["headline"] = (f"Small sample: only {n} matching {unit} in IPL history, too few to judge this claim."
                                if n else f"Small sample: no matching {unit} in IPL history for this combination.")
+            if kind == "left_right_partnership" and (matchup := self._bowling_matchup(p)):
+                res["headline"] = res["headline"][:-1] + f" against {matchup}."
         ents = res["parsed_intent"]["entities"]
+        ents.update(metadata)
+        if p["team"]:
+            ents.setdefault("team", p["team"])
+        if p["opposition"]:
+            ents.setdefault("opponent", p["opposition"])
+        if p["matchup_hand"]:
+            ents.setdefault("batting_hand", p["matchup_hand"])
+        if p["matchup_style"] and not ents.get("bowling_type"):
+            ents["bowling_type"] = p["matchup_style"]
+        if comparison_ids and (kind == "player_comparison"
+                               or set(comparison_ids) != {ents.get("player_id"), ents.get("bowler_id")}):
+            res["compare_ids"] = comparison_ids
         ents.setdefault("phase", p["phase"])
         ents.setdefault("innings", p["innings"])
         if p["seasons"]:
             ents.setdefault("seasons", list(p["seasons"]))
+        res["applied_filters"] = applied_filter_chips({
+            **ents, "batter_hand": ents.get("batting_hand"),
+            "opposition": ents.get("opponent") if not ents.get("opponent_player_id") else None,
+            "opponent_name": self._short(ents["bowler_id"]) if ents.get("bowler_id") else None,
+            "compared_with": self._short(comparison_ids[1]) if kind == "player_comparison" and comparison_ids else None,
+        })
         res["parsed_intent"]["claim_type"] = kind
+        for key, label in (("player_id", "display_name"), ("bowler_id", "bowler_display_name"),
+                           ("opponent_player_id", "opponent_display_name")):
+            if ents.get(key):
+                ents[label] = self._short(ents[key])
         res["parsed_intent"]["router"] = router_used
         res["decision"] = decision
         if sarcastic:
@@ -1056,18 +1407,18 @@ class ClaimVerifier:
         return self.verify_claim(claim_text)
 
     FEATURED = [
+        "Suryakumar Yadav dominates spin",
         "Virat Kohli struggles against left-arm spin in the middle overs",
-        "MS Dhoni is the most clutch finisher in IPL history",
+        "Heinrich Klaasen destroys spin",
+        "AB de Villiers dominates spin",
         "Jasprit Bumrah is the best death bowler in the IPL",
+        "Andre Russell is the most destructive batter at the death",
         "Chepauk is a spinners' paradise",
-        "Teams love chasing at the Chinnaswamy",
-        "Winning the toss is a big advantage at the Wankhede",
-        "Left-handers struggle against off-spin",
         "The Impact Player era since 2023 has inflated IPL scoring",
         "Sandeep Sharma has Virat Kohli's number",
-        "Suryakumar Yadav dominates spin",
+        "Left-handers struggle against off-spin",
+        "Sunil Narine is a powerplay hitter",
         "Virat Kohli is a better batter when chasing",
-        "Andre Russell is the most destructive batter at the death",
     ]
 
     def get_featured_claims(self) -> list[dict]:
@@ -1078,10 +1429,13 @@ class ClaimVerifier:
     def _season_filter(self, df: pd.DataFrame, p: dict) -> pd.DataFrame:
         if p["seasons"]:
             lo, hi = p["seasons"]
-            df = df[(df.season >= lo) & (df.season <= hi)]
+            if lo is not None:
+                df = df[df.season >= lo]
+            if hi is not None:
+                df = df[df.season <= hi]
         return df
 
-    def _scope(self, df: pd.DataFrame, p: dict, phase=True, ground=True, innings=True) -> pd.DataFrame:
+    def _scope(self, df: pd.DataFrame, p: dict, phase=True, ground=True, innings=True, *, matchup_style=True) -> pd.DataFrame:
         df = self._season_filter(df, p)
         if phase and p["phase"]:
             df = df[df.phase == p["phase"]]
@@ -1089,15 +1443,64 @@ class ClaimVerifier:
             df = df[df.venue_canonical == p["ground"]]
         if innings and p["innings"]:
             df = df[df.innings == p["innings"]]
-        return df
+        if p.get("opposition"):
+            field = "batting_team" if p.get("bowler_scope") else "bowling_team"
+            df = df[df[field] == p["opposition"]]
+        if p.get("team"):
+            field = "bowling_team" if p.get("bowler_scope") else "batting_team"
+            df = df[df[field] == p["team"]]
+        if p.get("matchup_hand"):
+            df = df[df.batter_hand == p["matchup_hand"]]
+        if matchup_style and p.get("matchup_style"):
+            df = df[self._bowl_mask(df, p["matchup_style"])]
+        mask = None
+        for key, predicates in self._metadata_filters.items():
+            if label := p.get(key):
+                field = f"{key.split('_')[0]}_id"
+                ids = df[field].cat.codes.to_numpy()
+                codes = pa.array(ids, mask=ids < 0 if field in self._nullable_player_ids else None)
+                flags = pc.take(predicates[label], codes)
+                if flags.null_count:
+                    flags = flags.fill_null(0)
+                # Bytes can be viewed as NumPy booleans without unpacking an Arrow bitmap.
+                selected = flags.to_numpy().view(np.bool_)
+                mask = selected if mask is None else mask & selected
+        return df if mask is None else df[mask]
 
     @staticmethod
     def _bowl_mask(df: pd.DataFrame, b: str) -> pd.Series:
+        if styles := BOWLING_GROUPS.get(b):
+            return df.bowling_type.isin(styles)
         return df.bowling_category == b if b in ("Pace", "Spin") else df.bowling_type == b
 
     @staticmethod
     def _bowl_label(b: str) -> str:
-        return {"Pace": "pace", "Spin": "spin"}.get(b, b.lower())
+        return b.lower()
+
+    @staticmethod
+    def _bowling_matchup(p: dict, style: str | None = None) -> str:
+        role, country = p.get("bowler_role"), p.get("bowler_country")
+        nationality = {"Indian": "Indian", "Overseas": "overseas", "Australia": "Australian", "England": "English",
+                       "South Africa": "South African", "West Indies": "West Indian", "Afghanistan": "Afghan",
+                       "Sri Lanka": "Sri Lankan"}.get(country, country)
+        if not (role or nationality):
+            group = style.lower() if style else ""
+        elif role:
+            group = role.lower() + (f" bowling {style.lower()}" if style else "")
+        else:
+            group = {"Spin": "spinners", "Pace": "pacers", None: "bowlers"}.get(style)
+            if group is None:
+                group = f"{style.lower()} bowlers"
+        if nationality:
+            group = f"{nationality} {group}"
+        if opponent := p.get("opposition"):
+            opponent = TEAM_SHORT.get(opponent, opponent)
+            group = f"{group} from {opponent}" if group else opponent
+        return group
+
+    @staticmethod
+    def _includes_bowling_type(group: str, style: str) -> bool:
+        return style == group or CATEGORY_OF[style] == group or style in BOWLING_GROUPS.get(group, ())
 
     def _decide(self, n: int, min_n: int, cmp_rel: float, p_val: float, want: int, sec: list | None = None,
                 floor: float = EFFECT_FLOOR, units: int | None = None) -> tuple[str, str]:
@@ -1127,8 +1530,6 @@ class ClaimVerifier:
         sec_contra = any(np.sign(r) * w < 0 and pv < 0.05 and abs(r) >= floor for r, pv, w in (sec or []))
         if support and not sec_contra:
             return "CONFIRMED", "High" if p_val < 0.01 and n >= 3 * min_n else "Medium"
-        # a clear result the other way outranks a supportive side metric: "SKY dominates spin"
-        # is busted by a much lower strike rate even if he is dismissed less often
         if contra and abs(cmp_rel) >= floor:
             return "BUSTED", "Medium" if sec_support else "High"
         if support or weak or sec_support:
@@ -1167,16 +1568,21 @@ class ClaimVerifier:
         return {"sample_size": int(n), "sample_unit": unit, "p_value": _r(p_val, 4), "z_score": _r(z, 2),
                 "ci_low": _r(lo, 1), "ci_high": _r(hi, 1)}
 
+    def _comparison_stats(self, compare, scale=1.0, unit="balls"):
+        return self._stat_block(compare.n, unit, compare.z, compare.p, compare.a, compare.se_a, scale) | {
+            "covered_n": compare.covered_n, "total_n": compare.total_n,
+        }
+
     @staticmethod
     def _fmt_p(p_val):
         return "p < 0.001" if p_val < 0.001 else f"p = {p_val:.3f}"
 
-    def _bat_secondaries(self, A, B, strata, out="out"):
+    def _bat_secondaries(self, A, B, strata, out="out", scoring=None, hazard=None):
         """Average, dot-ball and boundary rates beside a strike rate. `out` picks which dismissals count:
         "out" is every way of being out, "bout" only those a bowler is credited with (see
         _dismissals_on_faced_balls), which is the fair count when the claim is about a kind of bowling."""
-        c_out = _Cmp(A, B, out, strata)
-        c_rpb = _Cmp(A, B, "rpb", strata)
+        c_out = hazard if hazard is not None else _Cmp(A, B, out, strata)
+        c_rpb = scoring if scoring is not None else _Cmp(A, B, "rpb", strata)
         c_dot = _Cmp(A, B, "isdot", strata)
         c_bnd = _Cmp(A, B, "bnd", strata)
         avg_a = c_rpb.a / c_out.a if c_out.a > 0 else None
@@ -1185,18 +1591,37 @@ class ClaimVerifier:
             _metric("Average", avg_a, avg_b),
             _metric("Dot Ball %", 100 * c_dot.a, 100 * c_dot.b, "%"),
             _metric("Boundary %", 100 * c_bnd.a, 100 * c_bnd.b, "%"),
-            _metric("Balls per Dismissal", 1 / c_out.a if c_out.a > 0 else None,
-                    1 / c_out.b if c_out.b > 0 else None),
+            self._bpd(c_out),
         ]
         return mets, c_out
 
     def _result(self, entities, hypothesis, verdict, confidence, headline, explanation, primary, secondary,
-                statistics, chart, chart_label):
+                statistics, chart, chart_label, *, verdict_line=None, comparator_label=None, comparison_lenses=None,
+                context_breakdown=None):
+        if comparison_lenses is None and comparator_label and statistics and primary:
+            comparison_lenses = [{
+                "label": comparator_label, "primary": primary,
+                "secondary": next((m for m in secondary if m["label"].lower()
+                                   in ("balls per dismissal", "balls per wicket")), None),
+                "sample": statistics["sample_size"], "sample_unit": statistics["sample_unit"],
+                "covered_n": statistics.get("covered_n", statistics["sample_size"]),
+                "total_n": statistics.get("total_n", statistics["sample_size"]),
+                "z_score": statistics["z_score"], "p_value": statistics["p_value"],
+                "note": "", "is_verdict_basis": True,
+            }]
+        line = verdict_line or re.sub(r"\s*\([\d,]+ balls\)(?=\.)", "",
+                                     re.sub(r"^[^:]+:\s*", "", headline, count=1))
+        if verdict == "SMALL SAMPLE" and statistics and not statistics["sample_size"]:
+            line = "There are no comparable IPL records for this claim."
         return {
             "parsed_intent": {"claim_type": None, "entities": entities, "hypothesis": hypothesis},
             "verdict": verdict, "confidence": confidence, "headline": headline, "explanation": explanation,
             "primary_metric": primary, "secondary_metrics": secondary, "statistics": statistics,
             "comparison_chart": chart, "chart_metric_label": chart_label,
+            "verdict_line": line,
+            "comparator_label": comparator_label,
+            "comparison_lenses": comparison_lenses or [],
+            "context_breakdown": context_breakdown,
         }
 
     def _unsupported(self, claim_text: str, p: dict) -> dict:
@@ -1205,69 +1630,577 @@ class ClaimVerifier:
             given, *_, surname = self._name(pid).split()
             hint += (f" If you meant the player {given} {surname}, write the first name too: '{surname.lower()}' "
                      "on its own is read as the everyday word.")
-        return {
+        result = {
             "claim": claim_text,
             "parsed_intent": {"claim_type": "unsupported", "entities": {
-                "player": self._name(p["players"][0]) if p["players"] else None,
-                "bowling_type": p["bowling"][0] if p["bowling"] else None, "ground": p["ground"],
-                "phase": p["phase"], "innings": p["innings"]}, "hypothesis": p["hypothesis"]},
+                "player": self._name(p["players"][0]) if p.get("players") else None,
+                "bowling_type": p["bowling"][0] if p.get("bowling") else None, "ground": p.get("ground"),
+                "phase": p.get("phase"), "innings": p.get("innings")}, "hypothesis": p.get("hypothesis", "null")},
             "verdict": "SMALL SAMPLE", "confidence": "Low",
             "headline": "This claim could not be matched to a testable pattern.",
             "explanation": ("Name a player, ground, bowling style, phase or era, e.g. 'Kohli struggles against "
                             "left-arm spin', 'Chepauk favours spinners' or 'Bumrah is the best death bowler'." + hint),
             "primary_metric": None, "secondary_metrics": [], "statistics": None, "comparison_chart": [],
-            "chart_metric_label": None, "supported": False,
+            "chart_metric_label": None, "supported": False, "unmatched": True,
+            "verdict_line": "This claim could not be matched to a testable pattern.",
+            "comparator_label": None, "comparison_lenses": [], "context_breakdown": None,
         }
+        if scope := p.get("unsupported_filter"):
+            target, reason = scope
+            headline = f"Cannot filter by '{target}' — {reason}."
+            result.update(headline=headline, verdict_line=headline, unsupported_filter=target, unsupported_reason=reason, explanation=(
+                f"'{target}' cannot be applied to this query. "
+                "Try a bowling style, player role (all-rounders, specialists, part-timers or wicketkeepers), "
+                "nationality, phase, IPL venue, season, or a specific player or team." + hint
+            ))
+        elif p.get("comparison_metric"):
+            headline = "Unable to test this two-player comparison."
+            result.update(headline=headline, verdict_line=headline,
+                          explanation="The claim did not resolve to one supported IPL metric and scope.")
+        return result
 
     @staticmethod
     def _want(p: dict) -> int:
         return {"positive": 1, "negative": -1, "null": 0}.get(p["hypothesis"], 1)
 
     # ------------------------------------------------------------------ archetypes
-    def _player_vs_type(self, p: dict) -> dict:
+    @staticmethod
+    def _bpd(hazard, bowler=False):
+        metric = _metric("Balls per wicket" if bowler else "Balls per dismissal",
+                         1 / hazard.a if hazard.a > 0 else None, 1 / hazard.b if hazard.b > 0 else None)
+        metric["relative_delta_pct"] = round(100 * (hazard.b / hazard.a - 1)) if hazard.a > 0 and hazard.b > 0 else None
+        return metric
+
+    @staticmethod
+    def _lens(label, primary, secondary, compare, note, is_basis, unit="balls", hazard=None):
+        return {"label": label, "primary": primary, "secondary": secondary, "sample": compare.n,
+                "total_n": compare.total_n, "covered_n": compare.covered_n, "sample_unit": unit,
+                "z_score": _r(compare.z, 2), "p_value": _r(compare.p, 4), "note": note,
+                "secondary_p_value": _r(hazard.p, 4) if hazard is not None else None,
+                "is_verdict_basis": is_basis}
+
+    @staticmethod
+    def _cell(label, group, reference, strata, val="rpb", out="bout"):
+        bowler = val == "brun"
+        scale = 6 if bowler else 100
+        unit = "RPO" if bowler else "%" if val == "isdot" else "SR"
+        c = _Cmp(group, reference, val, strata)
+        rate = _metric(label, scale * c.a, scale * c.b, unit, nd=2 if bowler else 1)
+        hazard = _Cmp(group, reference, out, strata)
+        secondary = ClaimVerifier._bpd(hazard, bowler)
+        dismissals = int(group.loc[hazard.covered, out].sum())
+        return {"label": label, "sample": c.n, "total_n": c.total_n, "actual": rate["actual"],
+                "peer": rate["baseline"], "delta": rate["delta"], "unit": unit,
+                "good_when": "lower" if bowler or val == "isdot" else "higher",
+                "secondary_label": "Balls / wicket" if bowler else "Balls / out",
+                "secondary_actual": secondary["actual"], "secondary_peer": secondary["baseline"],
+                "dismissals": dismissals, "small_sample": c.n < MIN_BALLS or dismissals < 5}
+
+    def _context(self, title, subtitle, groups, strata, val="rpb", out="bout"):
+        cells = [self._cell(label, a, b, strata, val, out) for label, a, b in groups if len(a)]
+        return {"title": title, "subtitle": subtitle, "cells": sorted(cells, key=lambda c: -c["total_n"])}
+
+    def _joint_batting_verdict(self, scoring, survival, want):
+        if scoring.n < MIN_BALLS or not want:
+            return self._decide(scoring.n, MIN_BALLS, scoring.rel, scoring.p, want, units=scoring.units)
+        scoring_evidence = want * scoring.rel
+        survival_evidence = -want * survival.rel
+        score_support = scoring_evidence >= EFFECT_FLOOR and scoring.p < 0.05
+        survival_support = survival_evidence >= DISMISSAL_EFFECT_FLOOR and survival.p < 0.05
+        if score_support and survival_support:
+            return "CONFIRMED", "High" if scoring.p < 0.01 and survival.p < 0.01 else "Medium"
+        if score_support or survival_support:
+            return "PARTIALLY TRUE", "Medium"
+        if want < 0 and scoring_evidence <= -EFFECT_FLOOR and scoring.p < 0.05:
+            return "BUSTED", "High" if scoring.p < 0.01 else "Medium"
+        if survival_evidence <= -DISMISSAL_EFFECT_FLOOR and survival.p < 0.05 and scoring_evidence <= 0:
+            return "BUSTED", "High"
+        verdict, confidence = self._decide(scoring.n, MIN_BALLS, scoring.rel, scoring.p, want, units=scoring.units)
+        rules_out_survival = self._rules_out(survival_evidence, survival.p, DISMISSAL_EFFECT_FLOOR, survival.units)
+        if verdict == "BUSTED" and not rules_out_survival:
+            return "UNPROVEN", "Low"
+        if verdict == "PARTIALLY TRUE" and scoring_evidence < EFFECT_FLOOR:
+            return "UNPROVEN", "Low"
+        return verdict, confidence
+
+    def _player_metric_observations(self, p: dict, metric: str) -> tuple[str, list]:
+        from .leaderboard_qa import _delivery_scope, _metadata_conditions, _observations
+
+        bowling = metric in {"wickets", "economy", "bowling_sr", "bowling_avg"}
+        if bowling:
+            p = self._as_bowler(p)
+        question = {
+            **p, "subject_type": "bowler" if bowling else "batter", "metric_key": metric,
+            "vs_batter_id": None, "vs_bowler_id": None, "batter_hand": p["hand"],
+            "bowling_type": p["matchup_style"] or next(iter(p["bowling"]), None), "stage": self._stat_stage(p),
+        }
+        where, params = _delivery_scope(question)
+        observations = _observations(question)
+        if not bowling:
+            scope, values = _metadata_conditions(question, "batter", "id")
+            if scope:
+                observations = f"SELECT * FROM ({observations}) AS batters WHERE {' AND '.join(scope)}"
+                params.extend(values)
+        return f"WITH scoped AS NOT MATERIALIZED (SELECT d.* FROM deliveries d WHERE {where}), observations AS ({observations})", params
+
+    def _player_count_record(self, p: dict) -> dict:
         pid = p["players"][0]
-        b = p["bowling"][0]
-        mine = self._scope(self.bat[self.bat.batter_id == pid], p)
-        mine = mine[mine.bowling_type.isin(BOWLING_TYPES)]
-        tgt = mine[self._bowl_mask(mine, b)]
-        rest = mine[~self._bowl_mask(mine, b)]
-        strata = ["phase"]
-        c = _Cmp(tgt, rest, "rpb", strata)
-        # a run-out says nothing about the bowling being faced, so only bowler-credited dismissals count here
-        secs, c_out = self._bat_secondaries(tgt, rest, strata, out="bout")
-        want = self._want(p)
-        verdict, conf = self._decide(c.n, MIN_BALLS, c.rel, c.p, want, sec=[(c_out.rel, c_out.p, -want)], units=c.units)
-        name, lab = self._short(pid), self._bowl_label(b)
-        where = " ".join(x for x in [f"in the {p['phase'].lower()} overs" if p["phase"] else "",
-                                     f"at {p['ground'].split(',')[0]}" if p["ground"] else "",
-                                     {1: "batting first", 2: "while chasing"}.get(p["innings"], "")] if x)
-        league = self._scope(self.bat, p)
-        league = league[self._bowl_mask(league, b)]
-        lg_sr = 100 * league.rpb.mean() if len(league) else None
-        headline = (f"{verdict.title() if verdict != 'SMALL SAMPLE' else 'Small sample'}: {name} strikes at "
-                    f"{100 * c.a:.1f} against {lab}{' ' + where if where else ''}, vs {100 * c.b:.1f} against other "
-                    f"bowling ({c.n} balls).")
-        expl = (f"Across {c.n} balls against {lab}{' ' + where if where else ''}, {name} scores at a strike rate of "
-                f"{100 * c.a:.1f} with {int(tgt.bout.sum())} dismissals (run-outs not counted); against other bowling types in the same phases "
-                f"the expected rate is {100 * c.b:.1f} (z = {c.z:.2f}, {self._fmt_p(c.p)}). "
-                f"Dismissal rate is one every {1 / c_out.a:.0f} balls vs {1 / c_out.b:.0f} otherwise"
-                if c_out.a > 0 and c_out.b > 0 else
-                f"Across {c.n} balls against {lab}, {name} strikes at {100 * c.a:.1f} vs {100 * c.b:.1f} "
-                f"(z = {c.z:.2f}, {self._fmt_p(c.p)}).")
-        if lg_sr:
-            expl += f"; the league as a whole strikes at {lg_sr:.1f} against {lab} in this split."
-        chart = []
-        overall = 100 * mine.rpb.mean() if len(mine) else None
-        for bt in BOWLING_TYPES:
-            g = mine[mine.bowling_type == bt]
-            if len(g) >= 12:
-                chart.append({"label": f"vs {bt}", "value": _r(100 * g.rpb.mean()), "baseline": _r(overall),
-                              "sample": int(len(g)), "highlight": bool(bt == b or CATEGORY_OF[bt] == b)})
+        metric = p["record_metric"]
+        column = "outs" if metric == "wickets" else metric
+        cte, params = self._player_metric_observations(p, metric)
+        with connect(self.db_path) as con:
+            rows = con.execute(f"""
+                {cte}, totals AS (
+                    SELECT id, sum({column}) AS total, count(DISTINCT match_id) AS matches
+                    FROM observations WHERE id IS NOT NULL GROUP BY id
+                )
+                SELECT id, total, matches, rank() OVER (ORDER BY total DESC) AS rank
+                FROM totals ORDER BY total DESC, matches DESC, id
+            """, params).fetchall()
+        name = self._short(pid)
+        scope = f" at {p['ground'].split(',')[0]}" if p["ground"] else ""
+        if p["phase"]:
+            scope += f" in the {p['phase'].lower()} overs"
+        if p["seasons"]:
+            season = applied_filter_chips({"seasons": p["seasons"]})[0]["value"]
+            scope += f" ({season})"
+        player = next((row for row in rows if row[0] == pid), (pid, 0, 0, None))
+        rival = next((row for row in rows if row[0] != pid), None)
+        _, count, sample, rank = player
+        tied = bool(rival and count == rival[1])
+        if not rows or rows[0][1] == 0:
+            verdict, confidence = "SMALL SAMPLE", "Low"
+            line = f"No {metric} were recorded{scope}."
+        elif rank == 1:
+            verdict, confidence = "CONFIRMED", "High"
+            if tied:
+                line = f"{name} jointly leads{scope} with {count:,} {metric}, tied with {self._short(rival[0])}."
+            elif rival:
+                line = (f"{name} leads{scope} with {count:,} {metric}, ahead of "
+                        f"#2 {self._short(rival[0])} ({rival[1]:,}).")
+            else:
+                line = f"{name} leads{scope} with {count:,} {metric}."
+        else:
+            verdict, confidence = "BUSTED", "High"
+            place = f" and ranks #{rank}" if rank else ""
+            line = (f"{self._short(rival[0])} leads{scope} with {rival[1]:,} {metric}. "
+                    f"{name} has {count:,}{place}.")
+        selected = rows[:5]
+        if all(row[0] != pid for row in selected):
+            selected.append(player)
+        chart = [{"label": self._short(key), "value": total, "baseline": None, "sample": matches, "highlight": key == pid}
+                 for key, total, matches, _ in selected]
         return self._result(
-            {"player": self._name(pid), "player_id": pid, "bowling_type": b, "ground": p["ground"]},
-            p["hypothesis"], verdict, conf, headline, expl,
-            _metric("Strike Rate", 100 * c.a, 100 * c.b), secs,
-            self._stat_block(c.n, "balls", c.z, c.p, c.a, c.se_a, 100), chart, "Strike Rate")
+            {"player": name, "player_id": pid, "ground": p["ground"], "stage": self._stat_stage(p)}, p["hypothesis"],
+            verdict, confidence, line, "The ranking counts all recorded deliveries in the selected IPL scope.",
+            _metric(metric.title(), count, rival[1] if rival else None, nd=0),
+            [_metric("Rank", rank, 1, nd=0)], self._stat_block(sample, "matches", None, None, None, None),
+            chart, metric.title(), verdict_line=line, comparator_label=self._short(rival[0]) if rival else None,
+        )
+
+    @staticmethod
+    def _stat_stage(p: dict) -> str | None:
+        if FINAL_WORD.search(p["text"]) and not OTHER_PLAYOFF_WORDS.search(p["text"]):
+            return "final"
+        return "playoffs" if PLAYOFF_WORDS.search(p["text"]) else None
+
+    def _player_rate_rows(self, p: dict, metric: str, grounds: list[str] | None = None) -> pd.DataFrame:
+        cte, params = self._player_metric_observations({**p, "grounds": grounds}, metric)
+        with connect(self.db_path) as con:
+            return con.execute(f"""
+                {cte}
+                SELECT venue_canonical, o.match_id, sum(runs) AS runs, sum(balls) AS balls, sum(outs) AS outs
+                FROM observations o JOIN matches m ON m.match_id = o.match_id
+                WHERE id = ? GROUP BY 1, 2
+            """, [*params, p["players"][0]]).df()
+
+    @staticmethod
+    def _measured_rate(rows: pd.DataFrame, metric: str) -> tuple[float | None, float, int]:
+        numerator, denominator, factor = {
+            "average": ("runs", "outs", 1), "strike_rate": ("runs", "balls", 100),
+            "economy": ("runs", "balls", 6), "bowling_sr": ("balls", "outs", 1),
+            "bowling_avg": ("runs", "outs", 1),
+        }[metric]
+        total = rows[denominator].sum()
+        if not total:
+            return None, float("nan"), int(rows.balls.sum())
+        rate = rows[numerator].sum() / total
+        pulls = (rows[numerator] - rate * rows[denominator]).to_numpy() / total
+        se, _ = _match_se([(np.arange(len(rows)), pulls)])
+        return factor * rate, factor * se, int(rows.balls.sum())
+
+    def _player_stat(self, p: dict) -> dict:
+        from .leaderboard_qa import METRICS
+
+        metric = {"bowling strike rate": "bowling_sr", "ball strike rate": "bowling_sr",
+                  "bowling average": "bowling_avg", "economy": "economy",
+                  "strike rate": "strike_rate", "batting strike rate": "strike_rate"}.get(p["metric"], "average")
+        pid = p["players"][0]
+        rows = self._player_rate_rows(p, metric)
+        value, _, balls = self._measured_rate(rows, metric)
+        name = self._short(pid)
+        label = "Bowling SR" if metric == "bowling_sr" else METRICS[metric].label
+        name_of_metric = label if metric == "bowling_sr" else label.lower()
+        unit = f" {METRICS[metric].unit}" if METRICS[metric].unit else ""
+        season = f" in {p['seasons'][0]}" if p["seasons"] and p["seasons"][0] == p["seasons"][1] else ""
+        line = (f"{name}'s {name_of_metric}{season} was {value:.2f}{unit} across {balls:,} balls." if value is not None
+                else f"{name} has no measurable {name_of_metric}{season} in this scope.")
+        return self._result(
+            {"player": name, "player_id": pid, "ground": p["ground"], "stage": self._stat_stage(p),
+             "innings": self._as_bowler(p)["innings"] if metric in {"economy", "bowling_sr", "bowling_avg"} else p["innings"]},
+            p["hypothesis"], "ANSWER" if value is not None else "SMALL SAMPLE", "High" if value is not None else "Low",
+            line, f"The IPL archive has {len(rows):,} matching matches.", _metric(label, value, None, unit, nd=2),
+            [], self._stat_block(balls, "balls", None, None, None, None), [], label, verdict_line=line,
+        )
+
+    def _bowler_style_economy(self, p: dict) -> dict:
+        pid, style = p["players"][0], p["own_style"]
+        cte, params = self._player_metric_observations(p, "economy")
+        with connect(self.db_path) as con:
+            groups = {mine: (float(runs), int(balls)) for mine, runs, balls in con.execute(f"""
+                {cte}
+                SELECT id = ? AS mine, sum(runs), sum(balls)
+                FROM observations WHERE id IS NOT NULL GROUP BY mine
+            """, [*params, pid]).fetchall()}
+        runs, balls = groups.get(True, (0, 0))
+        peer_runs, peer_balls = groups.get(False, (0, 0))
+        actual = 6 * runs / balls if balls else None
+        baseline = 6 * peer_runs / peer_balls if peer_balls else None
+        name = self._short(pid)
+        scope = f"bowling {style.lower()}"
+        if p["phase"]:
+            scope += f" in the {p['phase'].lower()} overs"
+        line = (f"{name} conceded {actual:.2f} runs per over {scope} across {balls:,} legal balls."
+                if balls else f"{name} has no recorded legal balls {scope} in this IPL scope.")
+        explanation = "Bowling economy is runs charged to the bowler per six legal balls."
+        if baseline is not None:
+            explanation += f" Other IPL bowlers using this style in the same scope conceded {baseline:.2f} per over."
+        return self._result(
+            {"player": name, "player_id": pid, "role": "bowling", "bowling_type": style, "ground": p["ground"],
+             "innings": self._as_bowler(p)["innings"], "stage": self._stat_stage(p)},
+            p["hypothesis"], "ANSWER" if balls >= MIN_BALLS else "SMALL SAMPLE",
+            "High" if balls >= MIN_BALLS else "Low", line, explanation,
+            _metric("Economy", actual, baseline, " rpo", nd=2), [],
+            self._stat_block(balls, "balls", None, None, None, None), [], "Economy",
+            verdict_line=line, comparator_label=f"Other IPL {style.lower()} bowlers",
+        )
+
+    def _batting_average_comparison(self, p: dict, kind: str, min_balls: int | None = None) -> dict:
+        pid = p["players"][0]
+        name = self._short(pid)
+        style = next(iter(p["bowling"]), None)
+        stage = self._stat_stage(p)
+        scope = self._average_observations(p, kind, style, stage)
+        if kind == "player_vs_bowling_type" and style:
+            scope = scope[scope.bowling_type.isin(BOWLING_TYPES)]
+        mine = scope[scope.batter_id == pid]
+        entities = {"player": name, "player_id": pid, "role": "batting", "ground": p["ground"],
+                    "bowling_type": style, "stage": stage}
+        dismissal = "credited_outs" if style or kind == "batter_vs_bowler" else "outs"
+        if kind == "player_comparison":
+            rival = p["players"][1]
+            first, second = (name, mine), (self._short(rival), scope[scope.batter_id == rival])
+            entities.update(opponent=self._short(rival), opponent_player_id=rival)
+        elif kind == "batter_vs_bowler":
+            rival = p["players"][1]
+            first = f"against {self._short(rival)}", mine[mine.bowler_id == rival]
+            second = "against other bowlers of the same style", mine[
+                (mine.bowler_id != rival) & self._bowl_mask(mine, self.pl.loc[rival, "bowling_type"])
+            ]
+            entities["bowler_id"] = rival
+        elif kind == "player_vs_bowling_type" and style:
+            target = self._bowl_mask(mine, style)
+            first = f"against {style.lower()}", mine[target]
+            other = next((value for value in p["bowling"][1:] if value != style), None)
+            if other or self._PLAYER_ORDER.search(p["text"]):
+                rest = mine[~target]
+                second = (f"against {other.lower()}", rest[self._bowl_mask(rest, other)]) if other else (
+                    "against other styles", rest
+                )
+            else:
+                peers = scope[scope.batter_id != pid]
+                second = "for IPL peers against the same style", peers[self._bowl_mask(peers, style)]
+        elif kind == "player_at_ground":
+            at_ground = mine.venue_canonical == p["ground"]
+            first, second = (f"at {p['ground'].split(',')[0]}", mine[at_ground]), ("elsewhere", mine[~at_ground])
+        elif kind == "player_in_phase" and p["other_phase"]:
+            first = f"in the {p['phase'].lower()} overs", mine[mine.phase == p["phase"]]
+            second = f"in the {p['other_phase'].lower()} overs", mine[mine.phase == p["other_phase"]]
+        elif kind == "player_innings_split":
+            innings = p["innings"]
+            labels = {1: "batting first", 2: "chasing"}
+            first, second = (labels[innings], mine[mine.innings == innings]), (labels[3 - innings], mine[mine.innings != innings])
+        elif kind == "player_home_away":
+            venues = mine[["batting_team", "venue_canonical"]].drop_duplicates()
+            locations = {(team, venue): "Home" if venue.startswith(HOME_VENUE_PREFIXES[team]) else "Away"
+                         for team, venue in venues.itertuples(index=False, name=None) if team in HOME_VENUE_PREFIXES}
+            location = pd.MultiIndex.from_frame(mine[["batting_team", "venue_canonical"]]).map(locations)
+            first, second = ("at home", mine[location == "Home"]), ("away", mine[location == "Away"])
+            if p["team_location"] == "away":
+                first, second = second, first
+            entities["team_location"] = p["team_location"].title()
+        elif kind == "player_form_shift":
+            year = self._split_year(p["text"])
+            first, second = (f"since {year}", mine[mine.season >= year]), (f"before {year}", mine[mine.season < year])
+        elif kind == "playoff_performance":
+            postseason = mine.stage.eq("Final") if stage == "final" else mine.playoff
+            played = mine[postseason]
+            first = ("in finals" if stage == "final" else "in the playoffs"), played
+            second = "in the league stage", mine[mine.stage.eq("League") & mine.season.isin(played.season)]
+        else:
+            phase = f"in the {p['phase'].lower()} overs" if p["phase"] else "in this scope"
+            first, second = (phase, mine), ("for IPL peers in the same scope", scope[scope.batter_id != pid])
+        want = self._want(p)
+        if p["hypothesis"] == "positive" and not (
+            self._PLAYER_ORDER.search(p["text"]) or FORM_CHANGE.search(p["text"])
+            or re.search(r"\b(?:best|worst|high(?:er|est)?|low(?:er|est)?|more|less)\b", p["text"])
+        ):
+            want = 0
+        if kind == "player_form_shift":
+            want = self._cue_want(p, FORM_UP, FORM_DOWN)
+        return self._average_result(entities, p, first, second, dismissal, want, min_balls or MIN_BALLS)
+
+    def _average_observations(self, p: dict, kind: str, style: str | None, stage: str | None) -> pd.DataFrame:
+        from .leaderboard_qa import _delivery_scope, _metadata_conditions
+
+        # Attribute dismissals to the player out at the delivery where they happened,
+        # including batters dismissed before facing a ball and wickets off wides.
+        question = {
+            **p, "metric_key": "average", "subject_type": "batter", "batter_hand": p["hand"],
+            "vs_batter_id": None, "vs_bowler_id": None,
+            "bowling_type": None if kind == "player_vs_bowling_type" else style,
+            "stage": None if kind == "playoff_performance" else stage,
+            "innings": None if kind == "player_innings_split" else p["innings"],
+            "ground": None if kind == "player_at_ground" else p["ground"],
+            "phase": None if kind == "player_in_phase" and p["other_phase"] else p["phase"],
+            "seasons": None if kind == "player_form_shift" else p["seasons"],
+        }
+        where, params = _delivery_scope(question)
+        compare_peers = (
+            kind == "player_in_phase" and not p["other_phase"]
+            or kind == "player_vs_bowling_type" and (
+                not style or len(p["bowling"]) == 1 and not self._PLAYER_ORDER.search(p["text"])
+            )
+        )
+        if not compare_peers:
+            ids = p["players"][:2]
+            params.extend((ids, ids))
+            where += " AND (d.batter_id IN (SELECT unnest(?)) OR d.player_out_id IN (SELECT unnest(?)))"
+        filters, values = _metadata_conditions(question, "batter", "batter_id")
+        batter_filter = "WHERE " + " AND ".join(filters) if filters else ""
+        dimensions = "match_id, season, innings, phase, venue_canonical, batting_team, bowler_id, bowling_type, bowling_category"
+        with connect(self.db_path) as con:
+            frame = con.execute(f"""
+                WITH scoped AS (
+                    SELECT {dimensions}, batter_id, player_out_id, runs_batter, is_batter_ball, is_bowler_wicket, wicket_kind
+                    FROM deliveries d WHERE {where}
+                ), events AS (
+                    SELECT {dimensions}, batter_id, runs_batter AS runs, is_batter_ball::INT AS balls,
+                           0 AS outs, 0 AS credited_outs FROM scoped
+                    UNION ALL
+                    SELECT {dimensions}, player_out_id, 0, 0, 1, is_bowler_wicket::INT FROM scoped
+                    WHERE player_out_id IS NOT NULL AND wicket_kind NOT IN ('retired hurt', 'retired not out')
+                ), totals AS (
+                    SELECT {dimensions}, batter_id, sum(runs) AS runs, sum(balls) AS balls,
+                           sum(outs) AS outs, sum(credited_outs) AS credited_outs
+                    FROM events {batter_filter} GROUP BY ALL
+                )
+                SELECT totals.*, coalesce(s.stage, 'League') AS stage
+                FROM totals LEFT JOIN match_stages s USING (match_id)
+            """, [*params, *values]).df()
+        frame["mcode"] = pd.factorize(frame.match_id)[0]
+        frame["playoff"] = frame.stage.ne("League")
+        return frame
+
+    def _average_result(self, entities, p, first, second, dismissal, want, min_balls):
+        (label_a, a), (label_b, b) = first, second
+        outs_a, outs_b = (int(group[dismissal].sum()) for group in (a, b))
+        avg_a = a.runs.sum() / outs_a if outs_a else None
+        avg_b = b.runs.sum() / outs_b if outs_b else None
+        balls_a, balls_b = (int(group.balls.sum()) for group in (a, b))
+        size = min(balls_a, balls_b)
+        z = pv = se = delta = None
+        verdict, confidence = "SMALL SAMPLE", "Low"
+        if avg_a is not None and avg_b is not None and min(a.mcode.nunique(), b.mcode.nunique()) >= 2:
+            delta = avg_a - avg_b
+            se, matches = _match_se([
+                (group.mcode.to_numpy(), sign * (group.runs - average * group[dismissal]).to_numpy() / outs)
+                for group, average, outs, sign in ((a, avg_a, outs_a, 1), (b, avg_b, outs_b, -1))
+            ])
+            z = delta / se if se > 1e-12 else 0.0
+            pv = _t_to_p(z, matches)
+            verdict, confidence = self._decide(size, min_balls, delta / max(avg_b, 0.01), pv, want, units=matches)
+        if not want and p["hypothesis"] != "null" and avg_a is not None:
+            verdict, confidence = "ANSWER", "High"
+        values = [f"{avg:.2f}" if avg is not None else "unavailable" for avg in (avg_a, avg_b)]
+        if entities.get("opponent_player_id"):
+            line = f"{label_a} vs {label_b}: {values[0]} vs {values[1]} batting average."
+        else:
+            line = f"{entities['player']}'s batting average was {values[0]} {label_a} and {values[1]} {label_b}."
+        count = "bowler-credited dismissals" if dismissal == "credited_outs" else "dismissals"
+        explanation = (f"Batting average divides runs by {count}. "
+                       f"The two records cover {balls_a:,} and {balls_b:,} balls, with {outs_a:,} and {outs_b:,} dismissals.")
+        chart = [{"label": label, "value": _r(value, 2), "baseline": None, "sample": balls, "highlight": i == 0}
+                 for i, (label, value, balls) in enumerate(((label_a, avg_a, balls_a), (label_b, avg_b, balls_b)))]
+        stats = self._stat_block(size, "balls", z, pv, delta, se)
+        stats["interval_target"] = "gap"
+        return self._result(
+            entities, p["hypothesis"], verdict, confidence, line, explanation, _metric("Batting average", avg_a, avg_b, nd=2),
+            [], stats, chart, "Batting average", verdict_line=line, comparator_label=label_b,
+        )
+
+    def _player_venue_comparison(self, p: dict) -> dict:
+        from .leaderboard_qa import METRICS
+
+        pid = p["players"][0]
+        metric = p["venue_metric"]
+        grounds = [p["ground"], p["comparison_ground"]]
+        rows = self._player_rate_rows({**p, "ground": None}, metric, grounds)
+        groups = [rows[rows.venue_canonical == ground] for ground in grounds]
+        (a, a_se, a_balls), (b, b_se, b_balls) = [self._measured_rate(group, metric) for group in groups]
+        sample, units = min(a_balls, b_balls), min(map(len, groups))
+        verdict, confidence, z, pv = "SMALL SAMPLE", "Low", None, None
+        if a is not None and b is not None and units >= 2:
+            se = math.hypot(a_se, b_se)
+            z = (a - b) / se if se > 1e-12 else 0.0
+            pv = _t_to_p(z, units)
+            direction = VENUE_COMPARISON.search(p["text"])[metric]
+            want = -1 if re.search(r"\b(?:less|lower|slower|worse)\b", direction) else 1
+            if metric == "economy" and re.search(r"\b(?:better|worse)\b", direction):
+                want = -want
+            verdict, confidence = self._decide(sample, MIN_BALLS, (a - b) / b if b else 0.0, pv, want, units=units)
+            if verdict == "PARTIALLY TRUE":
+                verdict, confidence = "UNPROVEN", "Low"
+        name = self._short(pid)
+        label = METRICS[metric].label
+        display = [ground.split(",")[0] for ground in grounds]
+        values = [f"{value:.2f}" if value is not None else "unavailable" for value in (a, b)]
+        line = f"{name}'s {label.lower()} was {values[0]} at {display[0]} and {values[1]} at {display[1]}."
+        chart = [{"label": place, "value": _r(value, 2), "baseline": None, "sample": balls, "highlight": i == 0}
+                 for i, (place, value, balls) in enumerate(zip(display, (a, b), (a_balls, b_balls), strict=True))]
+        return self._result(
+            {"player": name, "player_id": pid, "ground": grounds[0], "comparison_ground": grounds[1],
+             "stage": self._stat_stage(p)}, p["hypothesis"], verdict, confidence, line,
+            f"The two venue records cover {a_balls:,} balls at {display[0]} and {b_balls:,} at {display[1]}.",
+            _metric(label, a, b, METRICS[metric].unit, nd=2), [],
+            self._stat_block(sample, "balls", z, pv, a, a_se), chart, label,
+            verdict_line=line, comparator_label=display[1],
+        )
+
+    def _player_vs_type(self, p: dict) -> dict:
+        pid, b = p["players"][0], next(iter(p["bowling"]), None)
+        scope = self._scope(self.bat, p, matchup_style=False)
+        if b:
+            scope = scope[scope.bowling_type.isin(BOWLING_TYPES)]
+        mine, others = scope[scope.batter_id == pid], scope[scope.batter_id != pid]
+        tgt = mine[self._bowl_mask(mine, b)] if b else mine
+        peers = others[self._bowl_mask(others, b)] if b else others
+        named_other = next((bt for bt in p["bowling"][1:] if bt != b), None)
+        own_primary = bool(named_other or re.search(
+            r"\b(?:slows? down|speeds? up|prefer\w*|(?:better|worse|faster|slower|more|less)\b.*\bthan)\b", p["text"]))
+        if b is None:
+            unfiltered = self._scope(self.bat[self.bat.batter_id == pid], {
+                **p, "bowler_role": None, "bowler_country": None, "opposition": None,
+            })
+            rest = unfiltered[~unfiltered.index.isin(mine.index)]
+        elif named_other:
+            rest = mine[self._bowl_mask(mine, named_other) & ~self._bowl_mask(mine, b)]
+        else:
+            rest = mine[~self._bowl_mask(mine, b)]
+        peer_label = "Matched IPL peers"
+        own_style = named_other or {"Spin": "Pace", "Pace": "Spin"}.get(b)
+        own_label = f"His record vs {self._bowl_label(own_style)}" if own_style else "Record vs other bowling"
+        own_strata = ["phase", "order_bracket"]
+        peer_sr, peer_out = _Cmp(tgt, peers, "rpb", BAT_PEER_STRATA), _Cmp(tgt, peers, "bout", BAT_PEER_STRATA)
+        own_sr, own_out = _Cmp(tgt, rest, "rpb", own_strata), _Cmp(tgt, rest, "bout", own_strata)
+        c, hazard, baseline, strata = ((own_sr, own_out, rest, own_strata) if own_primary else
+                                       (peer_sr, peer_out, peers, BAT_PEER_STRATA))
+        secs, _ = self._bat_secondaries(tgt, baseline, strata, out="bout", scoring=c, hazard=hazard)
+        want = self._want(p)
+        verdict, conf = (self._decide(c.n, MIN_BALLS, c.rel, c.p, want, units=c.units) if own_primary
+                         else self._joint_batting_verdict(c, hazard, want))
+        peer_metric = _metric("Strike Rate", 100 * peer_sr.a, 100 * peer_sr.b)
+        own_metric = _metric("Strike Rate", 100 * own_sr.a, 100 * own_sr.b)
+        primary, comparator = (own_metric, own_label) if own_primary else (peer_metric, peer_label)
+        peer_note = "Other IPL batters against the same bowling, matched by phase, batting order and season."
+        own_note = "The same batter against different bowling in the same phases and batting positions."
+        if np.isfinite(peer_sr.b) and np.isfinite(own_sr.b):
+            peer_gap, own_gap = peer_sr.a - peer_sr.b, own_sr.a - own_sr.b
+            if peer_gap * own_gap < 0:
+                own_note += " His own scoring split and his edge over peers point in different directions."
+            else:
+                own_note += " Both baselines put his scoring on the same side of par."
+        lenses = [
+            self._lens(peer_label, peer_metric, self._bpd(peer_out), peer_sr, peer_note, not own_primary,
+                       hazard=peer_out),
+            self._lens(own_label, own_metric, self._bpd(own_out), own_sr, own_note, own_primary, hazard=own_out),
+        ]
+        if own_primary:
+            lenses.reverse()
+
+        context = self._context("Where it holds, where it doesn't",
+                                "Strike rate and balls per dismissal against peers facing the same style.",
+                                ((f"{phase} · {ORDER_LABELS[order]}", g,
+                                  peers[(peers.phase == phase) & (peers.order_bracket == order)])
+                                 for (phase, order), g in tgt.groupby(["phase", "order_bracket"], observed=True)),
+                                ["season"])
+        chart, chips = [], []
+        for bt in BOWLING_TYPES:
+            a = mine[mine.bowling_type == bt]
+            if len(a) < 12:
+                continue
+            matchup = _Cmp(a, others[others.bowling_type == bt], "rpb", BAT_PEER_STRATA)
+            highlight = self._includes_bowling_type(b, bt)
+            metric = _metric("Strike Rate", 100 * matchup.a, 100 * matchup.b)
+            chart.append({"label": bt, "value": metric["actual"], "baseline": metric["baseline"],
+                          "sample": matchup.n, "highlight": highlight})
+            if highlight and b in ("Pace", "Spin", LEFT_ARM_SPIN) and metric["delta"] is not None:
+                chips.append({"label": bt, "delta": metric["delta"], "unit": "SR", "sample": matchup.n,
+                              "small_sample": matchup.n < MIN_BALLS})
+        if chips:
+            context["subtype_chips"] = chips
+
+        name, lab = self._short(pid), self._bowling_matchup(p, b)
+        if not c.n:
+            line = f"There are too few comparable balls to judge {name} against {lab}."
+        elif own_primary:
+            direction = "slower" if c.a < c.b else "faster" if c.a > c.b else "at the same rate"
+            other_style = self._bowl_label(own_style) if own_style else "other bowling"
+            line = (f"{name} scores {direction} against {lab} ({100 * c.a:.1f} SR) "
+                    f"than against {other_style} ({100 * c.b:.1f}).")
+        else:
+            gap = abs(primary["delta"])
+            scoring = ("scores around peer par" if abs(c.rel) < EFFECT_FLOOR else
+                       f"scores {gap:.1f} SR {'above' if c.a > c.b else 'below'} peer par")
+            if hazard.a > 0 and hazard.b > 0 and abs(hazard.rel) >= DISMISSAL_EFFECT_FLOOR:
+                survival = self._bpd(hazard)["relative_delta_pct"]
+                middle = next((cell for cell in context["cells"] if cell["label"] == "Middle · #4–6"
+                               and not cell["small_sample"] and (cell["delta"] or 0) >= 5), None)
+                extra = f", with {middle['delta']:+.1f} SR at #4–6 in the middle overs" if middle and abs(c.rel) < EFFECT_FLOOR else ""
+                survival_text = (f"lasts {survival:.0f}% longer per dismissal" if survival > 0 else
+                                 f"faces {abs(survival):.0f}% fewer balls per dismissal")
+                if c.rel < -EFFECT_FLOOR and survival > 0:
+                    line = (f"{name} is tied down by {lab} at {gap:.1f} SR below par, "
+                            f"but {survival_text}.")
+                else:
+                    line = f"{name} {scoring} against {lab} and {survival_text}{extra}."
+            else:
+                line = f"{name} {scoring} against {lab}."
+        where = f" in the {p['phase'].lower()} overs" if p["phase"] else ""
+        expl = (f"{name} struck at {100 * c.a:.1f} against {lab}{where}, compared with {100 * c.b:.1f} "
+                f"for {comparator[0].lower() + comparator[1:]}. " if c.n else "")
+        if c.n:
+            dismissals = int(tgt.loc[hazard.covered, "bout"].sum())
+            expl += f"The comparison covers {c.n:,} balls and {dismissals} bowler-credited dismissals (run-outs not counted). "
+        if c.n < c.total_n:
+            expl += f"{c.total_n - c.n:,} balls had no comparable reference and were left out of both rates. "
+        expl += "The verdict is based on scoring." if own_primary else "The verdict weighs scoring and how often the batter gets out."
+        stats = self._comparison_stats(c, 100)
+        return self._result(
+            {"player": self._name(pid), "player_id": pid, "bowling_type": b, "ground": p["ground"], "role": "batting"},
+            p["hypothesis"], verdict, conf, f"{self._vword(verdict)}: {line}", expl, primary, secs, stats, chart,
+            "Strike Rate", verdict_line=line, comparator_label=comparator, comparison_lenses=lenses,
+            context_breakdown=context)
 
     def _player_at_ground(self, p: dict) -> dict:
         pid = p["players"][0]
@@ -1281,12 +2214,11 @@ class ClaimVerifier:
         # does the ground flatter everyone? all batters here against all batters elsewhere, season by season,
         # each season counting as much as it does in his own balls here (the same matching as his own gap)
         lg = self._scope(self.bat, p, ground=False)
-        w = here.groupby("season").size()
-        lg_here = lg[lg.venue_canonical == g].groupby("season").rpb.mean().reindex(w.index)
-        lg_away = lg[lg.venue_canonical != g].groupby("season").rpb.mean().reindex(w.index)
-        both = lg_here.notna() & lg_away.notna()
-        ground_boost = (float((w * lg_here)[both].sum() / (w * lg_away)[both].sum() - 1)
-                        if both.any() and (w * lg_away)[both].sum() > 0 else 0.0)
+        lg = lg[lg.batter_id != pid]
+        lg_here, lg_away = lg[lg.venue_canonical == g], lg[lg.venue_canonical != g]
+        here_peers = _Cmp(here, lg_here, "rpb", BAT_PEER_STRATA)
+        away_peers = _Cmp(here, lg_away, "rpb", BAT_PEER_STRATA)
+        ground_boost = here_peers.b / away_peers.b - 1 if away_peers.b > 0 and np.isfinite(here_peers.b) else 0.0
         adj_rel = (1 + c.rel) / (1 + ground_boost) - 1 if c.n else 0.0
         rpb_avg_here = c.a / c_out.a if c_out.a > 0 else None
         rpb_avg_away = c.b / c_out.b if c_out.b > 0 else None
@@ -1313,20 +2245,33 @@ class ClaimVerifier:
         overall = 100 * mine.rpb.mean() if len(mine) else None
         chart = [{"label": v.split(",")[0], "value": _r(100 * r.sr), "baseline": _r(overall), "sample": int(r.n),
                   "highlight": v == g} for v, r in top.iterrows()]
+        context = self._context("Scoring by phase at this ground", "Peers at the same ground, batting position and season.",
+                                ((ph, a, lg_here[lg_here.phase == ph])
+                                 for ph, a in here.groupby("phase", observed=True)), ["order_bracket", "season"])
+        primary = _metric("Strike Rate", 100 * c.a, 100 * c.b)
         return self._result(
             {"player": self._name(pid), "player_id": pid, "ground": g, "bowling_type": None},
             p["hypothesis"], verdict, conf, headline, expl,
-            _metric("Strike Rate", 100 * c.a, 100 * c.b),
+            primary,
             secs + [_metric("Venue-adjusted SR edge", 100 * adj_rel, 0.0, "%"),
                     {"label": "Average edge", "actual": _r(100 * avg_rel), "baseline": 0.0,
                      "delta": _r(100 * avg_rel), "unit": "%"}],
-            self._stat_block(c.n, "balls", c.z, c.p, c.a, c.se_a, 100), chart, "Strike Rate")
+            self._comparison_stats(c, 100), chart, "Strike Rate",
+            comparator_label="Own record at other grounds", context_breakdown=context,
+            comparison_lenses=[
+                self._lens("Own record at other grounds", primary, secs[-1], c,
+                           "The same player at other grounds in matching seasons.", True),
+                self._lens("Matched IPL peers", _metric("Strike Rate", 100 * here_peers.a, 100 * here_peers.b),
+                           self._bpd(_Cmp(here, lg_here, "out", BAT_PEER_STRATA)), here_peers,
+                           "Other batters at this venue in the same phase, batting position and season.", False),
+            ])
 
     def _bowler_at_ground(self, p: dict) -> dict:
         p = self._as_bowler(p)
         pid = p["players"][0]
         g = p["ground"]
-        mine = self._scope(self.bowl[self.bowl.bowler_id == pid], p, ground=False)
+        scope = self._scope(self.bowl, p, ground=False)
+        mine = scope[scope.bowler_id == pid]
         here, away = mine[mine.venue_canonical == g], mine[mine.venue_canonical != g]
         c = _Cmp(here, away, "brun", ["season"])
         w = _Cmp(here, away, "bwk", ["season"])
@@ -1346,18 +2291,34 @@ class ClaimVerifier:
         top = top.sort_values("n", ascending=False).head(7)
         chart = [{"label": v.split(",")[0], "value": _r(6 * r.r), "baseline": _r(6 * mine.brun.mean()),
                   "sample": int(r.n), "highlight": v == g} for v, r in top.iterrows()]
+        peers = scope[(scope.bowler_id != pid) & (scope.venue_canonical == g)]
+        context = self._context("Bowling by phase at this ground", "Peers at the same ground, opposing batting position and season.",
+                                ((ph, a, peers[peers.phase == ph])
+                                 for ph, a in here.groupby("phase", observed=True)),
+                                ["order_bracket", "season"], "brun", "bwk")
+        primary = _metric("Economy", econ(c.a), econ(c.b), nd=2)
+        peer = _Cmp(here, peers, "brun", BAT_PEER_STRATA)
         return self._result(
             {"player": self._name(pid), "player_id": pid, "ground": g, "bowling_type": None, "innings": p["innings"]},
             p["hypothesis"], verdict, conf, headline, expl,
-            _metric("Economy", econ(c.a), econ(c.b), nd=2),
+            primary,
             [_metric("Balls per Wicket", 1 / w.a if w.a > 0 else None, 1 / w.b if w.b > 0 else None)],
-            self._stat_block(c.n, "balls", c.z, c.p, c.a, c.se_a, 6), chart, "Economy (runs per over)")
+            self._comparison_stats(c, 6), chart, "Economy (runs per over)",
+            comparator_label="Own record at other grounds", context_breakdown=context,
+            comparison_lenses=[
+                self._lens("Own record at other grounds", primary, self._bpd(w, True), c,
+                           "The same bowler at other grounds in matching seasons.", True),
+                self._lens("Matched IPL peers", _metric("Economy", econ(peer.a), econ(peer.b), nd=2),
+                           self._bpd(_Cmp(here, peers, "bwk", BAT_PEER_STRATA), True), peer,
+                           "Other bowlers at this venue in the same phase, opposing batting position and season.", False),
+            ])
 
-    def _rank(self, df: pd.DataFrame, key: str, val: str, min_n: int, higher_better: bool, pid: str):
+    def _rank(self, df: pd.DataFrame, key: str, val: str, min_n: int, higher_better: bool, pid: str,
+              strata: list[str] | None = None):
         """Rank on an era-adjusted rate: each ball minus that season's average, added back
         to the all-seasons average. Without it 'best ever' lists fill with 2024-26 players,
         because a death-overs strike rate of 180 was elite in 2012 and ordinary in 2025."""
-        excess = df[val] - df.groupby("season")[val].transform("mean")
+        excess = df[val] - df.groupby(strata or ["season"], observed=True)[val].transform("mean")
         df = df.assign(_adj=excess + df[val].mean())
         by = df.groupby(key, observed=True)
         agg = by.agg(n=(val, "size"), m=("_adj", "mean"), raw=(val, "mean"), sd=("_adj", "std"))
@@ -1471,8 +2432,9 @@ class ClaimVerifier:
         scope = self._scope(self.bat, p)
         mine = scope[scope.batter_id == pid]
         others = scope[scope.batter_id != pid]
-        c = _Cmp(mine, others, "rpb", ["season"])
-        secs, c_out = self._bat_secondaries(mine, others, ["season"])
+        strata = ["order_bracket", "season"]
+        c = _Cmp(mine, others, "rpb", strata)
+        secs, c_out = self._bat_secondaries(mine, others, strata, scoring=c)
         want = self._want(p)
         min_q = 150 if ph == "Death" else 250
         agg, rank = self._rank(scope, "batter_id", "rpb", min_q, True, pid)
@@ -1485,52 +2447,90 @@ class ClaimVerifier:
         rank_txt = (f"ranks #{rank} of {len(agg)} batters with {min_q}+ balls by era-adjusted strike rate" if rank
                     else "is not ranked (too few balls)")
         lg_all = 100 * scope.rpb.mean()
-        headline = (f"{verdict.title() if verdict != 'SMALL SAMPLE' else 'Small sample'}: {name} strikes at "
-                    f"{100 * c.a:.1f} in the {ph.lower()} overs vs a league {100 * c.b:.1f} and {rank_txt}.")
+        line = f"{name} strikes at {100 * c.a:.1f} in the {ph.lower()} overs vs {100 * c.b:.1f} for matched IPL peers"
+        if verdict == "PARTIALLY TRUE" and c_out.a > 0 and c_out.b > 0 and c_out.rel * want > 0:
+            line += f", but is out every {1 / c_out.a:.0f} balls vs {1 / c_out.b:.0f}" if want > 0 else (
+                f", but lasts {1 / c_out.a:.0f} balls per dismissal vs {1 / c_out.b:.0f}")
+        line += "."
+        headline = f"{self._vword(verdict)}: {line}"
         expl = (f"In {c.n} {ph.lower()}-over balls {name} scores at {100 * c.a:.1f}, against {100 * c.b:.1f} for all "
-                f"other batters in the same phase and seasons (z = {c.z:.2f}, {self._fmt_p(c.p)}). By strike rate he "
+                f"other batters in the same phase, batting positions and seasons (z = {c.z:.2f}, {self._fmt_p(c.p)}). By strike rate he "
                 f"{rank_txt}." + rank_note)
+        verdict_reason = None
+        if (verdict == "BUSTED" and not p["superlative"] and want and c.p >= 0.05
+                and self._rules_out(c.rel * want, c.p, EFFECT_FLOOR, c.units)):
+            direction = "slowdown" if want < 0 else "increase in scoring rate"
+            verdict_reason = (
+                f"The data rules out a {EFFECT_FLOOR:.0%} or larger {direction} "
+                "relative to the league strike rate at the 95% confidence level."
+            )
+            expl += f" {verdict_reason}"
         top = agg.head(8).copy()
         if pid not in top.index and pid in agg.index:
             top.loc[pid] = agg.loc[pid]
         chart = [{"label": self._short(i), "value": _r(100 * r.m), "baseline": _r(lg_all), "sample": int(r.n),
                   "highlight": i == pid} for i, r in top.iterrows()]
-        return self._result(
-            {"player": self._name(pid), "player_id": pid, "phase": ph, "bowling_type": None, "ground": p["ground"]},
-            p["hypothesis"], verdict, conf, headline, expl, _metric("Strike Rate", 100 * c.a, 100 * c.b),
+        context = self._context("Batting position against pace and spin", "Peers in the same phase, batting position and season.",
+                                ((f"{ORDER_LABELS[order]} · {style}", a,
+                                  others[(others.order_bracket == order) & (others.bowling_category == style)])
+                                 for (order, style), a in mine[mine.bowling_category.isin(["Pace", "Spin"])].groupby(
+                                     ["order_bracket", "bowling_category"], observed=True)), ["season"], out="out")
+        primary = _metric("Strike Rate", 100 * c.a, 100 * c.b)
+        other_phases = self._scope(self.bat[self.bat.batter_id == pid], p, phase=False)
+        other_phases = other_phases[other_phases.phase != ph]
+        own = _Cmp(mine, other_phases, "rpb", strata)
+        result = self._result(
+            {"player": self._name(pid), "player_id": pid, "phase": ph, "bowling_type": None, "ground": p["ground"],
+             "role": "batting"},
+            p["hypothesis"], verdict, conf, headline, expl, primary,
             secs + [{"label": "Rank", "actual": rank, "baseline": len(agg), "delta": None, "unit": ""}],
-            self._stat_block(c.n, "balls", c.z, c.p, c.a, c.se_a, 100), chart, "Era-adjusted Strike Rate")
+            self._comparison_stats(c, 100), chart, "Era-adjusted Strike Rate", verdict_line=line,
+            comparator_label="Matched IPL peers", context_breakdown=context, comparison_lenses=[
+                self._lens("Matched IPL peers", primary, secs[-1], c, "Same phase, batting position and season.", True,
+                           hazard=c_out if verdict == "PARTIALLY TRUE" and not p["superlative"] else None),
+                self._lens("His record in other phases", _metric("Strike Rate", 100 * own.a, 100 * own.b),
+                           None, own, "Only balls with a comparable batting position in another phase.", False),
+            ])
+        if verdict_reason:
+            result["verdict_reason"] = verdict_reason
+        return result
 
     def _bowler_in_phase(self, p: dict) -> dict:
         p = self._as_bowler(p)
         pid = p["players"][0]
         ph = p["phase"]
+        phase_label = f" in the {ph.lower()} overs" if ph else ""
         when = f" when {self._BOWLING_INNINGS[p['innings']]}" if p["innings"] else ""
         scope = self._scope(self.bowl, p)
         mine = scope[scope.bowler_id == pid]
         others = scope[scope.bowler_id != pid]
-        c = _Cmp(mine, others, "brun", ["season"])
-        w = _Cmp(mine, others, "bwk", ["season"])
-        dot = _Cmp(mine, others, "isdot", ["season"])
+        strata = ["over_num", "order_bracket", "season"]
+        c = _Cmp(mine, others, "brun", strata)
+        if c.n < max(MIN_BALLS, 0.8 * c.total_n):
+            broader = _Cmp(mine, others, "brun", ["order_bracket", "season"])
+            if broader.n > c.n:
+                strata, c = ["order_bracket", "season"], broader
+        w = _Cmp(mine, others, "bwk", strata)
+        dot = _Cmp(mine, others, "isdot", strata)
         want = self._want(p)
         econ_a, econ_b = 6 * c.a, 6 * c.b
         min_q = 300
-        agg, rank = self._rank(scope, "bowler_id", "brun", min_q, False, pid)
+        rank_strata = ["season", "over_num"] if ph == "Death" else ["season"]
+        rank_label = "Season- and over-adjusted Economy" if ph == "Death" else "Era-adjusted Economy"
+        agg, rank = self._rank(scope, "bowler_id", "brun", min_q, False, pid, rank_strata)
         rank_note = ""
         verdict, conf = self._decide(c.n, MIN_BALLS, c.rel, c.p, -want, sec=[(w.rel, w.p, want)], units=c.units)
         if p["superlative"] and want:
             verdict, conf, rank_note = self._superlative(p, want, rank, agg.m, agg.se, pid, False, c.n, MIN_BALLS,
                                                          (verdict, conf))
         name = self._short(pid)
-        rank_txt = (f"ranks #{rank} of {len(agg)} bowlers with {min_q}+ {ph.lower()} balls by era-adjusted economy"
+        rank_txt = (f"ranks #{rank} of {len(agg)} bowlers with {min_q}+ {ph.lower() + ' ' if ph else ''}balls by {rank_label.lower()}"
                     if rank else "is not ranked (too few balls)")
         headline = (f"{verdict.title() if verdict != 'SMALL SAMPLE' else 'Small sample'}: {name} concedes "
-                    f"{econ_a:.2f} an over in the {ph.lower()} overs{when} vs a league {econ_b:.2f}, and {rank_txt}.")
-        expl = (f"In {c.n} {ph.lower()}-over balls{when} {name} concedes {econ_a:.2f} runs an over and takes a "
-                f"wicket every {1 / w.a:.0f} balls, against {econ_b:.2f} and every {1 / w.b:.0f} balls for other "
-                f"bowlers in the same phase and seasons (z = {c.z:.2f}, {self._fmt_p(c.p)}). He {rank_txt}."
-                if w.a > 0 else f"In {c.n} balls{when} {name} concedes {econ_a:.2f} vs {econ_b:.2f} "
-                f"(z = {c.z:.2f}, {self._fmt_p(c.p)}).")
+                    f"{econ_a:.2f} an over{phase_label}{when} vs a league {econ_b:.2f}, and {rank_txt}.")
+        matched = "the exact over, opposing batting position and season" if "over_num" in strata else "opposing batting position and season"
+        expl = (f"{name} concedes {econ_a:.2f} runs an over across {c.n} comparable balls{when}. "
+                f"Other bowlers concede {econ_b:.2f} matched by {matched}. He {rank_txt}.")
         expl += rank_note
         top = agg.head(8).copy()
         if pid not in top.index and pid in agg.index:
@@ -1538,14 +2538,29 @@ class ClaimVerifier:
         lg_all = 6 * scope.brun.mean()
         chart = [{"label": self._short(i), "value": _r(6 * r.m, 2), "baseline": _r(lg_all, 2),
                   "sample": int(r.n), "highlight": i == pid} for i, r in top.iterrows()]
+        contexts = [(f"Against {ORDER_LABELS[order]}", a, others[others.order_bracket == order])
+                    for order, a in mine.groupby("order_bracket", observed=True)]
+        if ph == "Death":
+            contexts += [(f"Over {over + 1}", a, others[others.over_num == over])
+                         for over, a in mine.groupby("over_num", observed=True)]
+        context = self._context("Where the bowling edge comes from", f"Peers matched by {matched}.",
+                                contexts, strata, "brun", "bwk")
+        primary = _metric("Economy", econ_a, econ_b, nd=2)
+        other_phases = self._scope(self.bowl[self.bowl.bowler_id == pid], p, phase=False)
+        own = _Cmp(mine, other_phases[other_phases.phase != ph], "brun", ["order_bracket", "season"])
         return self._result(
             {"player": self._name(pid), "player_id": pid, "phase": ph, "bowling_type": None, "ground": p["ground"],
-             "innings": p["innings"]},
-            p["hypothesis"], verdict, conf, headline, expl, _metric("Economy", econ_a, econ_b, nd=2),
+             "innings": p["innings"], "role": "bowling"},
+            p["hypothesis"], verdict, conf, headline, expl, primary,
             [_metric("Balls per Wicket", 1 / w.a if w.a > 0 else None, 1 / w.b if w.b > 0 else None),
              _metric("Dot Ball %", 100 * dot.a, 100 * dot.b, "%"),
              {"label": "Rank", "actual": rank, "baseline": len(agg), "delta": None, "unit": ""}],
-            self._stat_block(c.n, "balls", c.z, c.p, c.a, c.se_a, 6), chart, "Era-adjusted Economy")
+            self._comparison_stats(c, 6), chart, rank_label,
+            comparator_label="Matched IPL peers", context_breakdown=context, comparison_lenses=[
+                self._lens("Matched IPL peers", primary, self._bpd(w, True), c,
+                           f"Peers matched by {matched}.", True),
+            ] + ([self._lens("Own record in other phases", _metric("Economy", 6 * own.a, 6 * own.b, nd=2),
+                             None, own, "Economy can change with the stage of the innings.", False)] if ph else []))
 
     def _innings_split(self, p: dict) -> dict:
         pid = p["players"][0]
@@ -1553,10 +2568,12 @@ class ClaimVerifier:
         # as true of a batter. So those words alone do not make an all-rounder a bowler here; it takes a
         # bowling word of its own ("economy", "his bowling") or a record that is mostly bowling.
         own_words = re.sub(r"\b(defend\w*|(bowl|field)\w* (first|second))\b", " ", p["text"])
-        if self._is_bowler(pid, {**p, "bowler_words": bool(BOWLER_WORDS.search(own_words))}):
+        if self._is_bowler(pid, {**p, "text": own_words, "bowler_words": bool(BOWLER_WORDS.search(own_words))}):
             return self._bowler_innings_split(self._as_bowler(p))
         want_inn = p["innings"]
-        mine = self._scope(self.bat[self.bat.batter_id == pid], p, innings=False)
+        scope = self._scope(self.bat, p, innings=False)
+        mine = scope[scope.batter_id == pid]
+        peers = scope[(scope.batter_id != pid) & (scope.innings == want_inn)]
         per = mine.groupby(["match_id", "innings"], observed=True).agg(runs=("rpb", "sum"), balls=("rpb", "size"),
                                                          out=("out", "sum")).reset_index()
         a = per[per.innings == want_inn]
@@ -1601,14 +2618,29 @@ class ClaimVerifier:
             {"label": "Chasing", "value": _r(per[per.innings == 2].runs.mean()), "baseline": _r(per.runs.mean()),
              "sample": int((per.innings == 2).sum()), "highlight": want_inn == 2},
         ]
+        balls = mine[mine.innings == want_inn]
+        peer = _Cmp(balls, peers, "rpb", BAT_PEER_STRATA)
+        context = self._context("Scoring by phase", f"Peers {lab}, matched by phase, batting position and season.",
+                                ((ph, g, peers[peers.phase == ph]) for ph, g in balls.groupby("phase", observed=True)),
+                                ["order_bracket", "season"], out="out")
+        comparator = f"Own record {other}"
+        primary = _metric("Runs per Innings", c.a, c.b)
         return self._result(
             {"player": self._name(pid), "player_id": pid, "innings": want_inn, "bowling_type": None,
              "ground": p["ground"]},
-            p["hypothesis"], verdict, conf, headline, expl, _metric("Runs per Innings", c.a, c.b),
+            p["hypothesis"], verdict, conf, headline, expl, primary,
             [_metric("Strike Rate", sr_a, sr_b), _metric("Average", avg_a, avg_b),
              _metric("Team Win %", 100 * won.get(want_inn, float("nan")),
                      100 * won.get(3 - want_inn, float("nan")), "%")],
-            self._stat_block(c.n, "innings", c.z, c.p, c.a, c.se_a), chart, "Runs per Innings")
+            self._comparison_stats(c, unit="innings"), chart, "Runs per Innings",
+            comparator_label=comparator, context_breakdown=context,
+            comparison_lenses=[
+                self._lens(comparator, primary, _metric("Batting average", avg_a, avg_b), c,
+                           "The verdict compares this batter’s runs per innings in the two innings.", True, "innings"),
+                self._lens("Matched IPL peers", _metric("Strike Rate", 100 * peer.a, 100 * peer.b),
+                           self._bpd(_Cmp(balls, peers, "out", BAT_PEER_STRATA)), peer,
+                           f"Other batters {lab} in the same phase, batting position and season.", False),
+            ])
 
     def _bowler_innings_split(self, p: dict) -> dict:
         """A bowler's economy in one innings of the match against his own in the other.
@@ -1636,24 +2668,254 @@ class ClaimVerifier:
         expl = (f"Over {c.n} balls {lab}, {name} concedes {6 * c.a:.2f} runs an over"
                 + (f" and takes a wicket every {1 / w.a:.0f} balls" if w.a > 0 else "")
                 + f". His balls {other} cost {6 * b.brun.mean():.2f} an over as bowled, and {6 * c.b:.2f} once they "
-                f"are weighted to the same seasons and phases of the innings, which is the fair comparison "
+                f"are weighted to the same seasons and phases of the innings "
                 f"(z = {c.z:.2f}, {self._fmt_p(c.p)}). All other bowlers together concede {lg_a:.2f} {lab} and "
                 f"{lg_b:.2f} {other}.")
         own = 6 * mine.brun.mean()
         chart = [{"label": self._BOWLING_INNINGS[i].capitalize(), "value": _r(6 * mine[mine.innings == i].brun.mean(), 2),
                   "baseline": _r(own, 2), "sample": int((mine.innings == i).sum()), "highlight": i == inn}
                  for i in (1, 2)]
+        peers = rest[rest.innings == inn]
+        peer = _Cmp(a, peers, "brun", BAT_PEER_STRATA)
+        context = self._context("Economy by phase", f"Peers {lab}, matched by phase, opposing batting position and season.",
+                                ((ph, g, peers[peers.phase == ph]) for ph, g in a.groupby("phase", observed=True)),
+                                ["order_bracket", "season"], "brun", "bwk")
+        comparator = f"Own record {other}"
+        primary = _metric("Economy", 6 * c.a, 6 * c.b, nd=2)
         return self._result(
             {"player": self._name(pid), "player_id": pid, "innings": inn, "bowling_type": None, "ground": p["ground"]},
-            p["hypothesis"], verdict, conf, headline, expl, _metric("Economy", 6 * c.a, 6 * c.b, nd=2),
+            p["hypothesis"], verdict, conf, headline, expl, primary,
             [_metric("Balls per Wicket", 1 / w.a if w.a > 0 else None, 1 / w.b if w.b > 0 else None),
              _metric("League Economy", lg_a, lg_b, nd=2)],
-            self._stat_block(c.n, "balls", c.z, c.p, c.a, c.se_a, 6), chart, "Economy (runs per over)")
+            self._comparison_stats(c, 6), chart, "Economy (runs per over)",
+            comparator_label=comparator, context_breakdown=context,
+            comparison_lenses=[
+                self._lens(comparator, primary, self._bpd(w, True), c,
+                           "The verdict compares this bowler’s economy in the two innings.", True),
+                self._lens("Matched IPL peers", _metric("Economy", 6 * peer.a, 6 * peer.b, nd=2),
+                           self._bpd(_Cmp(a, peers, "bwk", BAT_PEER_STRATA), True), peer,
+                           f"Other bowlers {lab} in the same phase, opposing batting position and season.", False),
+            ])
+
+    def _archive_player_comparison(self, p: dict, min_balls: int | None) -> dict:
+        from .leaderboard_qa import METRICS
+
+        ids = p["players"][:2]
+        names = [self._short(pid) for pid in ids]
+        key = p["comparison_metric"]
+        metric = METRICS[key]
+        label = {"bowling_avg": "Bowling Average", "bowling_sr": "Bowling SR", "strike_rate": "Strike Rate"}.get(key, metric.label)
+        bowling = key in _H2H_BOWLING
+        cte, params = self._player_metric_observations(p, key)
+        stage = self._stat_stage(p)
+        entities = {"player": names[0], "player_id": ids[0], "opponent": names[1], "opponent_player_id": ids[1],
+                    "role": "bowling" if bowling else "batting", "ground": p["ground"],
+                    "bowling_type": next(iter(p["bowling"]), None), "stage": stage, "playoffs": bool(stage),
+                    "delivery_innings": self._as_bowler(p)["innings"] if bowling else p["innings"]}
+        want = p["comparison_want"]
+        if metric.count:
+            with connect(self.db_path) as con:
+                rows = con.execute(f"""
+                    {cte}
+                    SELECT id, sum({metric.sql}) AS total, count(DISTINCT match_id) AS matches
+                    FROM observations WHERE id IN (SELECT unnest(?)) GROUP BY id
+                """, [*params, ids]).fetchall()
+            totals = {pid: (int(total), matches) for pid, total, matches in rows}
+            (a, a_matches), (b, b_matches) = [totals.get(pid, (0, 0)) for pid in ids]
+            verdict = "SMALL SAMPLE" if not rows else "ANSWER" if not want else (
+                "CONFIRMED" if (a - b) * want > 0 else "BUSTED"
+            )
+            line = f"{names[0]} vs {names[1]}: {a:,} vs {b:,} {label.lower()}."
+            explanation = (f"These are recorded IPL totals in the selected scope, across "
+                           f"{a_matches:,} matches for {names[0]} and {b_matches:,} for {names[1]}.")
+            chart = [{"label": name, "value": total, "baseline": None, "sample": matches, "highlight": i == 0}
+                     for i, (name, (total, matches)) in enumerate(zip(names, ((a, a_matches), (b, b_matches))))]
+            stats = self._stat_block(min(a_matches, b_matches), "matches", None, None, None, None)
+            return self._result(entities, p["hypothesis"], verdict, "High" if rows else "Low", line, explanation,
+                                _metric(label, a, b, unit=f" {metric.unit}", nd=0), [], stats, chart, label,
+                                verdict_line=line, comparator_label=names[1])
+
+        numerator, denominator, factor = {
+            "bowling_avg": ("runs", "outs", 1), "bowling_sr": ("balls", "outs", 1),
+            "strike_rate": ("runs", "balls", 100), "economy": ("runs", "balls", 6),
+        }[key]
+        with connect(self.db_path) as con:
+            rows = con.execute(f"""
+                {cte}
+                SELECT id, match_id, sum(runs) AS runs, sum(balls) AS balls, sum(outs) AS outs
+                FROM observations WHERE id IN (SELECT unnest(?)) GROUP BY id, match_id
+            """, [*params, ids]).df()
+        rows["mcode"] = pd.factorize(rows.match_id)[0]
+        groups = [rows[rows.id.eq(pid)] for pid in ids]
+        balls = [int(group.balls.sum()) for group in groups]
+        exposures = [int(group[denominator].sum()) for group in groups]
+        rates = [float(factor * group[numerator].sum() / count) if count else None
+                 for group, count in zip(groups, exposures)]
+        size = min(balls)
+        delta = se = z = pv = None
+        matches = 0
+        verdict, confidence = "SMALL SAMPLE", "Low"
+        if size >= (min_balls or MIN_H2H_BALLS) and min(exposures) and min(map(len, groups)) >= 2:
+            delta = rates[0] - rates[1]
+            se, matches = _match_se([
+                (group.mcode.to_numpy(), sign * (factor * group[numerator] - rate * group[denominator]).to_numpy() / count)
+                for group, rate, count, sign in zip(groups, rates, exposures, (1, -1))
+            ])
+            z = delta / se if se > 1e-12 else 0.0
+            pv = _t_to_p(z, matches)
+            # Judge the recorded IPL rates. The match-clustered check describes how stable the gap is.
+            if not want:
+                verdict, confidence = "ANSWER", "High"
+            elif abs(delta) < EFFECT_FLOOR * max(*rates, 0.01):
+                verdict = "UNPROVEN"
+            else:
+                verdict = "CONFIRMED" if delta * want > 0 else "BUSTED"
+                confidence = "High" if pv < 0.01 else "Medium" if pv < 0.05 else "Low"
+        values = [f"{rate:.2f}" if rate is not None else "unavailable" for rate in rates]
+        unit = f" {metric.unit}" if metric.unit else ""
+        reading = f"{label if key == 'bowling_sr' else label.lower()} ({metric.unit})" if denominator == "outs" else (
+            metric.unit or label.lower()
+        )
+        line = f"{names[0]} vs {names[1]}: {values[0]} vs {values[1]} {reading}."
+        definition = {
+            "bowling_avg": "Bowling average divides runs charged to the bowler by bowler-credited wickets.",
+            "bowling_sr": "Bowling SR divides legal balls by bowler-credited wickets.",
+            "economy": "Economy is runs charged to the bowler per six legal balls.",
+            "strike_rate": "Strike rate is runs scored per 100 balls faced.",
+        }[key]
+        explanation = (f"{definition} The two IPL records cover {balls[0]:,} and {balls[1]:,} balls. "
+                       "The verdict compares the recorded rates, with gaps below 5% treated as inconclusive. "
+                       "Confidence reflects uncertainty across matches.")
+        chart = [{"label": name, "value": _r(rate, 2), "baseline": None, "sample": n, "highlight": i == 0}
+                 for i, (name, rate, n) in enumerate(zip(names, rates, balls))]
+        stats = self._stat_block(size, "balls", z, pv, delta, se)
+        stats.update(comparison_matches=matches, interval_target="gap")
+        return self._result(entities, p["hypothesis"], verdict, confidence, line, explanation,
+                            _metric(label, *rates, unit=unit, nd=2), [], stats, chart, label,
+                            verdict_line=line, comparator_label=names[1])
+
+    def _player_comparison(self, p: dict, min_balls: int | None = None) -> dict:
+        metric = p["comparison_metric"]
+        if metric not in {"adjusted_economy", "adjusted_strike_rate", "clutch"}:
+            return self._archive_player_comparison(p, min_balls)
+        ids = p["players"][:2]
+        names = [self._short(pid) for pid in ids]
+        wpa = metric == "clutch"
+        bowler = metric == "adjusted_economy" or (wpa and all(self._is_bowler(pid, p) for pid in ids))
+        role = "bowling" if bowler else "batting"
+        style = next(iter(p["bowling"]), None)
+        stage = ("Final" if FINAL_WORD.search(p["text"]) and not OTHER_PLAYOFF_WORDS.search(p["text"])
+                 else "Playoffs" if PLAYOFF_WORDS.search(p["text"]) else None)
+        scope = self._as_bowler(p) if bowler else p
+        if wpa:
+            mp = self._impact_model().t["impact_match_performances"]
+            frame = self._season_filter(mp[mp.role == role], p)
+            if p["ground"]:
+                frame = frame[frame.venue_canonical == p["ground"]]
+            if scope["innings"]:
+                column = "innings1_team" if (scope["innings"] == 1) != bowler else "innings2_team"
+                frame = frame[frame.team.eq(frame.match_id.map(self.matches.set_index("match_id")[column]))]
+            frame = frame.assign(
+                mcode=pd.factorize(frame.match_id)[0],
+                stage=frame.match_id.map(self.stages.set_index("match_id")["stage"]).fillna("League"),
+            )
+            key, value, label, unit, scale = "player_id", "clutch_wpa", "Clutch WPA / match", " pp", 100
+            strata = ["season"]
+        else:
+            frame = self._scope(self.bowl if bowler else self.bat, scope)
+            if style:
+                frame = frame[self._bowl_mask(frame, style)]
+            if p["hand"]:
+                frame = frame[frame.batter_hand == p["hand"]]
+            if bowler:
+                key, value, label, unit, scale = "bowler_id", "brun", "Economy", " rpo", 6
+            else:
+                key, value, label, unit, scale = "batter_id", "rpb", "Strike Rate", "", 100
+            strata = ["season", "phase"]
+        if stage:
+            frame = frame[frame.stage.eq("Final") if stage == "Final" else frame.stage.ne("League")]
+
+        groups = [frame[frame[key].eq(pid)] for pid in ids]
+        peers = frame[~frame[key].isin(ids)]
+        readings = [_Cmp(group, peers, value, strata, keep_influence=True) for group in groups]
+        first, second = readings
+        parts = first.influence + [(codes, -pull) for codes, pull in second.influence]
+        se, matches = _match_se(parts)
+        par = np.mean([first.b, second.b])
+        adjusted = [par + reading.a - reading.b for reading in readings]
+        delta = (first.a - first.b) - (second.a - second.b)
+        z = delta / se if np.isfinite(delta) and np.isfinite(se) and se > 1e-12 else 0.0
+        pv = _t_to_p(z, matches) if z else 1.0
+        want = p["comparison_want"]
+        n = min(first.n, second.n)
+        sample_unit = "matches" if wpa else "balls"
+        minimum = 12 if wpa else (min_balls or MIN_H2H_BALLS)
+        relative = delta / max(abs(par), 0.01) if np.isfinite(delta) else 0.0
+        verdict, confidence = self._decide(n, minimum, relative, pv, want, units=matches)
+        if want == 0 and n >= minimum:
+            verdict, confidence = ("ANSWER", "High")
+        if min(reading.units for reading in readings) < 2:
+            verdict, confidence = "SMALL SAMPLE", "Low"
+
+        secondary = []
+        player_secondary = [None, None]
+        if not wpa:
+            hazard = "bwk" if bowler else "bout" if style else "out"
+            counts = [_Cmp(group, peers, hazard, strata) for group in groups]
+            secondary_label = "Balls per wicket" if bowler else "Balls per dismissal"
+            bpd = lambda rate: 1 / rate if rate > 0 else None
+            secondary.append(_metric(secondary_label, *(bpd(count.a) for count in counts)))
+            player_secondary = [_metric(secondary_label, bpd(count.a), bpd(count.b)) for count in counts]
+            if not bowler:
+                secondary.append(_metric("Average", *(reading.a / count.a if count.a > 0 else None
+                                                       for reading, count in zip(readings, counts))))
+        primary = _metric(f"Adjusted {label}", *(scale * rate for rate in adjusted), unit=unit, nd=2)
+        charts = [{"label": name, "value": _r(scale * rate, 2), "baseline": _r(scale * par, 2),
+                   "sample": reading.n, "highlight": index == 0}
+                  for index, (name, rate, reading) in enumerate(zip(names, adjusted, readings))]
+        charts.append({"label": "Matched peer par", "value": _r(scale * par, 2),
+                       "sample": len(peers), "highlight": False})
+        lenses = [self._lens(name, _metric(label, scale * reading.a, scale * reading.b, unit, 2),
+                             extra, reading, "Observed rate vs matched IPL peers.", False, sample_unit)
+                  for name, reading, extra in zip(names, readings, player_secondary)]
+        comparison = " vs ".join(names)
+        headline = (f"{comparison}: {primary['actual']:.2f} vs {primary['baseline']:.2f} adjusted {label.lower()}."
+                    if np.isfinite(delta) else f"{comparison}: too few comparable {sample_unit}.")
+        matched = "season" if wpa else "season and phase"
+        explanation = (f"Adjusted rates put both players on a common par using other IPL players matched by {matched}. "
+                       f"The verdict tests the gap between {names[0]} and {names[1]} with uncertainty clustered by match. "
+                       f"The comparison covers {first.n:,} and {second.n:,} {sample_unit}, respectively.")
+        years = p["seasons"]
+        period = None
+        if years:
+            lo, hi = years
+            period = str(lo) if lo == hi else f"{lo}–{hi}" if lo and hi != 10_000 else f"since {lo}" if lo else f"through {hi}"
+        split = [p["phase"], style, p["ground"], stage, period]
+        if scope["innings"]:
+            split.append(f"innings {scope['innings']}")
+        if any(split):
+            explanation += f" The selected split is {' · '.join(filter(None, split))}."
+        stats = self._stat_block(n, sample_unit, z, pv, delta, se, scale)
+        stats["comparison_matches"] = matches
+        stats["interval_target"] = "gap"
+        entities = {"player": self._name(ids[0]), "player_id": ids[0], "opponent": self._name(ids[1]),
+                    "opponent_player_id": ids[1], "role": role, "ground": p["ground"], "bowling_type": style,
+                    "stage": stage, "playoffs": bool(stage)}
+        if scope["innings"]:
+            entities["delivery_innings"] = scope["innings"]
+        return self._result(entities, p["hypothesis"], verdict, confidence, headline, explanation, primary,
+                            secondary, stats, charts, f"Adjusted {label}", comparator_label=names[1],
+                            comparison_lenses=lenses)
 
     def _batter_vs_bowler(self, p: dict) -> dict:
         a_id, b_id = p["players"][:2]
         # honour any phase / ground / innings the claim names ("...at the death", "...at Wankhede")
         bb = self._scope(self.bat, p)
+        if p["bowling"]:
+            bb = bb[self._bowl_mask(bb, p["bowling"][0])]
+        if PLAYOFF_WORDS.search(p["text"]):
+            finals = FINAL_WORD.search(p["text"]) and not OTHER_PLAYOFF_WORDS.search(p["text"])
+            bb = bb[bb.stage.eq("Final") if finals else bb.playoff]
         ab = bb[(bb.batter_id == a_id) & (bb.bowler_id == b_id)]
         ba = bb[(bb.batter_id == b_id) & (bb.bowler_id == a_id)]
         batter, bowler, h = (a_id, b_id, ab) if len(ab) >= len(ba) else (b_id, a_id, ba)
@@ -1673,7 +2935,7 @@ class ClaimVerifier:
         bn, wn = self._short(batter), self._short(bowler)
         outs = int(h.bout.sum())
         headline = (f"{verdict.title() if verdict != 'SMALL SAMPLE' else 'Small sample'}: {bn} strikes at "
-                    f"{100 * c.a:.1f} against {wn} with {outs} dismissals in {c.n} balls, vs {100 * c.b:.1f} against "
+                    f"{100 * c.a:.1f} against {wn} with {outs} dismissal{'s' if outs != 1 else ''} in {c.n} balls, vs {100 * c.b:.1f} against "
                     f"other {btype.lower()} bowlers.")
         expl = (f"Head to head, {wn} has bowled {c.n} balls to {bn}, conceding {int(h.rpb.sum())} runs and taking his "
                 f"wicket {outs} times (one every {c.n / outs:.0f} balls). " if outs else
@@ -1687,11 +2949,11 @@ class ClaimVerifier:
                           "sample": int(len(g)), "highlight": bool(g.bout.sum() > 0)})
         return self._result(
             {"player": self._name(batter), "player_id": batter, "bowler": self._name(bowler), "bowler_id": bowler,
-             "bowling_type": btype, "ground": None},
+             "bowling_type": btype, "ground": p["ground"]},
             p["hypothesis"], verdict, conf, headline, expl, *self._h2h_metrics(about_outs, c, c_out, outs, h, pool),
             self._stat_block(c.n, "balls", *((c_out.z, c_out.p, c_out.a, c_out.se_a, 100) if about_outs else
                                              (c.z, c.p, c.a, c.se_a, 100))),
-            chart, "Strike Rate by Season")
+            chart, "Strike Rate by Season", comparator_label=f"Own record vs other {btype.lower()} bowlers")
 
     @staticmethod
     def _h2h_metrics(about_outs, c, c_out, outs, h, pool):
@@ -1705,9 +2967,7 @@ class ClaimVerifier:
     def _ground_matches(self, p: dict) -> pd.DataFrame:
         m = self.matches
         m = m[m.winner.notna() & (m.result_type != "tie") & m.innings2_team.notna() & ~m.is_super_over.fillna(False)]
-        if p["seasons"]:
-            lo, hi = p["seasons"]
-            m = m[(m.season >= lo) & (m.season <= hi)]
+        m = self._season_filter(m, p)
         m = m.copy()
         m["chase_won"] = (m.winner == m.innings2_team).astype(float)
         m["toss_won"] = (m.winner == m.toss_winner).astype(float)
@@ -1759,7 +3019,8 @@ class ClaimVerifier:
                      100 * (here.toss_decision == "field").mean(), 100 * (rest.toss_decision == "field").mean(), "%"),
              _metric("Chase Win % vs 50/50", 100 * rate, 50.0, "%")],
             {"sample_size": n, "sample_unit": "matches", "p_value": _r(pv, 4), "z_score": _r(z, 2),
-             "ci_low": _r(100 * ci_low), "ci_high": _r(100 * ci_high)}, chart, "Chase Win %")
+             "ci_low": _r(100 * ci_low), "ci_high": _r(100 * ci_high)}, chart, "Chase Win %",
+            comparator_label="Other grounds in the same seasons")
 
     def _ground_scoring(self, p: dict) -> dict:
         """Is this a high- or low-scoring ground? The unit is the match, not the ball.
@@ -1813,7 +3074,8 @@ class ClaimVerifier:
              _metric("200+ first innings %", 100 * c_big.a, 100 * c_big.b, "%"),
              _metric("Boundary %", 100 * c_bnd.a, 100 * c_bnd.b, "%"),
              _metric("Sixes per 100 balls", 100 * c_six.a, 100 * c_six.b)],
-            self._stat_block(c.n, "matches", c.z, c.p, c.a, c.se_a), chart, "Runs per Over")
+            self._comparison_stats(c, unit="matches"), chart, "Runs per Over",
+            comparator_label="Other grounds in the same seasons")
 
     def _ground_toss(self, p: dict) -> dict:
         g = p["ground"]
@@ -1845,7 +3107,8 @@ class ClaimVerifier:
              _metric("Chose to field %", 100 * len(field) / max(n, 1), 100 * (rest.toss_decision == "field").mean(), "%"),
              _metric("Chase Win %", 100 * here.chase_won.mean(), 100 * rest.chase_won.mean(), "%")],
             {"sample_size": n, "sample_unit": "matches", "p_value": _r(pv, 4), "z_score": _r(z, 2),
-             "ci_low": _r(100 * ci_low), "ci_high": _r(100 * ci_high)}, chart, "Toss Winner Win %")
+             "ci_low": _r(100 * ci_low), "ci_high": _r(100 * ci_high)}, chart, "Toss Winner Win %",
+            comparator_label="50% win rate")
 
     @staticmethod
     def _style_shift(groups: dict[str, pd.DataFrame], val: str) -> tuple[float, float, dict[str, float], int]:
@@ -1900,13 +3163,12 @@ class ClaimVerifier:
             fav = p["bowling"][0]
         else:
             fav = "Spin" if re.search(r"\b(spin|turn|turner|spinners?|slow)\w*", t) else "Pace"
-        fav_cat = fav if fav in ("Pace", "Spin") else CATEGORY_OF[fav]
-        scope = self._scope(self.bowl, p, ground=False, phase=True)
+        scope = self._scope(self.bowl, p, ground=False, phase=True, matchup_style=False)
         scope = scope[scope.bowling_category.isin(["Pace", "Spin"])]
         here, rest = scope[scope.venue_canonical == g], scope[scope.venue_canonical != g]
         rest = rest[rest.season.isin(here.season.unique())]
         f_mask = lambda df: self._bowl_mask(df, fav)
-        o_mask = lambda df: df.bowling_category != fav_cat if fav in ("Pace", "Spin") else ~self._bowl_mask(df, fav)
+        o_mask = lambda df: ~self._bowl_mask(df, fav) & df.bowling_category.isin(("Pace", "Spin"))
         fh, oh = here[f_mask(here)], here[o_mask(here)]
         fr, orr = rest[f_mask(rest)], rest[o_mask(rest)]
         groups = {"fh": fh, "oh": oh, "fr": fr, "or": orr}
@@ -1924,13 +3186,20 @@ class ClaimVerifier:
         # wickets are the other half of "favours": the same like-for-like shift, in wickets per ball
         wk, _, wk_like, _, wk_z, wk_p = shift("bwk")
         wk_rel = wk / max(wk_like["fr"], 1e-9) if np.isfinite(wk) else 0.0
-        verdict, conf = self._decide(n_used, 300, rel, pv, want, sec=[(wk_rel, wk_p, want)], units=units)
+        # A "paradise" promises a substantial ground effect. The ordinary
+        # "favours spin" claim still uses the standard effect-size threshold.
+        floor = 0.10 if re.search(r"\bparadise\b", t) else EFFECT_FLOOR
+        verdict, conf = self._decide(n_used, 300, rel, pv, want, sec=[(wk_rel, wk_p, want)], floor=floor, units=units)
         gname = g.split(",")[0]
         lab = self._bowl_label(fav)
         share_here = len(fh) / max(len(here), 1)
         share_rest = len(fr) / max(len(rest), 1)
         econ = lambda x: 6 * x.brun.sum() / max(len(x), 1)
         gap_here, gap_rest = 6 * (like["fh"] - like["oh"]), 6 * (like["fr"] - like["or"])
+        modest_edge = (verdict == "BUSTED" and floor > EFFECT_FLOOR and want > 0 and
+                       0 < rel < floor and econ(fh) < econ(oh))
+        if modest_edge:
+            verdict, conf = "PARTIALLY TRUE", "Low"
         # the 95% range of the shift, off the same curve as its p-value, so it leaves out zero exactly
         # when p < 0.05
         half = 6 * float(student_t.isf(0.025, units - 1)) * se if units >= 2 and np.isfinite(se) else float("nan")
@@ -1938,6 +3207,10 @@ class ClaimVerifier:
             headline = (f"{verdict.title() if verdict != 'SMALL SAMPLE' else 'Small sample'}: like for like, {lab} "
                         f"goes for {6 * like['fh']:.2f} an over at {gname} vs {6 * like['oh']:.2f} for other styles "
                         f"(a gap of {gap_here:+.2f}); elsewhere the gap is {gap_rest:+.2f}.")
+            if modest_edge:
+                headline = (f"{self._vword(verdict)}: {lab.capitalize()} is cheaper than other styles at {gname} "
+                            f"({econ(fh):.2f} vs {econ(oh):.2f} runs per over), but its extra edge over other grounds "
+                            f"is just {abs(6 * did):.2f} runs per over after matching season and phase.")
             expl = (f"Compared inside the same season and phase of the innings, {lab} concedes {6 * like['fh']:.2f} "
                     f"runs an over at {gname} and the other styles {6 * like['oh']:.2f} (a gap of {gap_here:+.2f}); "
                     f"at other grounds in the same seasons the gap is {gap_rest:+.2f}, so the ground shifts it by "
@@ -1954,12 +3227,15 @@ class ClaimVerifier:
             headline = f"Small sample: too few balls of {lab} and of other styles at {gname} to compare."
             expl = (f"{lab.capitalize()} and the other styles have not both bowled in the same season and phase of "
                     f"the innings at {gname} and elsewhere, so there is nothing to compare like for like.")
+        if modest_edge or (verdict == "BUSTED" and floor > EFFECT_FLOOR and want * rel >= 0):
+            expl += (f" Calling it a paradise implies an economy edge of at least {floor:.0%}. "
+                     "The matched comparison rules out an edge that large.")
         chart = []
         for bt in BOWLING_TYPES:
             gh, gr = here[here.bowling_type == bt], rest[rest.bowling_type == bt]
             if len(gh) >= 60:
                 chart.append({"label": bt, "value": _r(econ(gh), 2), "baseline": _r(econ(gr), 2),
-                              "sample": int(len(gh)), "highlight": bool(bt == fav or CATEGORY_OF[bt] == fav)})
+                              "sample": int(len(gh)), "highlight": self._includes_bowling_type(fav, bt)})
         cap = lab.capitalize()
         return self._result(
             {"player": None, "ground": g, "bowling_type": fav},
@@ -1976,38 +3252,42 @@ class ClaimVerifier:
              _metric(f"{cap} share of balls", 100 * share_here, 100 * share_rest, "%")],
             {"sample_size": n_used, "sample_unit": "balls", "p_value": _r(pv, 4), "z_score": _r(z, 2),
              "ci_low": _r(6 * did - half, 2), "ci_high": _r(6 * did + half, 2)},
-            chart, "Economy (runs per over)")
+            chart, "Economy (runs per over)", comparator_label="No shift in the economy gap")
 
     def _hand_vs_type(self, p: dict) -> dict:
         hand = p["hand"]
-        b = p["bowling"][0]
+        b = next(iter(p["bowling"]), None)
         other_hand = "Right-hand" if hand == "Left-hand" else "Left-hand"
-        scope = self._scope(self.bat, p)
+        scope = self._scope(self.bat, p, matchup_style=False)
         scope = scope[scope.bowling_type.isin(BOWLING_TYPES)]
-        tgt = scope[(scope.batter_hand == hand) & self._bowl_mask(scope, b)]
-        base = scope[(scope.batter_hand == other_hand) & self._bowl_mask(scope, b)]
-        c = _Cmp(tgt, base, "rpb", ["phase", "season"])
-        secs, c_out = self._bat_secondaries(tgt, base, ["phase", "season"], out="bout")
+        scoped = scope[self._bowl_mask(scope, b)] if b else scope
+        tgt = scoped[scoped.batter_hand == hand]
+        base = scoped[scoped.batter_hand == other_hand]
+        c = _Cmp(tgt, base, "rpb", BAT_PEER_STRATA)
+        secs, c_out = self._bat_secondaries(tgt, base, BAT_PEER_STRATA, out="bout", scoring=c)
         want = self._want(p)
         verdict, conf = self._decide(c.n, 500, c.rel, c.p, want, sec=[(c_out.rel, c_out.p, -want)], units=c.units)
-        hl, lab = hand.lower().replace("-hand", "-handers"), self._bowl_label(b)
+        hl, lab = hand.lower().replace("-hand", "-handers"), self._bowling_matchup(p, b)
         ohl = other_hand.lower().replace("-hand", "-handers")
         headline = (f"{verdict.title() if verdict != 'SMALL SAMPLE' else 'Small sample'}: {hl} strike at "
-                    f"{100 * c.a:.1f} against {lab} vs {100 * c.b:.1f} for {ohl} in the same phases and seasons.")
+                f"{100 * c.a:.1f} against {lab} vs {100 * c.b:.1f} for {ohl} matched by phase, position and season.")
         expl = (f"Over {c.n:,} balls of {lab} to {hl}, the strike rate is {100 * c.a:.1f} with a dismissal every "
-                f"{1 / c_out.a:.0f} balls; {ohl} facing the same style in matched phases and seasons strike at "
-                f"{100 * c.b:.1f} and fall every {1 / c_out.b:.0f} balls (z = {c.z:.2f}, {self._fmt_p(c.p)}).")
+                f"{1 / c_out.a if c_out.a > 0 else float('nan'):.0f} balls. "
+                f"{ohl.capitalize()} facing the same style in matching phases, batting positions and seasons "
+                f"strike at {100 * c.b:.1f}.")
         chart = []
         for bt in BOWLING_TYPES:
             a_ = scope[(scope.batter_hand == hand) & (scope.bowling_type == bt)]
             o_ = scope[(scope.batter_hand == other_hand) & (scope.bowling_type == bt)]
             if len(a_) >= 100:
-                chart.append({"label": bt, "value": _r(100 * a_.rpb.mean()), "baseline": _r(100 * o_.rpb.mean()),
-                              "sample": int(len(a_)), "highlight": bool(bt == b or CATEGORY_OF[bt] == b)})
+                split = _Cmp(a_, o_, "rpb", BAT_PEER_STRATA)
+                chart.append({"label": bt, "value": _r(100 * split.a), "baseline": _r(100 * split.b),
+                              "sample": split.n, "highlight": self._includes_bowling_type(b, bt)})
         return self._result(
             {"player": None, "batting_hand": hand, "bowling_type": b, "ground": p["ground"]},
             p["hypothesis"], verdict, conf, headline, expl, _metric("Strike Rate", 100 * c.a, 100 * c.b), secs,
-            self._stat_block(c.n, "balls", c.z, c.p, c.a, c.se_a, 100), chart, f"Strike Rate ({hl} vs {ohl})")
+            self._comparison_stats(c, 100), chart, f"Strike Rate ({hl} vs {ohl})",
+            comparator_label=f"Matched {ohl}")
 
     @staticmethod
     def _lr_want(p: dict, dots: bool) -> int:
@@ -2044,14 +3324,19 @@ class ClaimVerifier:
         want = self._lr_want(p, dots)
         b = p["bowling"][0] if p["bowling"] else None
         hands = ("Right-hand", "Left-hand")
-        scope = self._scope(self.bat, p)
+        scope = self._scope(self.bat, p, matchup_style=False)
         scope = scope[scope.bowling_type.isin(BOWLING_TYPES) & scope.batter_hand.isin(hands)
                       & scope.non_striker_hand.isin(hands)]
+        stage = None
+        if PLAYOFF_WORDS.search(t):
+            stage = "Final" if FINAL_WORD.search(t) and not OTHER_PLAYOFF_WORDS.search(t) else "Playoffs"
+            scope = scope[scope.stage.eq("Final") if stage == "Final" else scope.playoff]
         mixed = scope.batter_hand != scope.non_striker_hand
         allow = self._bowl_mask(scope, b) if b else pd.Series(True, index=scope.index)
         lr, same = scope[mixed & allow], scope[~mixed & allow]
-        strata = ["phase", "season", "batter_hand"] + ([] if b in BOWLING_TYPES else ["bowling_type"])
-        out = "bout" if b else "out"      # against a bowling style, a run-out says nothing about the bowling
+        strata = LEFT_RIGHT_STRATA
+        lab = self._bowling_matchup(p, b)
+        out = "bout" if lab else "out"
         c_sr, c_dot = _Cmp(lr, same, "rpb", strata), _Cmp(lr, same, "isdot", strata)
         c_bnd, c_out = _Cmp(lr, same, "bnd", strata), _Cmp(lr, same, out, strata)
         if dots:      # fewer dot balls is the batting side's gain
@@ -2062,11 +3347,10 @@ class ClaimVerifier:
         ll, rr = same[same.batter_hand == "Left-hand"], same[same.batter_hand == "Right-hand"]
         c_ll = _Cmp(ll, rr, "rpb", [s for s in strata if s != "batter_hand"])
 
-        lab = self._bowl_label(b) if b else None
         lo, hi = p["seasons"] or (None, None)
-        when = ("" if lo is None else f"in {lo}" if lo == hi else f"since {lo}" if hi >= 10_000
-                else f"before {hi + 1}" if lo == 0 else f"in {lo}-{hi}")
-        where = " ".join(x for x in [f"against {lab}" if b else "",
+        when = ("" if not p["seasons"] else f"in {lo}" if lo == hi else f"since {lo}" if hi >= 10_000
+                else f"through {hi}" if lo == 0 else f"in {lo}-{hi}")
+        where = " ".join(x for x in [f"against {lab}" if lab else "",
                                      f"in the {p['phase'].lower()} overs" if p["phase"] else "",
                                      f"at {p['ground'].split(',')[0]}" if p["ground"] else "",
                                      {1: "batting first", 2: "while chasing"}.get(p["innings"], ""), when] if x)
@@ -2089,7 +3373,7 @@ class ClaimVerifier:
                 f"{'dot-ball rate' if dots else 'strike rate'} gives z = {c.z:.2f}, {self._fmt_p(c.p)}, with "
                 f"matches as the independent unit. ")
         if c_out.a > 0 and c_out.b > 0:
-            expl += (f"A dismissal{' credited to the bowler' if b else ''} comes every {1 / c_out.a:.0f} balls "
+            expl += (f"A dismissal{' credited to the bowler' if lab else ''} comes every {1 / c_out.a:.0f} balls "
                      f"vs {1 / c_out.b:.0f}. ")
         if len(lr) and len(same):
             expl += (f"Matching on the striker's own hand matters: left-handers face {left_lr:.0f}% of left-right "
@@ -2104,8 +3388,9 @@ class ClaimVerifier:
 
         def bar(label: str, g_lr: pd.DataFrame, g_same: pd.DataFrame, highlight: bool) -> None:
             if len(g_lr) >= 100 and len(g_same) >= 100:
-                chart.append({"label": label, "value": _r(100 * g_lr[val].mean()),
-                              "baseline": _r(100 * g_same[val].mean()), "sample": int(len(g_lr)),
+                split = _Cmp(g_lr, g_same, val, strata)
+                chart.append({"label": label, "value": _r(100 * split.a),
+                              "baseline": _r(100 * split.b), "sample": split.n,
                               "highlight": bool(highlight)})
 
         if b and not p["phase"]:
@@ -2130,12 +3415,22 @@ class ClaimVerifier:
                     100 * same.rpb.mean() if len(same) else None),
             _metric("Same-hand split: Left-Left vs Right-Right Strike Rate", 100 * c_ll.a, 100 * c_ll.b),
         ]
+        context = self._context("Partnerships by bowling style", "Matches phase, season, striker hand and bowling style.",
+                                ((bt, a, same[same.bowling_type == bt])
+                                 for bt, a in lr.groupby("bowling_type", observed=True)), strata, val, out)
+        raw = _Cmp(lr, same, val, None)
         return self._result(
             {"player": None, "partnership": "Left-Right vs Same-Hand", "bowling_type": b, "ground": p["ground"],
-             "metric": label},
+             "metric": label, **({"stage": stage} if stage else {})},
             {1: "positive", -1: "negative", 0: "null"}[want], verdict, conf, headline, expl, primary, secs,
-            self._stat_block(c.n, "balls", c.z, c.p, c.a, c.se_a, 100), chart,
-            f"{label} (Left-Right vs Same-Hand pairs)")
+            self._comparison_stats(c, 100), chart,
+            f"{label} (Left-Right vs Same-Hand pairs)", comparator_label="Matched same-hand pairs",
+            context_breakdown=context, comparison_lenses=[
+                self._lens("Matched same-hand pairs", primary, None, c,
+                           "Same phase, season, striker hand and bowling style.", True),
+                self._lens("All same-hand pairs", _metric(label, 100 * raw.a, 100 * raw.b, primary["unit"]),
+                           None, raw, "The overall rates reflect which batter was on strike and what they faced.", False),
+            ])
 
     def _era_shift(self, p: dict) -> dict:
         t = p["text"]
@@ -2174,7 +3469,7 @@ class ClaimVerifier:
              _metric("Sixes per 100 balls", 100 * bn.six.mean(), 100 * bo.six.mean())],
             {"sample_size": len(new), "sample_unit": "balls", "p_value": _r(c.p, 4),
              "z_score": _r(c.z, 2), "ci_low": _r(rpo_new - 1.96 * se_rpo, 2), "ci_high": _r(rpo_new + 1.96 * se_rpo, 2)},
-            chart, "Runs per Over")
+            chart, "Runs per Over", comparator_label=f"IPL before {split}")
 
     def _impact_model(self):
         if self._impact is None:
@@ -2237,7 +3532,7 @@ class ClaimVerifier:
         mp = im.t["impact_match_performances"]
         mp = mp[mp.role == role]
         if lo is not None:
-            mp = mp[(mp.season >= lo) & (mp.season <= (hi or 10_000))]
+            mp = self._season_filter(mp, p)
         mine = mp[mp.player_id == pid]
         col = "clutch_wpa" if clutch else "wpa_added"
         n = len(mine)
@@ -2355,7 +3650,7 @@ class ClaimVerifier:
             {"sample_size": n, "sample_unit": "matches", "p_value": _r(pv, 4), "z_score": _r(z_own, 2),
              "ci_low": _r(val - 1.96 * se_tot, 2) if np.isfinite(se_tot) else None,
              "ci_high": _r(val + 1.96 * se_tot, 2) if np.isfinite(se_tot) else None},
-            chart, label)
+            chart, label, comparator_label="Average qualified player over the same number of matches")
 
     # ------------------------------------------------------------------ patterns 14-17
     @staticmethod
@@ -2392,7 +3687,7 @@ class ClaimVerifier:
         if not m:
             return None
         tail = t[m.end():]
-        found = [(_find(tail, nm), bt) for nm, bt in BOWLING_ALIASES if _find(tail, nm) >= 0]
+        found = [(match.start(), style) for match, style in bowling_mentions(tail)]
         return min(found)[1] if found else None
 
     def _team_frame(self, p: dict) -> pd.DataFrame:
@@ -2400,9 +3695,7 @@ class ClaimVerifier:
         m = self.matches
         m = m[m.winner.notna() & (m.result_type != "tie") & m.innings2_team.notna()
               & ~m.is_super_over.fillna(False).astype(bool)]
-        if p["seasons"]:
-            lo, hi = p["seasons"]
-            m = m[(m.season >= lo) & (m.season <= hi)]
+        m = self._season_filter(m, p)
         m = m.copy()
         stage = self.stages.set_index("match_id")["stage"] if len(self.stages) else pd.Series(dtype=object)
         m["stage"] = m.match_id.map(stage).fillna("League")
@@ -2461,6 +3754,36 @@ class ClaimVerifier:
         finals = bool(FINAL_WORD.search(t)) and not OTHER_PLAYOFF_WORDS.search(t)
         return self._player_playoffs(p, finals) if p["players"] else self._team_playoffs(p, finals)
 
+    def _playoff_batting_average(self, p, pid, po, league, finals):
+        stage = "Finals" if finals else "Playoffs"
+        style = p["matchup_style"]
+        dismissal = "bout" if style else "out"
+        outs = [int(frame[dismissal].sum()) for frame in (po, league)]
+        averages = [float(frame.rpb.sum()) / count if count else None for frame, count in zip((po, league), outs)]
+        strike_rates = [100 * frame.rpb.mean() if len(frame) else None for frame in (po, league)]
+        scope = stage.lower() + (f" against {style.lower()}" if style else "")
+        name = self._short(pid)
+        if averages[0] is not None:
+            headline = f"{name} averages {averages[0]:.2f} in the {scope} (SR {strike_rates[0]:.1f})."
+        elif len(po):
+            headline = f"{name} was never dismissed in the {scope} (SR {strike_rates[0]:.1f})."
+        else:
+            headline = f"{name} has no recorded batting deliveries in the {scope}."
+        explanation = (f"{name} scored {po.rpb.sum():,} runs from {len(po):,} balls with {outs[0]} "
+                       f"{'dismissal' if outs[0] == 1 else 'dismissals'}. "
+                       "Batting average divides runs by dismissals. The comparison uses league games from the same seasons.")
+        chart = [{"label": label, "value": _r(value, 2) if value is not None else None,
+                  "baseline": _r(averages[1], 2) if averages[1] is not None else None, "sample": len(frame),
+                  "highlight": i == 0}
+                 for i, (label, value, frame) in enumerate(zip((stage, "League stage"), averages, (po, league)))]
+        return self._result(
+            {"player": self._name(pid), "player_id": pid, "role": "batting", "stage": stage,
+             "bowling_type": style, "ground": p["ground"]},
+            "null", "ANSWER" if len(po) else "SMALL SAMPLE", "High" if len(po) else "Low", headline, explanation,
+            _metric("Batting average", *averages, nd=2), [_metric("Strike Rate", *strike_rates)],
+            None, chart, "Batting average", verdict_line=headline, comparator_label="Own league-stage record",
+        )
+
     def _player_playoffs(self, p: dict, finals: bool) -> dict:
         """A player's playoff (or final) balls against his own league-stage balls in the same seasons.
 
@@ -2474,12 +3797,15 @@ class ClaimVerifier:
         pid = p["players"][0]
         bowler = self._is_bowler(pid, p)
         q = self._as_bowler(p) if bowler else p
-        scope = self._scope(self.bowl if bowler else self.bat, q, ground=False)
+        average_requested = not bowler and p["batting_average"]
+        scope = self._scope(self.bowl if bowler else self.bat, q, ground=bool(average_requested))
         mine = scope[scope["bowler_id" if bowler else "batter_id"] == pid]
         is_po = (lambda f: f.stage == "Final") if finals else (lambda f: f.playoff)
         po = mine[is_po(mine)]
         lg = mine[~mine.playoff & mine.season.isin(po.season.unique())]
-        strata = ["season", "phase"]
+        if average_requested:
+            return self._playoff_batting_average(p, pid, po, lg, finals)
+        strata = BAT_PEER_STRATA
         val = "brun" if bowler else "rpb"
         c = _Cmp(po, lg, val, strata)
         want = self._cue_want(p, KO_UP, KO_DOWN)
@@ -2555,7 +3881,8 @@ class ClaimVerifier:
             {"player": self._name(pid), "player_id": pid, "role": "bowling" if bowler else "batting",
              "stage": "Final" if finals else "Playoffs", "team": None, "bowling_type": None, "ground": None},
             p["hypothesis"], verdict, conf, headline, expl, primary, secs,
-            self._stat_block(c.n, "balls", c.z, c.p, c.a, c.se_a, scale), chart, label)
+            self._comparison_stats(c, scale), chart, label,
+            comparator_label="Own league-stage record")
 
     def _team_playoffs(self, p: dict, finals: bool) -> dict:
         """A franchise's record in decided knockout matches (or finals): against a coin flip, and against
@@ -2609,9 +3936,47 @@ class ClaimVerifier:
                      100 * base if n else None, "%"),
              _metric("League-stage Win % (all seasons)", lg_rate, 50.0, "%"),
              {"label": "Finals won", "actual": titles, "baseline": played, "delta": None, "unit": ""}],
-            self._count_stats(n, z, pv, lo, hi), chart, "Win %")
+            self._count_stats(n, z, pv, lo, hi), chart, "Win %", comparator_label="50% win rate")
 
     # --- 15: franchises
+    def _team_venue_record(self, p: dict) -> dict:
+        team, location = p["teams"][0], p["team_location"]
+        home = location == "home"
+        rows = self._team_rows(self._team_frame(p), team)
+        at_home = rows.venue_canonical.isin(p["home_venues"])
+        rows = rows[at_home if home else rows.venue_canonical.notna() & ~at_home]
+        if p["ground"]:
+            rows = rows[rows.venue_canonical == p["ground"]]
+        if len(p["teams"]) >= 2:
+            rows = rows[rows.opp == p["teams"][1]]
+        if p["innings"]:
+            rows = rows[rows.chasing == (p["innings"] == 2)]
+        stage = self._stat_stage(p)
+        if stage:
+            rows = rows[rows.stage == "Final"] if stage == "final" else rows[rows.playoff]
+        n, wins = len(rows), int(rows.won.sum())
+        rate, z, pv, lo, hi, rel = self._rate_test(wins, n, 0.5)
+        want = -1 if re.search(r"\b(?:los(?:e[sd]?|ing|t|ses)|loss(?:es)?)\b", p["text"]) else self._want(p)
+        verdict, confidence = self._decide(n, MIN_TEAM_MATCHES, rel, pv, want, floor=0.10)
+        short = TEAM_SHORT.get(team, team)
+        venue = p["ground"] or (p["home_venues"][0] if home and len(p["home_venues"]) == 1 else None)
+        location_label = "at home" if home else "away"
+        where = f"{location_label} ({venue.split(',')[0]})" if venue else location_label
+        line = (f"{short} won {wins} of {n} decided matches {where} ({100 * rate:.1f}%), with {n - wins} losses."
+                if n else f"{short} have no decided IPL matches {where} in this scope.")
+        locations = ", ".join(ground.split(",")[0] for ground in p["home_venues"])
+        explanation = (f"{team}'s mapped home venues: {locations}. "
+                       + ("The record uses matches at these venues." if home else
+                          "The away record uses matches outside these venues, including neutral grounds."))
+        return self._result(
+            {"player": None, "team": team, "ground": venue, "team_location": location.title(), "stage": stage,
+             "opponent": p["teams"][1] if len(p["teams"]) >= 2 else None},
+            p["hypothesis"], verdict, confidence, line, explanation,
+            _metric("Win %", 100 * rate if n else None, 50, "%"),
+            [_metric("Wins", wins, None, nd=0), _metric("Losses", n - wins, None, nd=0)],
+            self._count_stats(n, z, pv, lo, hi), [], "Win %", verdict_line=line, comparator_label="50% win rate",
+        )
+
     def _franchise(self, p: dict) -> dict:
         if len(p["teams"]) >= 2:
             return self._team_h2h(p)
@@ -2676,7 +4041,7 @@ class ClaimVerifier:
              _metric(f"Win % since {latest - 2}", 100 * recent.won.mean() if len(recent) else None, 50.0, "%"),
              _metric("Playoff Win % in this rivalry", 100 * ko.won.mean() if len(ko) else None, 50.0, "%"),
              {"label": "Wins - losses", "actual": int(k), "baseline": n - int(k), "delta": None, "unit": ""}],
-            self._count_stats(n, z, pv, lo, hi), chart, f"{sa} Win %")
+            self._count_stats(n, z, pv, lo, hi), chart, f"{sa} Win %", comparator_label="50% win rate")
 
     def _team_split(self, p: dict, mode: str) -> dict:
         """A franchise's win rate in one situation against its own rate in the rest, season by season.
@@ -2744,7 +4109,7 @@ class ClaimVerifier:
             _metric(label, 100 * rate if n else None, 100 * base if n else None, "%"),
             [_metric(f"Win % {other} (all seasons)", 100 * rest.won.mean() if len(rest) else None, 50.0, "%"),
              _metric("Overall Win %", 100 * rows.won.mean() if len(rows) else None, 50.0, "%")],
-            self._count_stats(n, z, pv, lo, hi), chart, "Win %")
+            self._count_stats(n, z, pv, lo, hi), chart, "Win %", comparator_label=f"Own win rate {other}")
 
     def _team_form(self, p: dict) -> dict:
         """"SRH have improved since 2024": the side's win rate from the split season on against before it.
@@ -2782,7 +4147,7 @@ class ClaimVerifier:
             p["hypothesis"], verdict, conf, headline, expl,
             _metric(f"Win % from {split}", 100 * rate if n else None, 100 * base if len(rest) else None, "%"),
             [_metric("Overall Win %", 100 * rows.won.mean() if len(rows) else None, 50.0, "%")],
-            self._count_stats(n, z, pv, lo, hi), chart, "Win %")
+            self._count_stats(n, z, pv, lo, hi), chart, "Win %", comparator_label=f"Own win rate before {split}")
 
     def _team_overall(self, p: dict) -> dict:
         """A franchise's whole record against a coin flip; "the most successful" also needs it top of the table."""
@@ -2842,14 +4207,14 @@ class ClaimVerifier:
              {"label": "Titles", "actual": titles, "baseline": len(fr), "delta": None, "unit": ""},
              _metric("Playoff Win %", 100 * rows[rows.playoff].won.mean() if rows.playoff.any() else None,
                      50.0, "%")],
-            self._count_stats(n, z, pv, lo, hi), chart, "Win %")
+            self._count_stats(n, z, pv, lo, hi), chart, "Win %", comparator_label="50% win rate")
 
     # --- 16: pacing
     def _pacing(self, p: dict) -> dict:
         """How a batter scores at each stage of his innings, against other batters at the same stage.
 
         Early balls come mostly in the powerplay for openers and in the middle overs for the middle order,
-        and scoring rates differ a lot between the two, so every comparison is matched on phase and season:
+        and scoring rates differ a lot between the two, so every comparison matches phase, order and season:
         "slow starter" means slower than other batters on their first balls in the same overs and years,
         not slower than his own later hitting, which is true of every batter.
         """
@@ -2860,7 +4225,7 @@ class ClaimVerifier:
         if bt:
             scope = scope[self._bowl_mask(scope, bt)]
         mine, others = scope[scope.batter_id == pid], scope[scope.batter_id != pid]
-        strata = ["phase", "season"]
+        strata = BAT_PEER_STRATA
         num = lambda s: int(s) if s.isdigit() else NUM_WORDS.get(s, 0)
         m_first = re.search(r"\bfirst (\d+|five|ten|fifteen|twenty) balls", t)
         m_after = re.search(r"\bafter (\d+|ten|fifteen|twenty|thirty) balls", t)
@@ -2888,7 +4253,7 @@ class ClaimVerifier:
             headline = (f"{self._vword(verdict)}: after {set_k} balls {name} strikes at {100 * c.a:.1f}{vs} vs "
                         f"{100 * c.b:.1f} for other batters at the same point ({c.n} balls).")
             expl = (f"Once {name} has faced {set_k} balls{vs} he scores at {100 * c.a:.1f} across {c.n} balls, against "
-                    f"{100 * c.b:.1f} for other batters past the same mark in the same phases and seasons "
+                    f"{100 * c.b:.1f} for other batters past the same mark in matching phases, positions and seasons "
                     f"(z = {c.z:.2f}, {self._fmt_p(c.p)}). Compared with his own first ten balls he goes "
                     f"{100 * c_jump.rel:+.0f}% faster; other batters go {100 * peer_jump.rel:+.0f}% faster between "
                     f"the same stages.")
@@ -2905,8 +4270,8 @@ class ClaimVerifier:
                         f"{early_n}{vs} vs {100 * c.b:.1f} for other batters ({c.n} balls).")
             expl = (f"In the first {early_n} balls of his innings{vs} {name} has been dismissed "
                     f"{int(band(mine, 0, early_n).out.sum())} times in {c.n} balls ({100 * c.a:.1f} per 100), against "
-                    f"{100 * c.b:.1f} per 100 for other batters on their first {early_n} balls in the same phases and "
-                    f"seasons (z = {c.z:.2f}, {self._fmt_p(c.p)}).")
+                    f"{100 * c.b:.1f} per 100 for other batters on their first {early_n} balls in matching phases, "
+                    f"positions and seasons (z = {c.z:.2f}, {self._fmt_p(c.p)}).")
             primary = _metric(f"Dismissals per 100 balls (balls 1-{early_n})", 100 * c.a, 100 * c.b, nd=2)
             secs = [_metric(f"Strike Rate balls 1-{early_n}", 100 * c_early.a, 100 * c_early.b),
                     _metric("Strike Rate balls 11-30", 100 * c_set.a, 100 * c_set.b)]
@@ -2918,7 +4283,7 @@ class ClaimVerifier:
                         f"vs {100 * c.b:.1f} for other batters at the same stage ({c.n} balls).")
             expl = (f"On the first {early_n} balls of his innings{vs} {name} scores at {100 * c.a:.1f} across {c.n} "
                     f"balls, {'slower' if c.a < c.b else 'faster'} than the {100 * c.b:.1f} other batters manage on "
-                    f"their first {early_n} balls in the same phases and seasons (z = {c.z:.2f}, {self._fmt_p(c.p)}). "
+                    f"their first {early_n} balls in matching phases, positions and seasons (z = {c.z:.2f}, {self._fmt_p(c.p)}). "
                     f"Once settled (balls 11-30) he strikes at {100 * c_set.a:.1f} against {100 * c_set.b:.1f}, and he "
                     f"is out {100 * c_eout.a:.1f} times per 100 early balls against {100 * c_eout.b:.1f}.")
             primary = _metric(f"Strike Rate balls 1-{early_n}", 100 * c.a, 100 * c.b)
@@ -2938,14 +4303,29 @@ class ClaimVerifier:
                               "highlight": bool(focus(lo, hi))})
         if not chart:
             chart = [{"label": "All balls", "value": _r(100 * mine.rpb.mean()) if len(mine) else None,
-                      "baseline": _r(100 * others.rpb.mean()) if len(others) else None, "sample": int(len(mine)),
+                      "baseline": None, "sample": int(len(mine)),
                       "highlight": True}]
+        context = self._context("How the innings builds", "Peers at the same point in their innings, matched by phase, batting position and season.",
+                                ((lab, band(mine, lo, hi), band(others, lo, hi))
+                                 for lo, hi, lab in PACING_BUCKETS), strata, out="out")
+        if set_mode:
+            own, other = c_jump, "Own first ten balls"
+        else:
+            val = "out" if out_mode else "rpb"
+            own = _Cmp(band(mine, 0, early_n), band(mine, early_n, 10_000), val, strata)
+            other = "Own later balls"
         return self._result(
             {"player": self._name(pid), "player_id": pid, "bowling_type": bt, "ground": p["ground"],
              "mode": "set" if set_mode else "early_dismissal" if out_mode else "early",
              "balls": set_k if set_mode else early_n},
             p["hypothesis"], verdict, conf, headline, expl, primary, secs,
-            self._stat_block(c.n, "balls", c.z, c.p, c.a, c.se_a, 100), chart, "Strike Rate")
+            self._comparison_stats(c, 100), chart, "Strike Rate",
+            comparator_label="Matched IPL peers", context_breakdown=context,
+            comparison_lenses=[
+                self._lens("Matched IPL peers", primary, None, c, "Same phase, batting position and season.", True),
+                self._lens(other, _metric(primary["label"], 100 * own.a, 100 * own.b, nd=2 if out_mode else 1),
+                           None, own, "The batter’s own scoring or dismissal rate at a different point in the innings.", False),
+            ])
 
     # --- 17: form shift
     def _split_year(self, t: str) -> int:
@@ -2988,7 +4368,7 @@ class ClaimVerifier:
             if bt:
                 scope = scope[self._bowl_mask(scope, bt)]
         mine, others = scope[scope[col] == pid], scope[scope[col] != pid]
-        strata = ["phase", "season"]
+        strata = BAT_PEER_STRATA
         c_new = _Cmp(mine[mine.season >= split], others[others.season >= split], val, strata)
         c_old = _Cmp(mine[mine.season < split], others[others.season < split], val, strata)
         did = (c_new.a - c_new.b) - (c_old.a - c_old.b)
@@ -3016,7 +4396,7 @@ class ClaimVerifier:
         headline = (f"{self._vword(verdict)}: {name}'s {word}{vs}{where} went from {f(c_old.a)} to {f(c_new.a)} "
                     f"from {split}; against the league the shift is {g(did)}.")
         expl = (f"Before {split} {name}'s {word}{vs}{where} was {f(c_old.a)} across {c_old.n} balls, against "
-                f"{f(c_old.b)} for other players in the same phases and seasons ({g(c_old.a - c_old.b)}). From "
+                f"{f(c_old.b)} for other players in the same phases, batting positions and seasons ({g(c_old.a - c_old.b)}). From "
                 f"{split} to {latest} it is {f(c_new.a)} across {c_new.n} balls, against {f(c_new.b)} "
                 f"({g(c_new.a - c_new.b)}). The league moved too, so the claim is judged on the change in his gap "
                 f"to the league: {g(did)} (z = {z:.2f}, {self._fmt_p(pv)})."
@@ -3030,14 +4410,30 @@ class ClaimVerifier:
         chart = []
         for s, gs in mine.groupby("season"):
             if len(gs) >= 12:
-                cs = _Cmp(gs, others[others.season == s], val, ["phase"])
+                cs = _Cmp(gs, others[others.season == s], val, ["phase", "order_bracket"])
                 chart.append({"label": str(int(s)), "value": _r(scale * cs.a, nd), "baseline": _r(scale * cs.b, nd),
                               "sample": int(cs.n), "highlight": bool(s >= split)})
         if not chart:
             chart = [{"label": "Career", "value": _r(scale * mine[val].mean(), nd) if len(mine) else None,
                       "baseline": None, "sample": int(len(mine)), "highlight": True}]
+        context = self._context("Before and after, by phase", "Each period uses peers in the same phase, batting position and season.",
+                                ((f"{phase} · {'From' if newer else 'Before'} {split}", a,
+                                  others[((others.season >= split) == newer) & (others.phase == phase)])
+                                 for (newer, phase), a in mine.groupby([mine.season >= split, "phase"], observed=True)),
+                                strata, val, "bwk" if bowler else "out")
+        raw = _Cmp(mine[mine.season >= split], mine[mine.season < split], val, None)
+        stats = self._stat_block(c_new.n + c_old.n, "balls", z, pv, did, se, scale)
+        basis = {"label": "No change vs matched peers", "primary": primary, "secondary": None,
+                 "sample": c_new.n + c_old.n, "sample_unit": "balls", "covered_n": c_new.n + c_old.n,
+                 "total_n": len(mine), "p_value": stats["p_value"], "z_score": stats["z_score"],
+                 "note": "The verdict tracks how the gap to peers changed.", "is_verdict_basis": True}
         return self._result(
             {"player": self._name(pid), "player_id": pid, "role": "bowling" if bowler else "batting",
              "bowling_type": bt, "ground": p["ground"], "seasons": [split, latest], "split_season": split},
             p["hypothesis"], verdict, conf, headline, expl, primary, secs,
-            self._stat_block(c_new.n + c_old.n, "balls", z, pv, did, se, scale), chart, lab)
+            stats, chart, lab, comparator_label="No change vs matched peers", context_breakdown=context,
+            comparison_lenses=[
+                basis,
+                self._lens(f"Own record before {split}", _metric(lab, scale * raw.a, scale * raw.b, nd=nd),
+                           None, raw, "The raw change includes any league-wide change in scoring.", False),
+            ])

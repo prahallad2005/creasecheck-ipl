@@ -14,11 +14,13 @@ import type {
   JevTranscriptTriageResponse,
   LeftRightSummary,
   MoneyballAgeCurves,
+  MoneyballHighlightsResponse,
   MoneyballSquadsResponse,
   MoneyballTwinsParams,
   MoneyballTwinsResponse,
   MoneyballWarParams,
   MoneyballWarResponse,
+  PlayerBrief,
   PlayerAwareWinProbRequest,
   PlayerAwareWinProbResponse,
   RosterEvalRequest,
@@ -44,6 +46,9 @@ import type {
   HealthResponse,
   ImpactLeaderboardParams,
   ImpactLeaderboardResponse,
+  MatchImpact,
+  MvpLeaderboard,
+  MvpParams,
   MatchupMetrics,
   MatchupParams,
   MatchupResponse,
@@ -67,11 +72,15 @@ import type {
   SimulateMatchdayRequest,
   SimulateMatchdayResponse,
   SimulatorPresetsResponse,
+  SimulatorSquadsResponse,
+  ScenarioRequest,
+  ScenarioOverResponse,
+  ScenarioInningsResponse,
   TeamDetail,
   TeamListResponse,
   TeamPowerTierEra,
   TeamPowerTiersResponse,
-  WinCurve,
+  WinCurve, WarRoomState,
   WinProbMetrics,
   WinProbRequest,
   WinProbResponse,
@@ -244,6 +253,8 @@ export const api = {
     request<MatchArchive>(`/api/matches${buildQuery({ ...params })}`, { signal }),
   matchScorecard: (matchId: string, signal?: AbortSignal) =>
     request<MatchScorecard>(`/api/matches/${enc(matchId)}/scorecard`, { signal }),
+  warRoomState: (matchId: string, innings: string, over: string, signal?: AbortSignal) =>
+    request<WarRoomState>(`/api/matches/${enc(matchId)}/war-room-state?${new URLSearchParams({ innings, over })}`, { signal }),
   health: (signal?: AbortSignal) => request<HealthResponse>("/api/health", { signal }),
 
   metaFilters: (signal?: AbortSignal) => request<MetaFilters>("/api/meta/filters", { signal }),
@@ -252,6 +263,8 @@ export const api = {
 
   players: (params: PlayerListParams, signal?: AbortSignal) => request<PlayerListResponse>(`/api/players${buildQuery({ ...params })}`, { signal }),
 
+  playerBriefs: (ids: string[], signal?: AbortSignal) =>
+    request<{ players: PlayerBrief[] }>(`/api/players/brief?ids=${encodeURIComponent(ids.join(","))}`, { signal }),
   player: (playerId: string, filters: PlayerFilters = {}, signal?: AbortSignal) =>
     request<PlayerProfile>(`/api/players/${enc(playerId)}${buildQuery({ ...filters })}`, { signal }),
 
@@ -260,9 +273,11 @@ export const api = {
   ground: (venue: string, era: GroundEra = "all", signal?: AbortSignal) =>
     request<GroundDetail>(`/api/grounds/${enc(venue)}${buildQuery({ era: era === "all" ? undefined : era })}`, { signal }),
 
-  matchup: (params: MatchupParams, signal?: AbortSignal) => request<MatchupResponse>(`/api/matchups${buildQuery({ ...params })}`, { signal }),
+  matchup: ({ phase = "All", innings = "Both", ...params }: MatchupParams, signal?: AbortSignal) =>
+    request<MatchupResponse>(`/api/matchups${buildQuery({ ...params, phase, innings })}`, { signal }),
 
-  factCheck: (claim: string, signal?: AbortSignal) => request<FactCheckResult>("/api/fact-check", post({ claim }, signal)),
+  factCheck: (claim: string, signal?: AbortSignal, minBalls?: number) =>
+    request<FactCheckResult>("/api/fact-check", post({ claim, min_balls: minBalls }, signal)),
 
   jevRoute: (text: string, context?: Record<string, unknown> | null, signal?: AbortSignal) =>
     request<JevRouteResponse>("/api/jev/route", post({ text, context }, signal)),
@@ -291,12 +306,18 @@ export const api = {
     request<ImpactLeaderboardResponse>(`/api/impact/leaderboard${buildQuery({ ...params })}`, { signal }),
 
   impactPlayer: (playerId: string, signal?: AbortSignal) => request<PlayerImpact>(`/api/impact/player/${enc(playerId)}`, { signal }),
+  mvpLeaderboard: (params: MvpParams, signal?: AbortSignal) =>
+    request<MvpLeaderboard>(`/api/impact/mvp${buildQuery({ ...params })}`, { signal }),
+  matchImpact: (id: string, signal?: AbortSignal) => request<MatchImpact>(`/api/matches/${enc(id)}/impact`, { signal }),
 
   impactEras: (signal?: AbortSignal) => request<EraSeason[]>("/api/impact/eras", { signal }),
 
   teams: (signal?: AbortSignal) => request<TeamListResponse>("/api/teams", { signal }),
 
-  team: (name: string, signal?: AbortSignal) => request<TeamDetail>(`/api/teams/${enc(name)}`, { signal }),
+  team: async (name: string, signal?: AbortSignal): Promise<TeamDetail> => {
+    const detail = await request<TeamDetail>(`/api/teams/${enc(name)}`, { signal });
+    return { ...detail, squad_season: detail.squad_season ?? detail.current_squad_season };
+  },
 
   comparePlayers: ({ ids, ...filters }: CompareParams, signal?: AbortSignal) =>
     request<CompareResponse>(`/api/players/compare${buildQuery({ ids: ids.join(","), ...filters })}`, { signal }),
@@ -311,6 +332,11 @@ export const api = {
   pacingPlayer: (playerId: string, signal?: AbortSignal) => request<PlayerPacing>(`/api/pacing/player/${enc(playerId)}`, { signal }),
 
   simulatorPresets: (signal?: AbortSignal) => request<SimulatorPresetsResponse>("/api/simulator/presets", { signal }),
+  simulatorSquads: (season = "2026", signal?: AbortSignal) => request<SimulatorSquadsResponse>(`/api/simulator/squads?season=${encodeURIComponent(season)}`, { signal }),
+  simulateOver: (body: ScenarioRequest & { bowler_id: string }, signal?: AbortSignal) =>
+    request<ScenarioOverResponse>("/api/tactics/simulate-over", post(body, signal)),
+  simulateInnings: (body: ScenarioRequest & { bowler_quotas: { player_id: string; overs_left: number }[]; next_bowler_id?: string; last_bowler_id?: string | null }, signal?: AbortSignal) =>
+    request<ScenarioInningsResponse>("/api/tactics/simulate-innings", post(body, signal)),
 
   simulateMatch: (body: SimulateMatchRequest, signal?: AbortSignal) => request<SimulateMatchResponse>("/api/simulator/match", post(body, signal)),
 
@@ -329,6 +355,7 @@ export const api = {
 
   leftRightSummary: (signal?: AbortSignal) => request<LeftRightSummary>("/api/partnerships/left-right", { signal }),
 
+  moneyballHighlights: (signal?: AbortSignal) => request<MoneyballHighlightsResponse>("/api/moneyball/highlights", { signal }),
   moneyballWar: (params: MoneyballWarParams = {}, signal?: AbortSignal) =>
     request<MoneyballWarResponse>(`/api/moneyball/war${buildQuery({ ...params })}`, { signal }),
 
@@ -347,14 +374,21 @@ export const api = {
     request<RosterEvalResponse>("/api/moneyball/roster-eval", post(body, signal)),
 
   teamPowerTiers: (
-    selection: TeamPowerTierEra | { era?: TeamPowerTierEra; season?: number; cycle?: string } = "impact_sub",
+    selection: TeamPowerTierEra | { era?: TeamPowerTierEra; season?: number | "latest"; cycle?: string } = "impact_sub",
     signal?: AbortSignal,
   ) => request<TeamPowerTiersResponse>(
     `/api/teams/power-tiers${buildQuery(typeof selection === "string" ? { era: selection } : selection)}`,
     { signal },
   ),
 
-  impactSubHistory: (signal?: AbortSignal) => request<ImpactSubHistoryRow[]>("/api/tactics/impact-sub/history", { signal }),
+  impactSubHistory: async (signal?: AbortSignal) => {
+    const rows = await request<ImpactSubHistoryRow[]>("/api/tactics/impact-sub/history", { signal });
+    return rows.map(row => ({
+      ...row,
+      win_rate_without_sub: row.win_rate_without_sub !== undefined ? row.win_rate_without_sub
+        : (row.decided_without_sub_matches ?? 0) >= 10 ? row.win_pct_without_sub : null,
+    }));
+  },
 
   recommendImpactSub: (body: ImpactSubRequest, signal?: AbortSignal) => request<ImpactSubResponse>("/api/tactics/impact-sub", post(body, signal)),
 

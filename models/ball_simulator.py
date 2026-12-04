@@ -5,15 +5,18 @@ from __future__ import annotations
 import json
 from bisect import bisect_left, bisect_right
 from collections import Counter
+from copy import deepcopy
 from dataclasses import dataclass, fields
 from functools import cached_property, lru_cache
-from operator import index
+from itertools import product
+from operator import index, itemgetter
 from pathlib import Path
 from time import perf_counter
 
 import joblib
 import numpy as np
 import pandas as pd
+from scipy.ndimage import gaussian_filter
 from scipy.optimize import minimize
 from scipy.special import expit
 
@@ -24,14 +27,22 @@ from models.common import (
     PHASES,
     PHASE_ID,
     TRAIN_LAST_SEASON,
+    clean_match_ids,
     load_deliveries,
+    load_players,
+    overs_to_balls,
     phase_for_over,
     player_lookup,
 )
+from models.player_names import player_label
 
 OUTCOMES = ("0", "1", "2", "3", "4", "6", "W")
 BALLS_BUCKETS = ("1-10", "11-20", "21-30", "31+")
 OUTCOME_RUNS = np.array([0, 1, 2, 3, 4, 6, 0], dtype=np.int16)
+# Recent IPL slots 9–11 score around one run per ball. Use this profile for
+# sparse specialists, whose learned batter multipliers revert to league skill.
+TAIL_BATTING_PRIOR = np.array([.385, .325, .055, .005, .075, .045, .11])
+TAIL_PRIOR_BALLS = 360
 BUCKET_COLUMNS = ("b1_10", "b11_20", "b21_30", "b31_plus")
 CONTEXT_KEYS = (
     ("phase", "innings"),
@@ -62,6 +73,77 @@ PHASE_END_OVERS = (5, 14, 19)
 PHASE_KEYS = ("powerplay", "middle", "death")
 TEAM_KEYS = ("team1", "team2")
 ENTRY_OVERS = (1, 3, 5, 7, 9, 11, 13, 15, 17)
+CHASE_RATE_BINS = 61  # half a run per over, up to 30
+CHASE_MATCHUP_WEIGHT = 0.35
+CHASE_INTENT_BOUNDARY_LOG_WEIGHT = 0.16
+CHASE_INTENT_WICKET_LOG_WEIGHT = 0.06
+
+
+@lru_cache(maxsize=4)
+def _chase_pressure_probabilities(db_path):
+    """Estimate legal-ball outcomes given the scoreboard before the delivery."""
+    deliveries = load_deliveries(db_path)
+    chase = deliveries.loc[
+        (deliveries.innings == 2) & deliveries.is_legal_ball
+        & deliveries.match_id.isin(clean_match_ids(db_path))
+        & (deliveries.balls_remaining_before > 0) & (deliveries.runs_required_before > 0)
+        & (deliveries.team_wickets_before < 10)
+    ]
+    balls = chase.balls_remaining_before.to_numpy()
+    down = chase.team_wickets_before.to_numpy()
+    rate = np.rint(12 * chase.runs_required_before.to_numpy() / balls).astype(int).clip(0, CHASE_RATE_BINS - 1)
+    runs = chase.runs_batter.to_numpy()
+    wicket = chase.is_wicket & ~chase.wicket_kind.isin(["retired hurt", "retired not out"])
+    outcomes = np.select(
+        [wicket, runs == 6, runs == 4, runs >= 3, runs == 2, runs == 1],
+        [WICKET, 5, 4, 3, 2, 1],
+    )
+    counts = np.zeros((121, 10, CHASE_RATE_BINS, len(OUTCOMES)))
+    np.add.at(counts, (balls, down, rate, outcomes), 1)
+    # Smooth across nearby states. A weak phase prior handles combinations
+    # with no comparable deliveries, such as a required rate above 30 in the powerplay.
+    smooth = gaussian_filter(counts, (2, 0.65, 1.4, 0), mode="nearest")
+    by_phase = _counts_to_probs(np.stack([counts[lo:hi].sum(axis=(0, 1, 2)) + 1
+                                          for lo, hi in ((0, 31), (31, 85), (85, 121))]))
+    phase = np.select([np.arange(121) <= 30, np.arange(121) <= 84], [0, 1], default=2)
+    smooth += 0.02 * by_phase[phase, None, None, :]
+    # Repeated single-ball estimates still undershot historical chase conversion
+    # under pressure. Calibrate the remaining-innings rollouts by increasing both
+    # boundary and dismissal odds when batters need to take more risks.
+    required_rate = np.arange(CHASE_RATE_BINS) / 2
+    intent = np.clip((required_rate - 9) / 3, 0, 1) * np.clip((25 - required_rate) / 8, 0, 1)
+    smooth[..., 4:6] *= np.exp(CHASE_INTENT_BOUNDARY_LOG_WEIGHT * intent[None, None, :, None])
+    smooth[..., WICKET] *= np.exp(CHASE_INTENT_WICKET_LOG_WEIGHT * intent[None, None, :])
+    return _counts_to_probs(smooth)
+
+
+class _ChasePressure:
+    def __init__(self, pressure, tables, neutral):
+        self.pressure = pressure
+        # Apply only the residual matchup effect. The archive table already
+        # includes the league's wickets-in-hand and chase-pressure effects.
+        named = np.diff(tables[0], axis=-1, prepend=0.0)
+        prior = np.diff(neutral[0], axis=-1, prepend=0.0)
+        ratio = np.divide(named, prior, out=np.ones_like(named, dtype=float), where=prior > 0)
+        self.matchup = np.power(ratio, CHASE_MATCHUP_WEIGHT)
+
+    def cdf(self, slot, runs_needed, wickets, striker, age):
+        br = 120 - slot
+        rate = np.minimum(np.rint(12 * runs_needed / br).astype(int), CHASE_RATE_BINS - 1)
+        probs = self.pressure[br, wickets, rate] * self.matchup[slot // 6, striker, age, WICKET_BUCKET_BY_COUNT[wickets]]
+        result = np.cumsum(_counts_to_probs(probs), axis=-1)
+        result[..., -1] = 1.0
+        return result
+
+
+@lru_cache(maxsize=2)
+def _ball_simulator_artifact(path, _modified):
+    return joblib.load(path)
+
+
+def warm_ball_simulator_artifact(model_dir=DEFAULT_MODEL_DIR):
+    path = Path(model_dir) / "ball_simulator.joblib"
+    return _ball_simulator_artifact(path, path.stat().st_mtime_ns)
 PACING_SORTS = (
     "true_sr_delta", "true_avg_delta", "true_boundary_delta", "true_dot_delta",
     "nbsr", "sr_b1_10", "settling_jump_sr",
@@ -445,14 +527,24 @@ def _extras_cdf(tables, phase, bowling_type, bowler_id):
 def _grid_values(table, keys, axes, default):
     """Look up only the axes each layer depends on and broadcast the rest."""
     fields = [axes[key] for key in keys]
-    shape = [1] * 5
+    labels_by_axis = [[] for _ in range(5)]
     for axis, labels in fields:
         if axis is not None:
-            shape[axis] = len(labels)
+            labels_by_axis[axis].append(labels)
+    coordinates = [list(zip(*labels)) if labels else [()] for labels in labels_by_axis]
+    constants = tuple(labels[0] for axis, labels in fields if axis is None)
+    positions = {}
+    offset = 0
+    for axis, labels in enumerate(labels_by_axis):
+        positions[axis] = iter(range(offset, offset + len(labels)))
+        offset += len(labels)
+    constants_positions = iter(range(offset, offset + len(constants)))
+    key_for = itemgetter(*(next(constants_positions if axis is None else positions[axis]) for axis, _ in fields))
     cells = []
-    for coord in np.ndindex(*shape):
-        key = tuple(labels[coord[axis] if axis is not None else 0] for axis, labels in fields)
-        cells.append(table.get(key[0] if len(key) == 1 else key, default))
+    for chunks in product(*coordinates):
+        values = (*chunks[0], *chunks[1], *chunks[2], *chunks[3], *chunks[4], *constants)
+        cells.append(table.get(key_for(values), default))
+    shape = [len(axis) for axis in coordinates]
     return np.asarray(cells).reshape(*shape, len(OUTCOMES))
 
 
@@ -525,11 +617,25 @@ def _join_innings(left, right):
 
 def _sample_innings(
     tables, batting_size, bowling_size, plan, n_sims, seed, *, target=None,
-    start_over=0, start_wickets=0, partner_balls=0,
+    start_over=0, start_wickets=0, partner_balls=0, entry_comparison=None,
+    live_start=None, chase_pressure=None,
 ):
     """Advance independent chase and all-out states, one delivery at a time."""
     outcome_cdf, delivery_cdf, dot_cdf, no_ball_cdf, wicket_credit = tables
-    runs = np.zeros(n_sims, dtype=np.int16)
+    draw_count = n_sims
+    entry_batches = {}
+    if entry_comparison is not None:
+        entry_states, named_cdf = entry_comparison
+        batch_size = 2 * draw_count
+        n_sims = batch_size * len(entry_states)
+        starts, start_wickets, partner_balls = np.repeat(np.asarray(entry_states).T, batch_size, axis=1)
+        entry_slot = np.where(start_wickets, start_wickets + 1, 0)
+        named_side = np.arange(n_sims) % batch_size < draw_count
+        for index, (over, _, _) in enumerate(entry_states):
+            entry_batches[over] = np.arange(index * batch_size, (index + 1) * batch_size)
+    start_ball, start_runs = live_start if live_start is not None else (start_over * 6, 0)
+    start_over = start_ball // 6
+    runs = np.full(n_sims, start_runs, dtype=int if live_start is not None else np.int16)
     wickets = np.full(n_sims, start_wickets, dtype=np.int8)
     over_scores = np.zeros((20, n_sims), dtype=np.int16)
     over_active_frac = np.zeros(20)
@@ -543,34 +649,51 @@ def _sample_innings(
     bowler_runs = np.zeros_like(bowler_balls)
     bowler_wickets = np.zeros_like(bowler_balls)
     bowler_dots = np.zeros(bowler_balls.shape, dtype=np.uint8)
-    striker = np.full(n_sims, start_wickets + 1 if start_wickets else 0, dtype=np.int8)
-    partner = np.full(n_sims, start_wickets if start_wickets else 1, dtype=np.int8)
-    batter_balls[:, partner[0]] = partner_balls
+    if live_start is None:
+        striker = np.full(n_sims, np.where(start_wickets, start_wickets + 1, 0), dtype=np.int8)
+        partner = np.full(n_sims, np.where(start_wickets, start_wickets, 1), dtype=np.int8)
+    else:
+        striker = wickets.copy()
+        partner = wickets + 1
+    batter_balls[np.arange(n_sims), partner] = partner_balls
     next_in = np.full(n_sims, start_wickets + 2, dtype=np.int8)
     free_hit = np.zeros(n_sims, dtype=bool)
-    active = np.arange(n_sims)
+    active = np.arange(n_sims) if entry_comparison is None else np.empty(0, dtype=np.intp)
 
     # Fixed by legal slot, attempt and trajectory. A wide or a chase that ends
     # early in one scenario cannot shift the other scenario's random draws.
     rng = np.random.default_rng(seed)
-    random = rng.random(((20 - start_over) * 6, 4, 3, n_sims), dtype=np.float32)
+    random = rng.random(((20 - start_over) * 6, 4, 3, draw_count), dtype=np.float32)
     for over in range(start_over, 20):
+        if over in entry_batches:
+            active = np.concatenate((active, entry_batches[over]))
         over_active_frac[over] = active.size / n_sims
         bowler = plan[over]
         over_cdf = outcome_cdf[over]
         over_delivery = delivery_cdf[over]
         over_dot = dot_cdf[over]
         credit, non_striker_wicket = wicket_credit[over]
-        for ball in range(6):
+        for ball in range(max(0, start_ball - over * 6), 6):
             pending = active
             slot = (over - start_over) * 6 + ball
             attempt = 0
             while pending.size:
-                if attempt < random.shape[1]:
-                    draws = random[slot, attempt]
+                if entry_comparison is None:
+                    draws = (random[slot, attempt] if attempt < random.shape[1]
+                             else np.random.default_rng([seed, slot, attempt]).random((3, draw_count)))
+                    event_draw, outcome_draw, detail_draw = draws[:, pending]
                 else:
-                    draws = np.random.default_rng([seed, slot, attempt]).random((3, n_sims))
-                event_draw, outcome_draw, detail_draw = (draws[i, pending] for i in range(3))
+                    slots = slot - starts[pending] * 6
+                    indices = pending % draw_count
+                    if attempt < random.shape[1]:
+                        event_draw, outcome_draw, detail_draw = random[slots, attempt, :, indices].T
+                    else:
+                        draws = np.empty((3, len(pending)))
+                        for local_slot in np.unique(slots):
+                            mask = slots == local_slot
+                            extra = np.random.default_rng([seed, local_slot, attempt]).random((3, draw_count))
+                            draws[:, mask] = extra[:, indices[mask]]
+                        event_draw, outcome_draw, detail_draw = draws
                 delivery = np.searchsorted(over_delivery, event_draw, side="right")
                 legal = delivery == 0
                 wide = (delivery > 0) & (delivery < NO_BALL)
@@ -578,7 +701,14 @@ def _sample_innings(
                 strike = striker[pending]
                 age = np.minimum(batter_balls[pending, strike] // 10, 3)
                 current_wickets = WICKET_BUCKET_BY_COUNT[wickets[pending]]
-                cdf = over_cdf[strike, age, current_wickets]
+                if chase_pressure is not None:
+                    need = target[pending] + 1 - runs[pending]
+                    cdf = chase_pressure.cdf(over * 6 + ball, need, wickets[pending], strike, age)
+                else:
+                    cdf = over_cdf[strike, age, current_wickets]
+                if entry_comparison is not None:
+                    named = named_side[pending] & (strike == entry_slot[pending])
+                    cdf[named] = named_cdf[over, age[named], current_wickets[named]]
                 legal_draw = np.where(free_hit[pending], outcome_draw * cdf[:, WICKET - 1], outcome_draw)
                 # Count crossed thresholds without an axis reduction for each
                 # trajectory. The final CDF value is always 1.
@@ -587,20 +717,35 @@ def _sample_innings(
                     outcome += legal_draw >= cdf[:, threshold]
                 outcome[no_ball] = np.searchsorted(no_ball_cdf, outcome_draw[no_ball])
                 bat_runs = np.where(wide, 0, OUTCOME_RUNS[outcome])
-                count_bat = ~wide
-                batter_runs[pending, strike] += bat_runs
-                batter_balls[pending, strike] += count_bat
-                batter_fours[pending, strike] += count_bat & (outcome == 4)
-                batter_sixes[pending, strike] += count_bat & (outcome == 5)
+                extras = np.where(no_ball, delivery - 7, delivery)
                 dot = legal & (outcome == 0)
                 byes = np.zeros(len(pending), dtype=np.int8)
                 byes[dot] = np.searchsorted(over_dot, detail_draw[dot])
-                extras = np.where(no_ball, delivery - 7, delivery)
+                if live_start is not None and target is not None:
+                    needed = target[pending] + 1 - runs[pending]
+                    extras = np.minimum(extras, needed)
+                    bat_runs = np.where((bat_runs == 4) | (bat_runs == 6), bat_runs,
+                                        np.minimum(bat_runs, needed - extras))
+                    bat_runs[extras == needed] = 0
+                    byes = np.minimum(byes, np.maximum(needed - extras - bat_runs, 0))
+                count_bat = ~wide
+                batter_balls[pending, strike] += count_bat
+                if entry_comparison is None:
+                    batter_runs[pending, strike] += bat_runs
+                    batter_fours[pending, strike] += count_bat & (outcome == 4)
+                    batter_sixes[pending, strike] += count_bat & (outcome == 5)
+                else:
+                    hitters = pending[named]
+                    positions = strike[named]
+                    batter_runs[hitters, positions] += bat_runs[named]
+                    batter_fours[hitters, positions] += count_bat[named] & (outcome[named] == 4)
+                    batter_sixes[hitters, positions] += count_bat[named] & (outcome[named] == 5)
                 total = bat_runs + extras + byes
                 runs[pending] += total
-                bowler_runs[pending, bowler] += bat_runs + extras
-                bowler_balls[pending, bowler] += legal
-                bowler_dots[pending, bowler] += legal & (total == 0)
+                if entry_comparison is None:
+                    bowler_runs[pending, bowler] += bat_runs + extras
+                    bowler_balls[pending, bowler] += legal
+                    bowler_dots[pending, bowler] += legal & (total == 0)
                 free_hit[pending] = no_ball | (wide & free_hit[pending])
 
                 out = legal & (outcome == WICKET)
@@ -610,7 +755,8 @@ def _sample_innings(
                 partner_out = out_ids[out_partner]
                 batter_dismissed[striker_out, striker[striker_out]] = True
                 batter_dismissed[partner_out, partner[partner_out]] = True
-                bowler_wickets[out_ids, bowler] += detail_draw[out] < credit
+                if entry_comparison is None:
+                    bowler_wickets[out_ids, bowler] += detail_draw[out] < credit
                 wickets[out_ids] += 1
                 striker[striker_out] = next_in[striker_out]
                 partner[partner_out] = next_in[partner_out]
@@ -723,18 +869,19 @@ class _Delivery:
         return self.bat_runs + self.charged_extras + self.byes
 
 
-def _sample_matchday_innings(tables, batting_size, plan, seed, target=None):
+def _sample_matchday_innings(tables, batting_size, plan, seed, target=None, *,
+                             start_ball=0, stop_ball=120, score=0, wickets=0,
+                             capture_state=False, prepared=None, chase_cdf=None):
     """Record one trajectory using the forecast's legal-slot and attempt draws."""
     outcomes, deliveries, dots, no_ball_hits, wicket_credit = tables
-    draws = np.random.default_rng(seed).random((120, 4, 3), dtype=np.float32).tolist()
+    draws = np.random.default_rng(seed).random((stop_ball - start_ball, 4, 3), dtype=np.float32).tolist()
     events = []
-    score = wickets = legal_balls = 0
-    striker, partner = 0, 1
+    legal_balls = start_ball
+    striker, partner = wickets, wickets + 1
     faced = [0] * batting_size
     free_hit = False
-    delivery_cdfs, dot_cdfs = deliveries.tolist(), dots.tolist()
-    no_ball_cdf = no_ball_hits.tolist() if hasattr(no_ball_hits, "tolist") else no_ball_hits
-    for slot, slot_draws in enumerate(draws):
+    delivery_cdfs, dot_cdfs, no_ball_cdf = prepared or (deliveries.tolist(), dots.tolist(), list(no_ball_hits))
+    for slot, slot_draws in enumerate(draws, start_ball):
         over, ball = divmod(slot, 6)
         bowler = plan[over]
         credit, non_striker_wicket = wicket_credit[over]
@@ -757,7 +904,10 @@ def _sample_matchday_innings(tables, batting_size, plan, seed, target=None):
                 if no_ball:
                     outcome = bisect_left(no_ball_cdf, outcome_draw)
                 else:
-                    cdf = outcomes[over, striker, age, WICKET_BUCKET_BY_COUNT[wickets]]
+                    if chase_cdf is None:
+                        cdf = outcomes[over, striker, age, WICKET_BUCKET_BY_COUNT[wickets]]
+                    else:
+                        cdf = chase_cdf(slot, target - score, wickets, striker, age)
                     hit_draw = outcome_draw
                     if free_hit:
                         hit_draw *= cdf[WICKET - 1]
@@ -789,7 +939,9 @@ def _sample_matchday_innings(tables, batting_size, plan, seed, target=None):
                 bat_runs, extras, byes, dismissed, credited, score, wickets,
             ))
             if wickets == batting_size - 1 or (target is not None and score >= target):
-                return events
+                if capture_state and dismissed is not None:
+                    striker, partner = (None, partner) if dismissed == striker else (striker, None)
+                return (events, striker, partner) if capture_state else events
 
             faced[striker] += not wide
             free_hit = no_ball or (wide and free_hit)
@@ -805,7 +957,7 @@ def _sample_matchday_innings(tables, batting_size, plan, seed, target=None):
                     striker, partner = partner, striker
                 break
             attempt += 1
-    return events
+    return (events, striker, partner) if capture_state else events
 
 
 @lru_cache(maxsize=4)
@@ -980,18 +1132,21 @@ def _matchday_over_log(players, names, batters, bowlers, first_side, innings, cu
             while end < len(events) and events[end].over == over:
                 ball = events[end]
                 batter_id = batters[side][ball.striker]
-                batter = players[batter_id].get("name") or players[batter_id]["full_name"]
+                batter = players[batter_id]["full_name"]
                 label = f"{over}.{ball.legal_balls - over * 6 + (not ball.legal)}"
                 dismissed_id = batters[side][ball.dismissed] if ball.dismissed is not None else None
                 if dismissed_id is not None:
-                    dismissed = players[dismissed_id].get("name") or players[dismissed_id]["full_name"]
+                    dismissed = players[dismissed_id]["full_name"]
                     description = f"OUT, {dismissed}"
                     if not ball.credited_wicket:
                         description += ", run out"
                     chip, candidate = "W", description
                 elif ball.wide or ball.no_ball:
                     chip, candidate = ("Wd", None) if ball.wide else ("Nb", None)
-                    description = f"{'wide' if ball.wide else 'no-ball'}, {ball.runs} {'run' if ball.runs == 1 else 'runs'}"
+                    unit = "wide" if ball.wide else "run"
+                    description = f"{ball.runs} {unit}{'s' if ball.runs != 1 else ''}"
+                    if ball.no_ball:
+                        description = f"no-ball, {description}"
                     if ball.bat_runs:
                         description += f", {ball.bat_runs} off the bat"
                     if ball.bat_runs == 6:
@@ -1013,7 +1168,8 @@ def _matchday_over_log(players, names, batters, bowlers, first_side, innings, cu
                     commentary += f", need {target - ball.score} off {120 - ball.legal_balls}"
                 balls.append({
                     "ball_label": label, "outcome_chip": chip, "commentary": commentary + ".",
-                    "batter_id": batter_id, "dismissed_player_id": dismissed_id, "legal": ball.legal,
+                    "batter_id": batter_id, "partner_id": batters[side][ball.partner],
+                    "dismissed_player_id": dismissed_id, "legal": ball.legal,
                     "free_hit": ball.free_hit, "runs": ball.runs, "bat_runs": ball.bat_runs,
                     "extras": ball.charged_extras + ball.byes, "bowler_wicket": ball.credited_wicket,
                 })
@@ -1109,11 +1265,13 @@ class BallSimulatorModel:
         self._simulation_grid.cache_clear()
         self._simulation_extra_cdfs.cache_clear()
         self.players = player_lookup(db_path)
+        self._use_broadcast_names()
         self.extras = _fit_extras(deliveries, balls)
         self.entry_states = _entry_states(deliveries, balls)
         self.phase_usage = _phase_usage(deliveries, "bowler_id")
         self.type_usage = _phase_usage(deliveries, "bowling_type")
         self.pacing = _pacing_table(balls, deliveries, self.players)
+        self.tail_batting_weights = self._tail_batting_weights(db_path)
 
         output = Path(out_dir)
         output.mkdir(parents=True, exist_ok=True)
@@ -1126,15 +1284,45 @@ class BallSimulatorModel:
         return self.metrics
 
     @classmethod
-    def load(cls, model_dir: str | Path = DEFAULT_MODEL_DIR) -> BallSimulatorModel:
+    def load(cls, model_dir: str | Path = DEFAULT_MODEL_DIR, db_path: str | Path = DEFAULT_DB) -> BallSimulatorModel:
         model = cls()
         directory = Path(model_dir)
-        model.__dict__.update(joblib.load(directory / "ball_simulator.joblib"))
+        model.__dict__.update(deepcopy(warm_ball_simulator_artifact(directory)))
         model.model_dir = directory
+        model.db_path = Path(db_path).resolve()
         if "era_profiles" not in model.layers:
             raise ValueError("The simulator artifact predates era profiles. Run `uv run python -m models.ball_simulator`.")
+        model._use_broadcast_names()
         model.pacing = pd.read_parquet(directory / "batter_pacing.parquet")
+        model.pacing["full_name"] = model.pacing.player_id.map(
+            {pid: player["full_name"] for pid, player in model.players.items()}
+        ).fillna(model.pacing["full_name"])
+        if "tail_batting_weights" not in vars(model):
+            model.tail_batting_weights = model._tail_batting_weights(db_path)
         return model
+
+    def _tail_batting_weights(self, db_path):
+        pacing = self.pacing.set_index("player_id")
+        bowlers = load_players(db_path).set_index("player_id").playing_role.str.casefold().eq("bowler")
+        # Some debutants have no listed role. Their bowling usage and late
+        # batting entries provide evidence that they belong in the tail.
+        for pid in self.phase_usage.keys() & bowlers.index:
+            if pid not in pacing.index or (pd.isna(pacing.loc[pid, "median_entry_over"])
+                    or pacing.loc[pid, "median_entry_over"] >= 14 and pacing.loc[pid, "balls"] < 60):
+                bowlers.loc[pid] = True
+        balls = pacing.balls.reindex(bowlers[bowlers].index, fill_value=0)
+        return (TAIL_PRIOR_BALLS / (TAIL_PRIOR_BALLS + balls)).to_dict()
+
+    def _shrink_tail_batting(self, probs, batters, *, batter_axis):
+        weights = np.array([self.tail_batting_weights.get(pid, 0) for pid in batters])
+        shape = [1] * probs.ndim
+        shape[batter_axis] = len(batters)
+        weights = weights.reshape(shape)
+        return (1 - weights) * probs + weights * TAIL_BATTING_PRIOR
+
+    def _use_broadcast_names(self) -> None:
+        for pid, player in self.players.items():
+            player["full_name"] = player_label(self.players, pid)
 
     def _batting_hand(self, player_id):
         return self.players.get(player_id, {}).get("batting_hand") or "Unknown"
@@ -1168,7 +1356,8 @@ class BallSimulatorModel:
             "bowling_type": bowling_type or self._bowling_type(bowler_id),
         }])
         context, shifts = _components(self.layers, frame, era)
-        return dict(zip(OUTCOMES, _predict(context, shifts, self.weights)[0].tolist()))
+        probs = self._shrink_tail_batting(_predict(context, shifts, self.weights), [batter_id], batter_axis=0)
+        return dict(zip(OUTCOMES, probs[0].tolist()))
 
     def get_player_pacing(self, player_id: str) -> dict | None:
         rows = self.pacing[self.pacing.player_id == player_id]
@@ -1194,8 +1383,12 @@ class BallSimulatorModel:
 
     @staticmethod
     def _pacing_records(rows):
-        return rows.astype(object).where(rows.notna(), None).to_dict("records")
+        records = rows.astype(object).where(rows.notna(), None).to_dict("records")
+        for row in records:
+            row["display_name"] = row["full_name"]
+        return records
 
+    @lru_cache(maxsize=4)
     def get_presets(self) -> list[dict]:
         by_name = {}
         for player_id, player in self.players.items():
@@ -1225,6 +1418,9 @@ class BallSimulatorModel:
         unknown = [player_id for player_id in ids if player_id not in self.players]
         if unknown:
             raise ValueError(f"Unknown player IDs in {label}: {', '.join(unknown)}")
+
+    def _known_player_ids(self, ids):
+        return [pid for pid in ids if not pid.startswith("ipl2027:") and pid in self.players]
 
     @staticmethod
     def _simulation_inputs(n_sims, seed):
@@ -1308,29 +1504,36 @@ class BallSimulatorModel:
             [arrays(table) for table in self.layers["skill"]],
         )
 
-    def _simulation_tables(self, batters, bowlers, types, plan, venue, innings, era=DEFAULT_ERA):
-        axes = {
-            "phase": (0, tuple(PHASES)), "bowler_id": (1, tuple(bowlers)), "bowling_type": (1, tuple(types)),
-            "batter_id": (2, tuple(batters)), "batter_hand": (2, tuple(self._batting_hand(b) for b in batters)),
-            "balls_faced_bucket": (3, range(len(BALLS_BUCKETS))), "wickets_bucket": (4, range(4)),
-            "innings": (None, (innings,)),
-        }
-        profiles = self._simulation_lookups[1]
-        context = self.layers["league"]
-        for i, keys in enumerate(CONTEXT_KEYS):
-            values = self._simulation_grid(False, i, tuple(axes[key] for key in keys))
-            context = np.where(np.isnan(values), context, values)
-        multiplier, venues = profiles[era]
-        context *= multiplier * venues.get(venue, 1)
-        shift = np.zeros(len(OUTCOMES))
-        for i, (keys, _, _) in enumerate(SKILL_LAYERS):
-            shift = shift + self._simulation_grid(True, i, tuple(axes[key] for key in keys))
-        probs = _counts_to_probs(context * np.exp(shift))
-        cdf = np.cumsum(probs[[PHASE_ID[p] for p in OVER_PHASES], plan], axis=-1).astype(np.float32)
+    def _simulation_tables(self, batters, bowlers, types, plan, venue, innings, era=DEFAULT_ERA, *, tail_prior=True):
+        batters, bowlers, types, plan = map(tuple, (batters, bowlers, types, plan))
+        context, skill = self._simulation_components(batters, bowlers, types, plan, innings)
+        multiplier, venues = self._simulation_lookups[1][era]
+        probs = _counts_to_probs((context * (multiplier * venues.get(venue, 1))) * skill)
+        if tail_prior:
+            probs = self._shrink_tail_batting(probs, batters, batter_axis=1)
+        cdf = np.cumsum(probs, axis=-1).astype(np.float32)
         cdf[..., -1] = 1
         overs = [self._simulation_extra_cdfs(phase, types[b], bowlers[b]) for phase, b in zip(OVER_PHASES, plan)]
         delivery, dots = map(np.stack, zip(*overs))
         return cdf, delivery, dots, self.extras["no_ball_hit"], [self.extras["wicket_credit"][p] for p in OVER_PHASES]
+
+    @lru_cache(maxsize=96)
+    def _simulation_components(self, batters, bowlers, types, plan, innings):
+        axes = {
+            "phase": (0, tuple(PHASES)), "bowler_id": (1, bowlers), "bowling_type": (1, types),
+            "batter_id": (2, batters), "batter_hand": (2, tuple(self._batting_hand(b) for b in batters)),
+            "balls_faced_bucket": (3, range(len(BALLS_BUCKETS))), "wickets_bucket": (4, range(4)),
+            "innings": (None, (innings,)),
+        }
+        context = self.layers["league"]
+        for i, keys in enumerate(CONTEXT_KEYS):
+            values = self._simulation_grid(False, i, tuple(axes[key] for key in keys))
+            context = np.where(np.isnan(values), context, values)
+        shift = np.zeros(len(OUTCOMES))
+        for i, (keys, _, _) in enumerate(SKILL_LAYERS):
+            shift = shift + self._simulation_grid(True, i, tuple(axes[key] for key in keys))
+        phases = [PHASE_ID[phase] for phase in OVER_PHASES]
+        return context[phases, plan], np.exp(shift[phases, plan])
 
     @lru_cache(maxsize=256)
     def _simulation_grid(self, is_skill, i, labels):
@@ -1343,6 +1546,10 @@ class BallSimulatorModel:
         grid = _grid_values(table, keys, dict(zip(keys, labels)), fallback)
         return self.weights[i] * np.log(grid) if is_skill else grid
 
+    @lru_cache(maxsize=64)
+    def _match_tables(self, batters, bowlers, types, plan, venue, innings, era):
+        return self._simulation_tables(batters, bowlers, types, plan, venue, innings, era)
+
     @lru_cache(maxsize=1024)
     def _simulation_extra_cdfs(self, phase, bowling_type, bowler):
         return tuple(_extras_cdf(self.extras[kind], phase, bowling_type, bowler)
@@ -1354,11 +1561,223 @@ class BallSimulatorModel:
 
         return WinProbabilityModel.load(getattr(self, "model_dir", DEFAULT_MODEL_DIR))
 
+    def _captain_plan(self, start, quotas, first, last):
+        remaining = 20 - start
+        ids = list(quotas)
+        caps = list(quotas.values())
+        if first is not None and (first == last or not quotas.get(first)):
+            raise ValueError("Next bowler needs an over left and must sit out after bowling the previous over")
+        previous = ids.index(last) if last in ids else None
+
+        def capacity(count, barred):
+            return sum(min(quota, (count + int(i != barred)) // 2) for i, quota in enumerate(caps))
+
+        # Add only the unassigned capacity needed for a legal rotation. Named
+        # bowlers always keep the exact ceilings supplied by the captain.
+        forced = ids.index(first) if first is not None else None
+        if forced is not None:
+            caps[forced] -= 1
+        open_overs = remaining - int(forced is not None)
+        shortage = max(0, open_overs - capacity(open_overs, forced if forced is not None else previous))
+        if forced is not None:
+            caps[forced] += 1
+        unassigned = shortage
+        while unassigned:
+            quota = min(unassigned, 4, (open_overs + 1) // 2)
+            ids.append(None)
+            caps.append(quota)
+            unassigned -= quota
+
+        types = [self._bowling_type(pid) for pid in ids]
+        usage = np.array([self.phase_usage.get(pid, self.type_usage.get(kind, np.ones(3)))
+                          for pid, kind in zip(ids, types)])
+        plan = [0] * start
+        for over in range(start, 20):
+            phase = PHASE_ID[OVER_PHASES[over]]
+            scores = usage[:, phase] - 0.65 * usage[:, phase:].max(axis=1)
+            order = [forced] if over == start and forced is not None else sorted(
+                range(len(ids)), key=lambda i: (ids[i] is None, -scores[i]))
+            for i in order:
+                if i == previous or not caps[i]:
+                    continue
+                caps[i] -= 1
+                if capacity(19 - over, i) >= 19 - over:
+                    plan.append(i)
+                    previous = i
+                    break
+                caps[i] += 1
+            else:
+                raise RuntimeError("Could not complete the tactical bowling rotation")
+        return ids, types, plan, shortage
+
+    def _scenario_samples(self, innings, over, runs, wickets, target, venue_canonical, era,
+                          striker_id, non_striker_id, next_batter_ids, n_sims, seed, *,
+                          bowler_id=None, bowler_quotas=None, next_bowler_id=None, last_bowler_id=None,
+                          allow_shared_players=False):
+        self._validate_era(era)
+        start = overs_to_balls(over)
+        if start >= 120 or wickets >= 10 or (innings == 2 and runs >= target):
+            raise ValueError("The innings is already complete")
+        target = target if innings == 2 else None
+        batters = [striker_id, non_striker_id, *next_batter_ids]
+        self._validate_players(batters, 2, 11 - wickets, "batting order")
+        # Unknown future batting slots use league-average players and stay out of
+        # the editable dugout returned to the captain.
+        bats = [None] * wickets + batters + [None] * (11 - wickets - len(batters))
+        if bowler_id is not None:
+            self._validate_players([bowler_id], 1, 1, "bowler")
+            if not allow_shared_players and bowler_id in batters:
+                raise ValueError("A player cannot be on both the batting and bowling sides")
+            bowls, types, plan = [bowler_id], [self._bowling_type(bowler_id)], [0] * 20
+            stop, shortage = (start // 6 + 1) * 6, 0
+        else:
+            quotas = {row["player_id"]: row["overs_left"] for row in bowler_quotas}
+            if len(quotas) != len(bowler_quotas):
+                raise ValueError("Bowler quotas must contain distinct players")
+            self._validate_players(list(quotas), 0, 11, "bowler quotas")
+            if not allow_shared_players and set(batters).intersection([*quotas, next_bowler_id, last_bowler_id]):
+                raise ValueError("A player cannot be on both the batting and bowling sides")
+            bowls, types, plan, shortage = self._captain_plan(start // 6, quotas, next_bowler_id, last_bowler_id)
+            stop = 120
+
+        tables = self._simulation_tables(bats, bowls, types, plan, venue_canonical, innings, era)
+        pressure = self._scenario_chase_pressure(tables) if target is not None else None
+        chase_cdf = lru_cache(maxsize=4096)(pressure.cdf) if pressure is not None else None
+        prepared = tables[1].tolist(), tables[2].tolist(), list(tables[3])
+        batch_chase = target is not None and bowler_id is None
+        seeds = np.random.SeedSequence(seed).generate_state(2 if batch_chase else n_sims + 1).tolist()
+        kwargs = dict(start_ball=start, stop_ball=stop, score=runs, wickets=wickets, prepared=prepared,
+                      chase_cdf=chase_cdf)
+        sample, strike, partner = _sample_matchday_innings(tables, 11, plan, seeds[0], target,
+                                                            capture_state=True, **kwargs)
+        delivery_count = dot_count = boundary_count = 0
+        if batch_chase:
+            forecast = _sample_innings(
+                tables, 11, len(bowls), plan, n_sims, seeds[1], target=np.full(n_sims, target - 1),
+                start_wickets=wickets, live_start=(start, runs), chase_pressure=pressure,
+            )
+            scores, down = forecast.runs, forecast.wickets
+        else:
+            final = np.empty((n_sims, 3), dtype=int)
+            for i, draw in enumerate(seeds[1:]):
+                events = _sample_matchday_innings(tables, 11, plan, draw, target, **kwargs)
+                end = events[-1]
+                final[i] = end.score, end.wickets, end.legal_balls
+                if bowler_id is not None:
+                    delivery_count += sum(event.legal for event in events)
+                    dot_count += sum(event.legal and event.runs == 0 for event in events)
+                    boundary_count += sum(event.legal and event.bat_runs in (4, 6) for event in events)
+            scores, down, balls = final.T
+
+        wp = self._matchday_win_model
+        context = wp._live_venue(venue_canonical)
+
+        def odds(score, wickets, legal_balls):
+            values = wp.batting_win_prob(innings, 120 - np.asarray(legal_balls), score, wickets, *context, target)
+            if target is not None:
+                tied = (np.asarray(score) == target - 1) & ((np.asarray(wickets) == 10) | (np.asarray(legal_balls) == 120))
+                values = np.where(tied, 0.5, values)
+            return values
+
+        curve = odds([event.score for event in sample], [event.wickets for event in sample],
+                     [event.legal_balls for event in sample])
+        replay = []
+        for event, probability in zip(sample, curve):
+            def batter_name(slot):
+                pid = bats[slot]
+                return player_label(self.players, pid) if pid is not None else "Unassigned batter"
+
+            pid = bowls[event.bowler]
+            bowler_name = (player_label(self.players, pid) if pid is not None else
+                           f"Relief bowler {event.bowler - bowls.index(None) + 1}")
+            striker_name = batter_name(event.striker)
+            outcome = ("W" if event.dismissed is not None else "WD" if event.wide else "NB" if event.no_ball
+                       else str(event.bat_runs))
+            unit = "wide" if event.wide else "run"
+            detail = f"{event.runs} {unit}{'s' if event.runs != 1 else ''}"
+            if event.dismissed is not None:
+                detail = f"{batter_name(event.dismissed)} is out" + (f", {detail}" if event.wide else "")
+            replay.append({
+                "ball_label": f"{event.over}.{(event.legal_balls - 1) % 6 + 1 if event.legal else event.legal_balls % 6 + 1}",
+                "striker_name": striker_name, "bowler_name": bowler_name, "outcome": outcome,
+                "runs": event.runs, "is_legal": event.legal, "is_wicket": event.dismissed is not None, "score_after": event.score,
+                "wickets_after": event.wickets, "batting_win_prob_after": round(float(probability), 4),
+                "commentary": f"{bowler_name} to {striker_name}, {detail}.",
+            })
+
+        last = sample[-1]
+        complete = last.legal_balls == 120 or last.wickets == 10 or (target is not None and last.score >= target)
+        if target is None or not complete:
+            summary = f"{last.score}/{last.wickets} after {_scorecard_overs(last.legal_balls)} overs"
+        elif last.score >= target:
+            summary = f"Chase won by {10 - last.wickets} wickets"
+        elif last.score == target - 1:
+            summary = "Scores level. Super Over required."
+        else:
+            summary = f"Chase lost by {target - 1 - last.score} runs"
+
+        def objective(values, name):
+            low, middle, high = np.percentile(values, [10, 50, 90])
+            return {f"mean_{name}": float(np.mean(values)), f"median_{name}": float(middle),
+                    f"p10_{name}": float(low), f"p90_{name}": float(high)}
+
+        def histogram(values, key):
+            return [{key: int(value), "count": int(count)} for value, count in sorted(Counter(values).items())]
+
+        if bowler_id is not None:
+            probabilities = odds(scores, down, balls)
+            batting_odds = objective(probabilities, "batting_wp_after")
+            del batting_odds["median_batting_wp_after"]
+            return {
+                "n_sims": n_sims, "bowler_id": bowler_id, "balls": replay,
+                "batting_win_prob_before": round(float(odds(runs, wickets, start)[0]), 4),
+                "end_state": {"over": float(_scorecard_overs(last.legal_balls)), "runs": last.score,
+                              "wickets": last.wickets, "striker_id": bats[strike] if strike is not None else None,
+                              "non_striker_id": bats[partner] if partner is not None else None,
+                              "next_batter_ids": [pid for pid in bats[last.wickets + 2:] if pid is not None],
+                              "innings_complete": complete, "result_summary": summary},
+                "distribution": {**objective(scores - runs, "runs"), **batting_odds,
+                                 "wicket_prob": float(np.mean(down > wickets)),
+                                 "dot_pct": dot_count / max(1, delivery_count),
+                                 "boundary_pct": boundary_count / max(1, delivery_count),
+                                 "chase_completed_prob": float(np.mean(scores >= target)) if target else None,
+                                 "runs_histogram": histogram(scores - runs, "runs")},
+            }
+
+        sample_overs = []
+        for over_num in dict.fromkeys(event.over for event in sample):
+            deliveries = [ball for event, ball in zip(sample, replay) if event.over == over_num]
+            finish = deliveries[-1]
+            sample_overs.append({"over_num": over_num + 1, "bowler_id": bowls[plan[over_num]],
+                                 "bowler_name": finish["bowler_name"], "runs": sum(b["runs"] for b in deliveries),
+                                 "wickets": sum(b["is_wicket"] for b in deliveries), "score_after": finish["score_after"],
+                                 "batting_wp_after": finish["batting_win_prob_after"], "balls": deliveries})
+        return {"n_sims": n_sims, **objective(scores, "score"), "all_out_prob": float(np.mean(down == 10)),
+                "chase_win_prob": float(np.mean(scores >= target)) if target else None,
+                "mean_wickets": float(np.mean(down)), "score_distribution": histogram(scores, "score"),
+                "sample_overs": sample_overs, "sample_result_summary": summary,
+                "quota_note": (f"Relief bowlers covered {shortage} unassigned {'over' if shortage == 1 else 'overs'} to complete a legal rotation."
+                               if shortage else None)}
+
+    def _scenario_chase_pressure(self, tables):
+        neutral = self._simulation_tables(
+            [None], [None], [self._bowling_type(None)], [0] * 20, None, 2, "all_time",
+        )
+        pressure = _chase_pressure_probabilities(str(getattr(self, "db_path", DEFAULT_DB)))
+        return _ChasePressure(pressure, tables, neutral)
+
+    def simulate_over(self, **kwargs):
+        return self._scenario_samples(**kwargs)
+
+    def simulate_innings(self, **kwargs):
+        return self._scenario_samples(**kwargs)
+
     def _team_projection(self, name, batters, bowlers, batting, bowling, win_prob):
         runs = batting.batter_runs.mean(axis=0)
         balls = batting.batter_balls.mean(axis=0)
         bat_projections = [{
             "player_id": player, "full_name": self.players[player]["full_name"],
+            "display_name": self.players[player]["full_name"],
             "avg_runs": float(runs[i]), "avg_balls": float(balls[i]),
             "projected_sr": float(100 * runs[i] / balls[i]) if balls[i] else None,
             "prob_30_plus": float((batting.batter_runs[:, i] >= 30).mean()),
@@ -1374,6 +1793,7 @@ class BallSimulatorModel:
         wickets = bowling.bowler_wickets.mean(axis=0)
         bowl_projections = [{
             "player_id": player, "full_name": self.players[player]["full_name"],
+            "display_name": self.players[player]["full_name"],
             "overs": float(bowled[i] / 6), "avg_runs": float(conceded[i]), "avg_wickets": float(wickets[i]),
             "projected_econ": float(6 * conceded[i] / bowled[i]) if bowled[i] else None,
             "p_2plus_wickets": float((bowling.bowler_wickets[:, i] >= 2).mean()),
@@ -1407,6 +1827,7 @@ class BallSimulatorModel:
                 corr = np.divide(covariance, norm, out=np.zeros(len(ids)), where=norm > 0).clip(-1, 1)
                 for pid, correlation in zip(ids, corr):
                     impacts.append({"player_id": pid, "full_name": self.players[pid]["full_name"],
+                                    "display_name": self.players[pid]["full_name"],
                                     "team": f"team{team}", "role": role, "win_correlation": float(correlation)})
         ranked = sorted(impacts, key=lambda player: -abs(player["win_correlation"]))
         strongest = {}
@@ -1432,8 +1853,9 @@ class BallSimulatorModel:
         def simulate_order(first_side, n, rng_seed):
             def sample(side, innings, target=None):
                 other = 1 - side
-                tables = self._simulation_tables(
-                    batters[side], bowlers[other], types[other], plans[other], venue_canonical, innings, era,
+                tables = self._match_tables(
+                    tuple(batters[side]), tuple(bowlers[other]), tuple(types[other]), tuple(plans[other]),
+                    venue_canonical, innings, era,
                 )
                 return _sample_innings(tables, len(batters[side]), len(bowlers[other]), plans[other],
                                        n, rng_seed + innings - 1, target=target)
@@ -1518,8 +1940,8 @@ class BallSimulatorModel:
 
         def tables(side, innings):
             other = 1 - side
-            return self._simulation_tables(batters[side], bowlers[other], types[other], plans[other],
-                                           venue_canonical, innings, era)
+            return self._match_tables(tuple(batters[side]), tuple(bowlers[other]), tuple(types[other]),
+                                      tuple(plans[other]), venue_canonical, innings, era)
 
         return self._play_matchday(names, batters, bowlers, plans, venue_canonical,
                                    seed, era, batting_first, wp_model, tables)
@@ -1592,12 +2014,13 @@ class BallSimulatorModel:
                 if out is None:
                     dismissal = "not out" if row.did_bat else "did not bat"
                 elif out.credited_wicket:
-                    bowler = players[opposition[out.bowler]]
-                    dismissal = f"b {bowler.get('name') or bowler['full_name']}"
+                    bowler = players[opposition[out.bowler]]["full_name"]
+                    dismissal = f"b {bowler}"
                 else:
                     dismissal = "run out"
                 bat_lines.append({
                     "player_id": pid, "full_name": players[pid]["full_name"], "runs": row.runs, "balls": row.balls,
+                    "display_name": players[pid]["full_name"],
                     "fours": row.fours, "sixes": row.sixes, "sr": _rate(row.runs, row.balls, 100),
                     "out": out is not None, "dismissal_text": dismissal, "did_bat": row.did_bat,
                     "rating": rating, "wpa": total_wpa, "batting_wpa": row.wpa if row.balls else None,
@@ -1609,6 +2032,7 @@ class BallSimulatorModel:
                 overs = _scorecard_overs(row.balls)
                 bowl_lines.append({
                     "player_id": pid, "full_name": players[pid]["full_name"], "overs_str": overs,
+                    "display_name": players[pid]["full_name"],
                     "balls": row.balls, "deliveries_bowled": row.deliveries_bowled, "runs": row.runs,
                     "wickets": row.wickets, "econ": _rate(row.runs, row.balls, 6),
                     "dots": row.dots, "maidens": row.maidens, "rating": rating, "wpa": total_wpa,
@@ -1623,6 +2047,7 @@ class BallSimulatorModel:
                 lines = [summaries[pid] for summaries in (batting_summaries, bowling_summaries) if pid in summaries]
                 candidates.append({
                     "player_id": pid, "full_name": players[pid]["full_name"], "team": team,
+                    "display_name": players[pid]["full_name"],
                     "rating": rating, "wpa": wpa, "summary_line": f"{' & '.join(lines)} · {wpa:+.2f} WPA",
                 })
             last = innings[i][-1]
@@ -1633,13 +2058,13 @@ class BallSimulatorModel:
             }
         candidates.sort(key=lambda row: -row["wpa"])
         best = candidates[0]
-        ties = [{"player_id": row["player_id"], "full_name": row["full_name"], "team": row["team"]}
+        ties = [{key: row[key] for key in ("player_id", "full_name", "display_name", "team")}
                 for row in candidates[1:] if row["wpa"] == best["wpa"]]
         return cards, {**best, "tied_with": ties}
 
     def optimize_entry_point(
         self, batter_id: str, venue_canonical: str, opposition_bowler_ids: list[str] | None = None,
-        innings: int = 1, n_sims: int = 1000, seed: int = 42, era: str = DEFAULT_ERA,
+        innings: int = 1, n_sims: int = 400, seed: int = 42, era: str = DEFAULT_ERA,
     ) -> dict:
         self._validate_era(era)
         self._validate_players([batter_id], 1, 1, "batter")
@@ -1648,6 +2073,10 @@ class BallSimulatorModel:
             raise ValueError("Innings must be 1 or 2")
         bowlers = [] if opposition_bowler_ids is None else opposition_bowler_ids
         self._validate_players(bowlers, 0, 11, "opposition bowlers")
+        return deepcopy(self._entry_point_cached(batter_id, venue_canonical, tuple(bowlers), innings, n_sims, seed, era))
+
+    @lru_cache(maxsize=32)
+    def _entry_point_cached(self, batter_id, venue_canonical, bowlers, innings, n_sims, seed, era):
         default_types = ["Right-arm Pace", "Leg-spin", "Left-arm Pace", "Left-arm Orthodox", "Right-arm Pace"]
         missing = max(0, 5 - len(bowlers))
         types = [self._bowling_type(player) for player in bowlers] + default_types[:missing]
@@ -1658,28 +2087,27 @@ class BallSimulatorModel:
         tables = self._simulation_tables([None, batter_id], bowlers, types, plan, venue_canonical, innings, era)
         cdf, *event_tables = tables
         replacement = np.repeat(cdf[:, :1], 11, axis=1)
+        entry_states = [(entry - 1, *self.entry_states[innings, entry - 1]) for entry in ENTRY_OVERS]
+        paired = _sample_innings((replacement, *event_tables), 11, len(bowlers), plan, n_sims, seed,
+                                  entry_comparison=(entry_states, cdf[:, 1]))
         curve = []
-        for entry in ENTRY_OVERS:
-            start = entry - 1
-            wickets, prior_balls = self.entry_states[innings, start]
+        for index, (start, wickets, _) in enumerate(entry_states):
             slot = wickets + 1 if wickets else 0
-            named = replacement.copy()
-            named[:, slot] = cdf[:, 1]
-            state = {"start_over": start, "start_wickets": wickets, "partner_balls": prior_balls}
-            with_batter = _sample_innings((named, *event_tables), 11, len(bowlers), plan, n_sims, seed, **state)
-            average = _sample_innings((replacement, *event_tables), 11, len(bowlers), plan, n_sims, seed, **state)
-            added = with_batter.runs - average.runs
+            offset = index * 2 * n_sims
+            featured = slice(offset, offset + n_sims)
+            baseline = slice(offset + n_sims, offset + 2 * n_sims)
+            added = paired.runs[featured] - paired.runs[baseline]
             mean = float(added.mean())
             uncertainty = 1.96 * float(added.std(ddof=1)) / np.sqrt(n_sims)
-            batter_runs = float(with_batter.batter_runs[:, slot].mean())
-            batter_balls = float(with_batter.batter_balls[:, slot].mean())
+            batter_runs = float(paired.batter_runs[featured, slot].mean())
+            batter_balls = float(paired.batter_balls[featured, slot].mean())
             curve.append({
-                "entry_over": entry, "phase": OVER_PHASES[start],
+                "entry_over": start + 1, "phase": OVER_PHASES[start],
                 "expected_team_runs_added": mean, "runs_added_ci": [float(mean - uncertainty), float(mean + uncertainty)],
                 "expected_batter_runs": batter_runs, "expected_batter_balls": batter_balls,
                 "expected_batter_sr": _rate(batter_runs, batter_balls, 100),
-                "expected_boundary_pct": _rate(float(with_batter.batter_boundaries[:, slot].mean()), batter_balls, 100),
-                "dismissal_prob": float(with_batter.batter_dismissed[:, slot].mean()),
+                "expected_boundary_pct": _rate(float(paired.batter_boundaries[featured, slot].mean()), batter_balls, 100),
+                "dismissal_prob": float(paired.batter_dismissed[featured, slot].mean()),
             })
         best = max(curve, key=lambda row: row["expected_team_runs_added"])
         over = best["entry_over"]
@@ -1696,6 +2124,7 @@ class BallSimulatorModel:
         direction = "more" if added_runs >= 0 else "fewer"
         return {
             "player_id": batter_id, "full_name": player["full_name"], "venue_canonical": venue_canonical,
+            "display_name": player["full_name"],
             "innings": innings, "n_sims": n_sims, "seed": seed, "era": era, "curve": curve,
             "optimal_entry_over": over, "optimal_window_label": window,
             "insight": (f"With {player['full_name']} entering in over {over}, the team projects to score "

@@ -11,6 +11,11 @@ const PHASES = ["Powerplay", "Middle", "Death"];
 const BOWLING_TYPES = ["Right-arm Pace", "Left-arm Pace", "Off-spin", "Leg-spin", "Left-arm Orthodox", "Left-arm Wrist-spin"];
 const ERAS = ["Pre-Impact Sub", "Impact Sub Era"];
 
+function formatSignificance(value: number | null | undefined) {
+  const p = fmtP(value);
+  return !isNum(value) ? "p unavailable" : p.startsWith("<") ? "p " + p : "p = " + p;
+}
+
 type ChartGroup = "type" | "phase";
 
 interface SliceRow {
@@ -46,7 +51,7 @@ export default function LeftRightView() {
       <PageHeader
         eyebrow="Batting Partnerships"
         title="Does a left-right pair really score faster?"
-        subtitle="Every IPL ball where one left-hander and one right-hander were at the crease, against same-hand pairs. The same-hand rate is re-weighted to the same phase and season mix, and the p-value counts each match once, so a few big games cannot fake an effect."
+        subtitle="Left-right and same-hand pairs are compared in the same phase, season, striker hand and bowling style. This accounts for who faced the ball and what was bowled."
       />
       {res.error != null && <ErrorBanner error={res.error} onRetry={res.reload} />}
       {!d && !res.error && (
@@ -76,25 +81,25 @@ function Body({ d }: { d: LeftRightSummary }) {
           <Stat
             label="Left-right vs same-hand SR"
             value={`${fmtNum(o.matched_left_right_sr, 1)} vs ${fmtNum(o.matched_baseline_sr, 1)}`}
-            sub={`${fmtSigned(o.delta_sr, 2)} SR · p = ${fmtP(o.p_value)} · ${fmtInt(o.match_clusters)} matches`}
+            sub={`${fmtSigned(o.delta_sr, 2)} SR · ${formatSignificance(o.p_value)} · ${fmtInt(o.match_clusters)} matches`}
             accent="turf"
           />
           <Stat
             label="Spin surge"
             value={fmtSigned(spin?.delta_sr, 2)}
-            sub={`SR edge against spin (p = ${fmtP(spin?.p_value)}); against pace ${fmtSigned(pace?.delta_sr, 2)}`}
+            sub={`SR edge against spin (${formatSignificance(spin?.p_value)}); against pace ${fmtSigned(pace?.delta_sr, 2)}`}
             accent={sigTone(spin?.p_value) === "turf" ? "turf" : undefined}
           />
           <Stat
             label="Left-arm Orthodox surge"
             value={fmtSigned(sla?.delta_sr, 2)}
-            sub={`${fmtNum(sla?.matched_left_right_sr, 1)} vs ${fmtNum(sla?.matched_baseline_sr, 1)} · p = ${fmtP(sla?.p_value)}`}
+            sub={`${fmtNum(sla?.matched_left_right_sr, 1)} vs ${fmtNum(sla?.matched_baseline_sr, 1)} · ${formatSignificance(sla?.p_value)}`}
             accent={sigTone(sla?.p_value) === "turf" ? "turf" : undefined}
           />
           <Stat
             label="Impact Sub era shift"
             value={fmtSigned(eraShift, 2)}
-            sub={`Edge ${fmtSigned(pre?.delta_sr, 2)} before 2023, ${fmtSigned(post?.delta_sr, 2)} since (p = ${fmtP(post?.p_value)})`}
+            sub={`Edge ${fmtSigned(pre?.delta_sr, 2)} before 2023, ${fmtSigned(post?.delta_sr, 2)} since. Post-2023 edge vs zero: ${formatSignificance(post?.p_value)}.`}
             accent={isNum(eraShift) ? (eraShift < 0 ? "crimson" : "turf") : undefined}
           />
         </div>
@@ -107,7 +112,7 @@ function Body({ d }: { d: LeftRightSummary }) {
 
       <Card pad={false} className="overflow-hidden">
         <div className="px-5 pt-5">
-          <SectionTitle title="Every slice" subtitle="Strike rates are re-weighted to the left-right pairs' phase and season mix; boundary, dot and dismissal rates are raw." />
+          <SectionTitle title="Every slice" subtitle="Strike rates use matched balls. Boundary, dot and dismissal rates use all balls in the split." />
         </div>
         <DataTable rows={rows} columns={COLUMNS} rowKey={(r) => r.key} dense maxHeight="560px" />
       </Card>
@@ -129,9 +134,9 @@ function EdgeChart({ d }: { d: LeftRightSummary }) {
       <SectionTitle
         icon={<Users size={16} />}
         title="Left-right vs same-hand strike rate"
-        subtitle="The gap is widest against finger and wrist spin turning into one batter and away from the other."
+        subtitle="Compare the strike rates after matching the striker’s hand, bowling style, phase and season."
         right={
-          <Segmented
+          <Segmented ariaLabel="Group partnerships by"
             size="sm"
             value={group}
             onChange={setGroup}
@@ -155,7 +160,7 @@ function EdgeChart({ d }: { d: LeftRightSummary }) {
                 {...tooltipProps}
                 labelFormatter={(_, pl) => {
                   const r = pl?.[0]?.payload;
-                  return r ? `${r.label} · edge ${fmtSigned(r.delta, 2)} SR · p = ${fmtP(r.p)} · ${fmtInt(r.balls)} LR balls` : "";
+                  return r ? `${r.label} · edge ${fmtSigned(r.delta, 2)} SR · ${formatSignificance(r.p)} · ${fmtInt(r.balls)} LR balls` : "";
                 }}
                 formatter={(v, n) => [fmtNum(Number(v), 1), String(n)]}
               />

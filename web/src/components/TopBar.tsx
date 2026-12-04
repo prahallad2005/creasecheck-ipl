@@ -1,19 +1,17 @@
 import { useEffect, useRef, useState } from "react";
-import { Activity, Search, SlidersHorizontal } from "lucide-react";
+import { Activity, Archive, FlaskConical, Gavel, House, Play, ScanSearch, Search, SlidersHorizontal } from "lucide-react";
 import { api } from "../lib/api";
 import { fmtInt } from "../lib/format";
 import { useAsync } from "../lib/hooks";
-import { HUBS, href, hubOf, type TabKey } from "../lib/router";
+import { HUBS, href, hubOf, type HubKey, type TabKey } from "../lib/router";
 import { CommandPalette } from "./CommandPalette";
 import PreferencesDrawer from "./PreferencesDrawer";
 import { cx } from "./ui";
 
+const workspaceIcons = { home: House, archive: Archive, lab: FlaskConical, market: Gavel, simulator: Play, desk: ScanSearch } satisfies Record<HubKey, typeof House>;
+
 function CoveragePill() {
-  const health = useAsync(async (signal) => {
-    await Promise.resolve();
-    signal.throwIfAborted();
-    return api.health(signal);
-  }, "health");
+  const health = useAsync(api.health, "health");
   useEffect(() => {
     if (!health.error) return;
     const timer = window.setInterval(health.reload, 8000);
@@ -47,12 +45,12 @@ function CoveragePill() {
   );
 }
 
-function revealCurrent(nav: HTMLElement | null, fade = 0) {
+function revealCurrent(nav: HTMLElement | null) {
   const current = nav?.querySelector<HTMLElement>("[aria-current]");
   if (!nav || !current) return;
   const viewport = nav.getBoundingClientRect();
   const link = current.getBoundingClientRect();
-  const right = viewport.right - Math.max(12, viewport.width * fade);
+  const right = viewport.right - 12;
   if (link.left < viewport.left) nav.scrollLeft += link.left - viewport.left;
   else if (link.right > right) nav.scrollLeft += link.right - right;
 }
@@ -77,7 +75,7 @@ export function TopBar({ tab }: { tab: TabKey }) {
   }, []);
 
   useEffect(() => {
-    revealCurrent(workspaceRef.current, window.innerWidth < 640 ? 0.12 : 0);
+    revealCurrent(workspaceRef.current);
     revealCurrent(viewsRef.current);
   }, [tab]);
 
@@ -109,13 +107,13 @@ export function TopBar({ tab }: { tab: TabKey }) {
                 <span className="h-4 w-[3px] rounded-sm bg-mint" />
               </span>
             </span>
-            <span aria-hidden="true" className="hidden text-xl font-extrabold tracking-[-.065em] text-ink sm:inline">
+            <span aria-hidden="true" className="text-lg font-extrabold tracking-[-.065em] text-ink sm:text-xl">
               Crease<span className="text-turf">Check</span>
             </span>
           </a>
-          <div className="h-full min-w-0 flex-1">
-            <nav ref={workspaceRef} aria-label="Workspaces" className="no-scrollbar h-full overflow-x-auto [mask-image:linear-gradient(to_right,black_88%,transparent)] sm:[mask-image:none]">
-              <ul className="flex h-full min-w-max items-stretch gap-0.5 pr-8 sm:pr-0 lg:gap-2">
+          <div className="hidden h-full min-w-0 flex-1 md:block">
+            <nav ref={workspaceRef} aria-label="Desktop workspaces" className="no-scrollbar h-full overflow-x-auto">
+              <ul className="flex h-full min-w-max items-stretch gap-0.5 lg:gap-2">
                 {HUBS.map(workspace => {
                   const active = workspace.key === hub.key;
                   const landing = workspace.routes[0].tab;
@@ -134,7 +132,7 @@ export function TopBar({ tab }: { tab: TabKey }) {
               </ul>
             </nav>
           </div>
-          <div className="flex shrink-0 items-center gap-1 sm:gap-2">
+          <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-2">
             <button
               type="button"
               className="flex h-8 items-center gap-2 rounded-md border border-hair bg-paper px-2 text-xs font-semibold text-ink-soft hover:border-turf hover:text-turf"
@@ -155,6 +153,17 @@ export function TopBar({ tab }: { tab: TabKey }) {
           </div>
         </div>
       </div>
+      <nav aria-label="Mobile workspaces" className="grid grid-cols-6 border-b border-hair bg-paper md:hidden">
+        {HUBS.map(workspace => {
+          const active = workspace.key === hub.key;
+          const landing = workspace.routes[0].tab;
+          const Icon = workspaceIcons[workspace.key];
+          return <a key={workspace.key} href={href(landing)} aria-current={active ? tab === landing ? "page" : "location" : undefined}
+            className={cx("flex min-w-0 flex-col items-center justify-center gap-0.5 border-b-2 py-1.5 text-[10px] font-bold leading-tight", active ? "border-turf bg-turf-soft text-turf-strong" : "border-transparent text-ink-soft hover:bg-chalk")}>
+            <Icon size={16} aria-hidden="true" />{workspace.label}
+          </a>;
+        })}
+      </nav>
       {subRoutes && (
         <div className="h-9 border-b border-hair bg-grid">
           <div className="relative mx-auto h-full max-w-[1320px] after:pointer-events-none after:absolute after:inset-y-0 after:right-0 after:w-6 after:bg-linear-to-l after:from-grid sm:after:hidden">

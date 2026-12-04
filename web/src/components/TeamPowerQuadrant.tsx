@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState, type FocusEvent } from "react";
+import { useId, useLayoutEffect, useRef, useState, type FocusEvent, type ReactNode } from "react";
 import { ReferenceLine, ResponsiveContainer, Scatter, ScatterChart, Tooltip, XAxis, YAxis, useActiveTooltipDataPoints, useIsTooltipActive, usePlotArea, useXAxisScale, useYAxisScale, type ScatterShapeProps } from "recharts";
 import { api } from "../lib/api";
 import { fmtInt, fmtNum, fmtPct, fmtSigned, isNum } from "../lib/format";
@@ -15,6 +15,7 @@ export interface TeamPowerQuadrantProps {
   initialSeason?: number;
   initialCycle?: string;
   showTable?: boolean;
+  footer?: ReactNode;
   onSelectTeam?: (team: string) => void;
 }
 
@@ -68,7 +69,7 @@ const CORNERS = [
   { label: "Rebuilding", right: false, bottom: true, color: C.crimson },
   { label: "Explosive Batting", right: true, bottom: true, color: C.amber },
 ];
-const GUIDE_LABEL_POSITIONS = [0.2, 0.8, 0.25, 0.75, 0.3, 0.7, 0.35, 0.65, 0.4, 0.6, 0.45, 0.55, 0.5, 0.15, 0.85];
+const GUIDE_LABEL_POSITIONS = [0.2, 0.8, 0.25, 0.75, 0.15, 0.85, 0.3, 0.7, 0.35, 0.65];
 
 export function TeamPowerQuadrant({
   compact = false,
@@ -77,6 +78,7 @@ export function TeamPowerQuadrant({
   initialSeason,
   initialCycle = "2025-2026",
   showTable = false,
+  footer,
   onSelectTeam,
 }: TeamPowerQuadrantProps) {
   const [era, setEra] = useState(initialEra);
@@ -96,12 +98,10 @@ export function TeamPowerQuadrant({
     } else if (mode === "cycle") {
       result = await api.teamPowerTiers({ cycle }, signal);
     } else {
-      const catalog = seasonOverride === undefined ? await api.teamPowerTiers(undefined, signal) : null;
-      const year = seasonOverride ?? catalog?.available_seasons?.[0];
-      result = year === undefined && catalog ? catalog : await api.teamPowerTiers({ season: year }, signal);
+      result = await api.teamPowerTiers({ season: seasonOverride ?? "latest" }, signal);
     }
     return { key: requestKey, result };
-  }, requestKey);
+  }, "quadrant:" + requestKey, true, 30 * 60_000);
   const metadata = tiers.data?.result;
   const current = tiers.data?.key === requestKey ? tiers.data.result : null;
   const seasons = metadata?.available_seasons ?? [];
@@ -127,7 +127,7 @@ export function TeamPowerQuadrant({
   const height = compact ? 260 : 420;
 
   return (
-    <Card>
+    <Card className={footer ? "flex min-w-0 flex-col" : undefined}>
       <div className={cx("flex flex-wrap items-center gap-x-4 gap-y-2", compact ? "mb-2" : "mb-3 justify-between")}>
         <div>
           <h3 className={cx("editorial-heading text-ink", compact ? "text-xl" : "text-2xl")}>IPL Team Power Quadrant</h3>
@@ -140,9 +140,7 @@ export function TeamPowerQuadrant({
           )}
         </div>
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-          <div role="group" aria-label="Analysis window">
-            <Segmented value={mode} options={compact ? compactModes : MODES} onChange={setMode} size="sm" />
-          </div>
+          <Segmented ariaLabel="Team power analysis window" value={mode} options={compact ? compactModes : MODES} onChange={setMode} size="sm" />
           {!compact && mode === "season" && (
             <div className="flex items-center gap-1" role="group" aria-label="Season navigation">
               <button type="button" aria-label="Previous IPL season" className={SEASON_STEP}
@@ -164,14 +162,10 @@ export function TeamPowerQuadrant({
             </select>
           )}
           {!compact && mode === "era" && (
-            <div role="group" aria-label="Era">
-              <Segmented value={era} options={eraOptions} onChange={setEra} size="sm" />
-            </div>
+            <Segmented ariaLabel="Team power era" value={era} options={eraOptions} onChange={setEra} size="sm" />
           )}
-          <div role="group" aria-label="Phase">
-            <Segmented value={phase} options={compact ? PHASE_OPTIONS.map(({ value, compactLabel }) => ({ value, label: compactLabel })) : PHASE_OPTIONS}
-              onChange={setPhase} size="sm" />
-          </div>
+          <Segmented ariaLabel="Team power phase" value={phase} options={compact ? PHASE_OPTIONS.map(({ value, compactLabel }) => ({ value, label: compactLabel })) : PHASE_OPTIONS}
+            onChange={setPhase} size="sm" />
         </div>
       </div>
       <AsyncBlock
@@ -208,6 +202,7 @@ export function TeamPowerQuadrant({
           </>
         )}
       </AsyncBlock>
+      {footer && <div className="mt-auto pt-3"><div className="border-t border-hair pt-3">{footer}</div></div>}
     </Card>
   );
 }
@@ -258,7 +253,7 @@ function QuadrantChart({
           const point = payload?.[0]?.payload as TeamPoint | undefined;
           return active && point ? <TeamTooltip point={point} phase={phase} /> : null;
         }} />
-        <QuadrantTeams points={points} xDomain={xDomain} yDomain={yDomain} compact={compact} favoriteTeam={favoriteTeam} selectedTeam={selectedTeam} onSelectTeam={onSelectTeam} />
+        <QuadrantTeams points={points} xDomain={xDomain} yDomain={yDomain} avgBat={avgBat} avgBowl={avgBowl} compact={compact} favoriteTeam={favoriteTeam} selectedTeam={selectedTeam} onSelectTeam={onSelectTeam} />
       </ScatterChart>
     </ResponsiveContainer>
   );
@@ -285,7 +280,7 @@ function intersects(a: LabelBox, b: LabelBox) {
   return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
 }
 
-function QuadrantGuides({ plot, xScale, yScale, xDomain, yDomain, compact, badges, radius }: {
+function QuadrantGuides({ plot, xScale, yScale, xDomain, yDomain, compact, badges, radius, avgBat, avgBowl }: {
   plot: Plot;
   xScale: NonNullable<ReturnType<typeof useXAxisScale>>;
   yScale: NonNullable<ReturnType<typeof useYAxisScale>>;
@@ -294,6 +289,8 @@ function QuadrantGuides({ plot, xScale, yScale, xDomain, yDomain, compact, badge
   compact: boolean;
   badges: Position[];
   radius: number;
+  avgBat?: number | null;
+  avgBowl?: number | null;
 }) {
   const textGroup = useRef<SVGGElement>(null);
   const [metrics, setMetrics] = useState<Record<string, DOMRect>>({});
@@ -318,6 +315,8 @@ function QuadrantGuides({ plot, xScale, yScale, xDomain, yDomain, compact, badge
     return bounds ? [labelBox(bounds, corner, 8)] : [];
   });
   const measuredCorners = obstacles.length === corners.length;
+  const crossX = isNum(avgBat) ? xScale(avgBat) : null;
+  const crossY = isNum(avgBowl) ? yScale(avgBowl) : null;
   const guides = NET_RPO_LINES.map(({ net, label }) => {
     // y = x - net, clipped to the shared plotting rectangle.
     const start = Math.max(xDomain[0], yDomain[0] + net);
@@ -336,6 +335,8 @@ function QuadrantGuides({ plot, xScale, yScale, xDomain, yDomain, compact, badge
       const position = { x: x1 + t * (x2 - x1), y: y1 + t * (y2 - y1) };
       const box = labelBox(bounds, position, 2, angle);
       if (box.left < plot.x || box.right > plot.x + plot.width || box.top < plot.y || box.bottom > plot.y + plot.height) continue;
+      if (isNum(crossX) && box.left - 3 <= crossX && box.right + 3 >= crossX) continue;
+      if (isNum(crossY) && box.top - 3 <= crossY && box.bottom + 3 >= crossY) continue;
       if (obstacles.some(obstacle => intersects(box, obstacle))) continue;
       const touchesBadge = badges.some(badge => {
         const dx = Math.max(box.left - badge.x, 0, badge.x - box.right);
@@ -431,10 +432,12 @@ function placeBadges(anchors: TeamAnchor[], plot: Plot, radius: number) {
   });
 }
 
-function QuadrantTeams({ points, xDomain, yDomain, compact, favoriteTeam, selectedTeam, onSelectTeam }: {
+function QuadrantTeams({ points, xDomain, yDomain, avgBat, avgBowl, compact, favoriteTeam, selectedTeam, onSelectTeam }: {
   points: TeamPoint[];
   xDomain: Domain;
   yDomain: Domain;
+  avgBat?: number | null;
+  avgBowl?: number | null;
   compact: boolean;
   favoriteTeam: string;
   selectedTeam: string | null;
@@ -464,15 +467,17 @@ function QuadrantTeams({ points, xDomain, yDomain, compact, favoriteTeam, select
 
   return (
     <>
-      <QuadrantGuides plot={plot} xScale={xScale} yScale={yScale} xDomain={xDomain} yDomain={yDomain} compact={compact} badges={badges} radius={radius} />
+      <QuadrantGuides plot={plot} xScale={xScale} yScale={yScale} xDomain={xDomain} yDomain={yDomain} compact={compact} badges={badges} radius={radius} avgBat={avgBat} avgBowl={avgBowl} />
       <g aria-hidden="true" pointerEvents="none">
         {anchors.map(({ team, color, anchor }, index) => {
           const badge = badges[index];
           const selected = team === selectedTeam;
+          const gap = Math.min(Infinity, ...anchors.filter(other => other.team !== team).map(other => distance(other.anchor, anchor)));
+          const dotRadius = Math.min(4, gap / 2 - 0.75);
           return <g key={team}>
             {distance(anchor, badge) > 4 && <line x1={anchor.x} y1={anchor.y} x2={badge.x} y2={badge.y}
               stroke={color} strokeOpacity={selected ? 0.9 : 0.5} strokeWidth={selected ? 1.4 : 1} />}
-            <circle cx={anchor.x} cy={anchor.y} r={5} fill={color} stroke={selected ? C.ink : "white"} strokeWidth={1} />
+            {dotRadius >= 0.75 && <circle cx={anchor.x} cy={anchor.y} r={dotRadius} fill={color} stroke={selected ? C.ink : "white"} strokeWidth={1} />}
           </g>;
         })}
       </g>
@@ -497,10 +502,10 @@ function TeamBadge({
   const keepBadgeFocus = (event: FocusEvent) => event.stopPropagation();
   const badge = (
     <g aria-hidden="true">
-      <circle cx={x} cy={y} r={radius - 1} fill={row.color} stroke={active ? C.ink : favorite ? C.turf : "white"} strokeWidth={active || favorite ? 2 : 1.25}
+      <circle cx={x} cy={y} r={radius - 1} fill={row.short_name === "CSK" ? "#f5c400" : row.color} stroke={active ? C.ink : favorite ? C.turf : "white"} strokeWidth={active || favorite ? 2 : 1.25}
         className="group-focus-visible/team-badge:stroke-ink group-focus-visible/team-badge:stroke-2" />
-      <text x={x} y={y} dy="0.34em" textAnchor="middle" fill="white" fontWeight={800}
-        fontSize={row.short_name.length > 3 ? 8 : 9} stroke="#0f172a" strokeWidth={0.9} paintOrder="stroke">
+      <text x={x} y={y} dy="0.34em" textAnchor="middle" fill={row.short_name === "CSK" ? "#102421" : "white"} fontWeight={800}
+        fontSize={row.short_name.length > 3 ? 8 : 9} stroke={row.short_name === "CSK" ? "none" : "#0f172a"} strokeWidth={0.9} paintOrder="stroke">
         {row.short_name}
       </text>
     </g>

@@ -279,7 +279,7 @@ def parse_match(match_id: str, data: dict) -> tuple[dict, list[dict], dict[str, 
     return match_row, rows, registry, players_by_team
 
 
-def parse_archive(zip_path: Path):
+def parse_archive(zip_path: Path, *, match_lineups: list[dict] | None = None):
     matches, deliveries = [], []
     appearances: dict[str, list[tuple[str, int, str]]] = defaultdict(list)  # id -> [(match, season, date)]
     names: dict[str, list[tuple[str, str]]] = defaultdict(list)  # id -> [(date, name)]
@@ -292,10 +292,13 @@ def parse_archive(zip_path: Path):
             matches.append(m)
             deliveries.extend(rows)
             seen: dict[str, str] = {}
-            for team_players in players_by_team.values():
-                for name in team_players:
+            for team, team_players in players_by_team.items():
+                for position, name in enumerate(team_players, 1):
                     if registry.get(name):
-                        seen[registry[name]] = name
+                        pid = registry[name]
+                        seen[pid] = name
+                        if match_lineups is not None:
+                            match_lineups.append(dict(match_id=match_id, team=team, player_id=pid, position=position))
             for row in rows:
                 for role in ("batter", "non_striker", "bowler"):
                     pid = row[f"{role}_id"]
@@ -504,7 +507,8 @@ def finalize_match_stages(matches: list[dict]) -> pd.DataFrame:
 
 
 def write_outputs(matches: pd.DataFrame, players: pd.DataFrame, deliveries_full: pd.DataFrame,
-                  unified_dir: Path = UNIFIED_DIR, match_stages: pd.DataFrame | None = None) -> duckdb.DuckDBPyConnection:
+                  unified_dir: Path = UNIFIED_DIR, match_stages: pd.DataFrame | None = None,
+                  match_lineups: pd.DataFrame | None = None) -> duckdb.DuckDBPyConnection:
     unified_dir.mkdir(parents=True, exist_ok=True)
     stats_dir = unified_dir / "player_stats"
     stats_dir.mkdir(parents=True, exist_ok=True)
@@ -526,6 +530,10 @@ def write_outputs(matches: pd.DataFrame, players: pd.DataFrame, deliveries_full:
         con.register("match_stages_df", match_stages)
         con.execute("CREATE TABLE match_stages AS SELECT * FROM match_stages_df")
         con.unregister("match_stages_df")
+    if match_lineups is not None:
+        con.register("match_lineups_df", match_lineups)
+        con.execute("CREATE TABLE match_lineups AS SELECT * FROM match_lineups_df")
+        con.unregister("match_lineups_df")
     build_aggregates(con)
     con.execute("DROP TABLE _d")
     for t in ("matches_df", "players_df", "deliveries_df"):
@@ -589,13 +597,15 @@ def report_unmapped(con: duckdb.DuckDBPyConnection, limit: int = 25) -> None:
 def run(force: bool = False, raw_dir: Path = RAW_DIR, unified_dir: Path = UNIFIED_DIR) -> dict:
     paths = download_sources(raw_dir, force=force)
     registry = PlayerRegistry(paths["people.csv"], paths["player_meta.csv"])
-    matches, deliveries, appearances, names = parse_archive(paths["ipl_json.zip"])
+    lineups: list[dict] = []
+    matches, deliveries, appearances, names = parse_archive(paths["ipl_json.zip"], match_lineups=lineups)
     deliveries_df = pd.DataFrame(deliveries)
     players = build_players(deliveries_df, appearances, names, registry)
     deliveries_df = finalize_deliveries(attach_styles(deliveries_df, players))
     matches_df = finalize_matches(matches)
     match_stages_df = finalize_match_stages(matches)
-    con = write_outputs(matches_df, players, deliveries_df, unified_dir, match_stages=match_stages_df)
+    con = write_outputs(matches_df, players, deliveries_df, unified_dir, match_stages=match_stages_df,
+                        match_lineups=pd.DataFrame(lineups, columns=["match_id", "team", "player_id", "position"]))
     manifest = compute_manifest(con)
     report_unmapped(con)
     con.close()

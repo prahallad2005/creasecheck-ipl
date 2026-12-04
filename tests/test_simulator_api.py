@@ -136,6 +136,9 @@ def test_simulator_match_route(simulator_client):
     assert result["n_sims"] == 100 and result["seed"] == 13
     assert result["team1"]["win_prob"] + result["team2"]["win_prob"] + result["tie_prob"] == pytest.approx(1)
     assert len(result["over_progression"]) == 20
+    short_ground = ok(client.post("/api/simulator/match", json=body | {"venue_canonical": "M. A. Chidambaram Stadium"}))
+    assert short_ground["venue_canonical"] == "M. A. Chidambaram Stadium, Chennai"
+    assert short_ground["team1"]["batting_projections"][0]["display_name"]
     for change, status in (
         ({"venue_canonical": "Unknown venue"}, 400),
         ({"team2_bowlers": ["missing", *body["team2_bowlers"][1:]]}, 404),
@@ -180,9 +183,9 @@ def test_simulator_batting_order_preserves_and_remaps_forecast(simulator_client)
 
     default = forecast()
     assert forecast(batting_first="team1") == default
-    assert default["team1"]["avg_score"] == 192.32673267326732
-    assert default["team2"]["avg_score"] == 172.4851485148515
-    assert default["team1"]["win_prob"] == 0.5643564356435643
+    assert default["team1"]["avg_score"] == 189.7128712871287
+    assert default["team2"]["avg_score"] == 168.69306930693068
+    assert default["team1"]["win_prob"] == 0.5445544554455446
     assert "order_splits" not in default
 
     team1_first = forecast(n_sims=100)
@@ -337,9 +340,10 @@ def test_matchday_free_hit_run_out_and_winning_wide(monkeypatch):
 
 
 @needs_db
-def test_season_save_rates_winning_wide_bowler(client):
+def test_legacy_season_save_replays_and_rates_winning_wide_bowler(client):
     route = "/api/simulator/season/save"
     initial = ok(client.post(f"{route}/init", json={"seed": 5059}))
+    initial.pop("simulation_version")
     save = ok(client.post(f"{route}/advance", json={"save": initial}))
     match = ok(client.post(f"{route}/fixture", json={"save": save, "fixture_index": 0}))
 
@@ -353,7 +357,10 @@ def test_season_save_rates_winning_wide_bowler(client):
     sakib = next(row for row in card["bowling"] if row["full_name"] == "Sakib Hussain")
     assert (sakib["balls"], sakib["deliveries_bowled"], sakib["runs"]) == (0, 1, 1)
     assert 1 <= sakib["rating"] <= 10
-    assert sakib["wpa"] == sakib["bowling_wpa"] == pytest.approx(-0.0152, abs=0.00005)
+    last_swing = match["momentum"][-1]["team1_wp_swing"]
+    defending_swing = last_swing if defending == "team1" else -last_swing
+    assert defending_swing < 0
+    assert sakib["wpa"] == sakib["bowling_wpa"] == pytest.approx(defending_swing)
     team_name = match[f"{defending}_name"]
     total = save["player_totals"][f'{team_name}:{sakib["player_id"]}']
     assert total["matches"] == total["bowling_innings"] == 1 and total["balls_bowled"] == 0

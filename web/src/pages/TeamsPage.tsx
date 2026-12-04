@@ -3,13 +3,15 @@ import { useMemo, useState } from "react";
 import { Bar, BarChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { ArrowLeft, ArrowRight, Crown, Search, Shield, Swords, Trophy } from "lucide-react";
 import { TeamPowerQuadrant } from "../components/TeamPowerQuadrant";
-import { AsyncBlock, C, Card, ChartLegend, DataTable, EmptyState, PageHeader, Pill, SectionTitle, Segmented, Skeleton, SkeletonCard, SkeletonRows, Stat, axisProps, cx, franchiseColor, inputCls, tooltipProps, type Column } from "../components/ui";
+import { AsyncBlock, C, Card, ChartLegend, DataTable, EmptyState, Field, PageHeader, Pill, SectionTitle, Segmented, Select, Skeleton, SkeletonCard, SkeletonRows, Stat, axisProps, cx, franchiseColor, inputCls, tooltipProps, type Column } from "../components/ui";
 import { api } from "../lib/api";
 import { fmtInt, fmtNum, fmtPct, fmtSigned, isNum } from "../lib/format";
 import { useAsync } from "../lib/hooks";
 import { href, navigate, type Route } from "../lib/router";
+import { auctionAvailability, hasIplHistory } from "../lib/roster";
 import type { HeadToHeadRow, TeamAttackRow, TeamDetail, TeamSummary, TeamTopBatter, TeamTopBowler } from "../types/api";
 import { PHASES } from "../types/api";
+import { SQUAD_SEASON_OPTIONS, useSimulatorSquads } from "./SimulatorPage";
 
 export default function TeamsPage({ route }: { route: Route }) {
   const team = route.rest[0];
@@ -135,7 +137,7 @@ function TeamDirectory() {
 // ---------------------------------------------------------------- Detail
 
 function TeamDetailView({ name }: { name: string }) {
-  const detail = useAsync((s) => api.team(name, s), name);
+  const detail = useAsync((s) => api.team(name, s), `team:${name}:2026`);
   return (
     <div className="space-y-5">
       <a href={href("teams")} className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-muted hover:text-ink">
@@ -170,6 +172,13 @@ function TeamBody({ d }: { d: TeamDetail }) {
   const t = d.summary;
   const { favoriteTeam } = usePrefs();
   const [phaseView, setPhaseView] = useState<"batting" | "bowling">("batting");
+  const [showAllReleases, setShowAllReleases] = useState(false);
+  const [squadSeason, setSquadSeason] = useState(t.last_season === 2026 ? "2026" : String(t.last_season ?? 2026));
+  const preAuction = squadSeason === "2027";
+  const squadRequest = useSimulatorSquads(squadSeason, !preAuction);
+  const historical = squadRequest.data?.squads[t.team];
+  const trades = d.notable_trades ?? [];
+  const releases = d.notable_releases ?? [];
 
   const phaseData = useMemo(
     () =>
@@ -221,6 +230,11 @@ function TeamBody({ d }: { d: TeamDetail }) {
         <div className="mt-4 flex flex-wrap gap-2">
           <a className="cc-action primary" href={href("moneyball", [], { tab: "roster", team: t.team })}>Audit XI in roster builder <ArrowRight size={14} /></a>
           <a className="cc-action" href={href("moneyball", [], { tab: "auction", team: t.team })}>Draft in auction room <ArrowRight size={14} /></a>
+          <a className="cc-action" href={href("simulator", [], { team1: t.team, team1_season: squadSeason, team2_season: squadSeason })}>Simulate {t.team} <ArrowRight size={14} /></a>
+          <a className="cc-action" href={href("war-room", [], { batting_team: t.team, batting_season: squadSeason,
+            bowling_team: t.team === "Mumbai Indians" ? "Royal Challengers Bengaluru" : "Mumbai Indians",
+            bowling_season: squadSeason, venue: historical?.venue_canonical })}>Open in War Room <ArrowRight size={14} /></a>
+          <a className="cc-action" href={href("matches", [], { team: t.team })}>Match archive <ArrowRight size={14} /></a>
         </div>
         <div className="relative mt-6 grid grid-cols-2 gap-5 border-t border-hair pt-5 sm:grid-cols-3 lg:grid-cols-6">
           <Stat label="Titles" value={fmtInt(t.titles)} accent={t.titles > 0 ? "amber" : undefined} />
@@ -244,13 +258,73 @@ function TeamBody({ d }: { d: TeamDetail }) {
         )}
       </Card>
 
+      <Card>
+        <SectionTitle title="Squad" right={<Field label="Squad season"><Select value={squadSeason} options={SQUAD_SEASON_OPTIONS} onChange={setSquadSeason} /></Field>} />
+        {!preAuction && <AsyncBlock state={squadRequest} skeleton={<SkeletonRows rows={5} />}>
+          {() => historical ? <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3">
+            {[...historical.key_xi, ...historical.reserve_players].map(player =>
+              <div key={player.player_id} className="rounded-lg border border-hair bg-chalk p-2.5">
+                <a className="block text-sm font-bold hover:underline" href={href("players", [player.player_id], {
+                  role: player.role === "Bowler" ? "bowling" : "batting", season_from: squadSeason, season_to: squadSeason,
+                })}>{player.display_name}</a>
+                <p className="mt-1 text-xs text-muted">{player.role}{player.player_id === historical.captain_id && " · Captain"}{player.is_keeper && " · WK"}{player.is_overseas && " · Overseas"}</p>
+              </div>)}
+          </div> : <EmptyState title={`${t.team} did not play in IPL ${squadSeason}`} />}
+        </AsyncBlock>}
+        {preAuction && !d.current_squad.length && <EmptyState title={`${t.team} has no IPL 2027 roster`} />}
+        {preAuction && d.current_squad.length > 0 && <>
+        <SectionTitle title={d.roster_context ? `${d.roster_context} Squad` : `${d.squad_season ?? "Current"} Squad`}
+          subtitle={auctionAvailability(d) || `${d.current_squad.length} players`}
+          right={d.mentor && <Pill tone="turf">Mentor: {d.mentor}</Pill>} />
+        {(trades.length || releases.length) ? <div className="mb-3 grid gap-2 text-xs sm:grid-cols-2">
+          {trades.length > 0 && <div className="rounded-lg border border-hair bg-chalk px-2.5 py-2">
+            <h3 className="font-semibold">Key Trades</h3>
+            <p className="mt-0.5 text-muted">{trades.join(" · ")}</p>
+          </div>}
+          {releases.length > 0 && <div className="rounded-lg border border-hair bg-chalk px-2.5 py-2">
+            <h3 className="font-semibold">Key Releases</h3>
+            <p id="team-key-releases" className="mt-0.5 text-muted">{(showAllReleases ? releases : releases.slice(0, 4)).join(" · ")}</p>
+            {releases.length > 4 && <button type="button" aria-expanded={showAllReleases} aria-controls="team-key-releases"
+              className="mt-1.5 font-semibold text-turf-strong hover:underline" onClick={() => setShowAllReleases(value => !value)}>
+              {showAllReleases ? "Show less" : `+${releases.length - 4} more`}
+            </button>}
+          </div>}
+        </div> : null}
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3">
+          {d.current_squad.map(player => {
+            const modeled = hasIplHistory(player);
+            const name = player.display_name || player.full_name;
+            return <div key={player.player_id} className="flex min-w-0 items-start justify-between gap-2 rounded-lg border border-hair bg-chalk p-2.5 hover:border-turf/50">
+              <div className="min-w-0">
+                {modeled ? <a className="block font-bold text-ink hover:text-turf hover:underline" href={href("players", [player.player_id], { role: player.primary_role === "Bowler" ? "bowling" : "batting" })}>{name}</a>
+                  : <strong className="block text-ink">{name}</strong>}
+                <div className="mt-1 flex flex-wrap gap-1">
+                  <Pill>{player.archetype ?? player.primary_role}</Pill>
+                  {(player.captain || player.player_id === d.captain_id) && <Pill tone="turf">Captain</Pill>}
+                  {player.is_wicketkeeper && <Pill tone="turf">WK</Pill>}
+                  {player.is_overseas && <Pill tone="amber">Overseas</Pill>}
+                  {!modeled && <Pill>No IPL appearances · {d.squad_season ?? 2027}</Pill>}
+                </div>
+              </div>
+              <div className="shrink-0 text-right">
+                {isNum(player.retention_charge_cr) && <p className="num text-xs">Retention ₹{fmtNum(player.retention_charge_cr)} Cr</p>}
+                {modeled && isNum(player.recent_fair_cr) && <a className="num text-xs font-semibold text-turf-strong hover:underline"
+                  href={href("moneyball", [], { tab: "board", player: player.player_id })}>Model fair value ₹{fmtNum(player.recent_fair_cr)} Cr</a>}
+                {modeled && <p className="num text-[10px] text-muted">{fmtNum(player.projected_3yr_war, 2)} WAR · 3 yr</p>}
+              </div>
+            </div>;
+          })}
+        </div>
+        </>}
+      </Card>
+
       <div className="grid gap-5 lg:grid-cols-2">
         <Card>
           <SectionTitle
             title="Phase DNA"
             subtitle={phaseView === "batting" ? "Runs per over scored in each phase, against the league average. Higher is better." : "Runs per over conceded in each phase, against the league average. Lower is better."}
             right={
-              <Segmented
+              <Segmented ariaLabel="Team phase metric"
                 size="sm"
                 value={phaseView}
                 onChange={setPhaseView}
@@ -320,7 +394,7 @@ function TeamBody({ d }: { d: TeamDetail }) {
             </div>
           )}
         </Card>
-        <HeadToHead rows={d.head_to_head} />
+        <HeadToHead team={t.team} rows={d.head_to_head} />
       </div>
 
       <div className="grid gap-5 lg:grid-cols-2">
@@ -349,13 +423,16 @@ function AttackCard({ label, color, r }: { label: string; color: string; r?: Tea
   );
 }
 
-function HeadToHead({ rows }: { rows: HeadToHeadRow[] }) {
+function HeadToHead({ team, rows }: { team: string; rows: HeadToHeadRow[] }) {
   const cols: Column<HeadToHeadRow>[] = [
     { key: "opp", label: "Opponent", sortValue: (r) => r.opponent, render: (r) => <span className="whitespace-nowrap font-sans font-semibold text-ink">{r.opponent}</span> },
     { key: "m", label: "Played", align: "right", sortValue: (r) => r.matches, render: (r) => fmtInt(r.matches) },
     { key: "w", label: "Won", align: "right", sortValue: (r) => r.wins, render: (r) => fmtInt(r.wins) },
     { key: "l", label: "Lost", align: "right", sortValue: (r) => r.losses, render: (r) => fmtInt(r.losses) },
     { key: "t", label: "Tied / NR", align: "right", sortValue: (r) => r.ties + r.no_results, render: (r) => (r.ties + r.no_results ? `${r.ties} / ${r.no_results}` : "—") },
+    { key: "matches", label: "", render: r => <a onClick={event => event.stopPropagation()}
+      className="whitespace-nowrap text-xs font-semibold text-turf-strong hover:underline"
+      href={href("matches", [], { team, opponent: r.opponent })}>View H2H matches →</a> },
     {
       key: "pct",
       label: "Win %",
@@ -385,7 +462,7 @@ function HeadToHead({ rows }: { rows: HeadToHeadRow[] }) {
 
 function TopBatters({ rows }: { rows: TeamTopBatter[] }) {
   const cols: Column<TeamTopBatter>[] = [
-    { key: "p", label: "Batter", sortValue: (r) => r.full_name, render: (r) => <span className="whitespace-nowrap font-sans font-semibold text-ink">{r.full_name}</span> },
+    { key: "p", label: "Batter", sortValue: (r) => r.display_name || r.full_name, render: (r) => <span className="whitespace-nowrap font-sans font-semibold text-ink">{r.display_name || r.full_name}</span> },
     { key: "inn", label: "Inns", align: "right", sortValue: (r) => r.innings, render: (r) => fmtInt(r.innings) },
     { key: "runs", label: "Runs", align: "right", sortValue: (r) => r.runs, render: (r) => <span className="font-semibold">{fmtInt(r.runs)}</span> },
     { key: "avg", label: "Avg", align: "right", sortValue: (r) => r.average, render: (r) => fmtNum(r.average) },
@@ -409,10 +486,10 @@ function TopBowlers({ rows }: { rows: TeamTopBowler[] }) {
     {
       key: "p",
       label: "Bowler",
-      sortValue: (r) => r.full_name,
+      sortValue: (r) => r.display_name || r.full_name,
       render: (r) => (
         <span className="block font-sans">
-          <span className="block whitespace-nowrap font-semibold text-ink">{r.full_name}</span>
+          <span className="block whitespace-nowrap font-semibold text-ink">{r.display_name || r.full_name}</span>
           {r.bowling_type && r.bowling_type !== "Unknown" && <span className="block whitespace-nowrap text-[11px] text-muted">{r.bowling_type}</span>}
         </span>
       ),

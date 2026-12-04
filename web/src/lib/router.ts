@@ -59,6 +59,11 @@ export function hubOf(tab: TabKey): Hub {
   return HUBS.find((h) => h.routes.some((r) => r.tab === tab)) ?? HUBS[0];
 }
 
+export function isRouteHash(hash: string) {
+  const tab = /^#\/([^/?#]+)/.exec(hash)?.[1];
+  return !!tab && (tab === "matchups" || tab === "lab" || TABS.includes(tab));
+}
+
 export function parseHash(hash: string): Route {
   const raw = hash.replace(/^#\/?/, "");
   const queryStart = raw.indexOf("?");
@@ -72,6 +77,7 @@ export function parseHash(hash: string): Route {
     }
   });
   if (segs[0] === "matchups") segs[0] = "matchup";
+  if (segs[0] === "lab") segs[0] = "impact";
   const tab = !segs.length ? "home" : TABS.includes(segs[0]) ? segs[0] as TabKey : "fact-check";
   return { tab, rest: tab === segs[0] ? segs.slice(1) : [], query: new URLSearchParams(qs) };
 }

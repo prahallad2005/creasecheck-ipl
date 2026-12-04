@@ -10,14 +10,17 @@ and "Sharma" leads with Rohit.
 from __future__ import annotations
 
 import difflib
+import json
 import math
 import re
 import unicodedata
 from functools import lru_cache
 from typing import Any
 
-from .db import query
-from .queries import grounds_list, meta_filters
+from models.player_names import display_name
+
+from .db import MODEL_DIR, query
+from .queries import STD, grounds_list, meta_filters
 
 # nickname -> Cricsheet unique_name
 PLAYER_ALIASES: dict[str, str] = {
@@ -100,22 +103,68 @@ def norm(text: str | None) -> str:
     return text.strip()
 
 
+def warm_player_index() -> None:
+    _player_index()
+    grounds_list()
+    meta_filters()
+
+
 @lru_cache(maxsize=1)
 def _player_index() -> list[dict[str, Any]]:
+    from models.ipl_2027_rosters import retained_teams
+
     rows = query(
-        """SELECT player_id, full_name, name, unique_name, batting_hand, bowling_type, bowling_category,
+        f"""WITH appearances AS (
+               SELECT batter_id AS player_id, batting_team AS team, season, date, match_id,
+                      is_batter_ball::INT AS batting_balls, 0 AS bowling_balls FROM deliveries WHERE {STD}
+               UNION ALL
+               SELECT non_striker_id, batting_team, season, date, match_id, 0, 0 FROM deliveries WHERE {STD}
+               UNION ALL
+               SELECT bowler_id, bowling_team, season, date, match_id, 0, is_legal_ball::INT FROM deliveries WHERE {STD}
+           ), recent AS (
+               SELECT player_id, arg_max(team, (date, match_id, team)) AS recent_team,
+                      sum(batting_balls) AS batting_balls, sum(bowling_balls) AS bowling_balls
+               FROM appearances WHERE season >= (SELECT max(season) - 3 FROM matches)
+               GROUP BY player_id
+           ), last_team AS (
+               SELECT player_id, arg_max(team, (date, match_id, team)) AS team FROM appearances GROUP BY player_id
+           )
+           SELECT p.player_id, full_name, name, unique_name, batting_hand, bowling_type, bowling_category,
                   coalesce(total_runs, 0) AS total_runs, coalesce(total_wickets, 0) AS total_wickets,
                   coalesce(matches_played, 0) AS matches_played,
-                  coalesce(total_balls_faced, 0) + coalesce(total_balls_bowled, 0) AS volume
-           FROM players"""
+                  coalesce(total_balls_faced, 0) + coalesce(total_balls_bowled, 0) AS volume,
+                  coalesce(r.recent_team, t.team) AS recent_team,
+                  coalesce(nullif(r.batting_balls + r.bowling_balls, 0), 0) AS recent_volume,
+                  coalesce(r.batting_balls, 0) AS recent_bat, coalesce(r.bowling_balls, 0) AS recent_bowl,
+                  coalesce(total_balls_faced, 0) AS career_bat, coalesce(total_balls_bowled, 0) AS career_bowl,
+                  playing_role
+           FROM players p LEFT JOIN recent r USING (player_id) LEFT JOIN last_team t USING (player_id)"""
     )
     by_unique = {r["unique_name"]: r for r in rows}
     aliases: dict[str, list[str]] = {}
     for alias, unique in PLAYER_ALIASES.items():
         if unique in by_unique:
             aliases.setdefault(by_unique[unique]["player_id"], []).append(alias)
+    roster_path = MODEL_DIR / "season_rosters.json"
+    squads = json.loads(roster_path.read_text(encoding="utf-8")).get("squads_2026", {}) if roster_path.exists() else {}
+    assignments = {}
+    for team, squad in squads.items():
+        for pid in (*squad["xi_ids"], *squad["reserves"]):
+            assignments.setdefault(pid, set()).add(team)
+    pre_auction = retained_teams()
     for r in rows:
-        names = {norm(r["full_name"]), norm(r["name"]), norm(r["unique_name"])} - {""}
+        teams = assignments.get(r["player_id"])
+        r["latest_team"] = next(iter(teams)) if teams and len(teams) == 1 else r["recent_team"]
+        # Keep the existing pre-auction assignment in search responses for its consumers.
+        r["recent_team"] = pre_auction.get(r["player_id"], r["recent_team"])
+        r["display_name"] = display_name(r["player_id"], r["full_name"], r["name"])
+        bat, bowl = ((r["recent_bat"], r["recent_bowl"]) if r["recent_volume"]
+                     else (r["career_bat"], r["career_bowl"]))
+        if min(bat, bowl) >= max(100, 0.18 * (bat + bowl)):
+            r["primary_role"] = "All-Rounder"
+        else:
+            r["primary_role"] = "Bowler" if bowl > bat or (not bat and (r["playing_role"] or "").lower() == "bowler") else "Batter"
+        names = {norm(r[key]) for key in ("full_name", "name", "unique_name", "display_name")} - {""}
         r["_names"] = sorted(names)
         r["_tokens"] = sorted({t for n in names for t in n.split()})
         r["_aliases"] = aliases.get(r["player_id"], [])
@@ -167,8 +216,8 @@ def search_players(q: str, limit: int, allow_fuzzy: bool = True) -> list[dict[st
             if s > 0:
                 scored.append((s + r["_pop"], r))
     scored.sort(key=lambda x: (-x[0], x[1]["full_name"]))
-    keep = ("player_id", "full_name", "name", "batting_hand", "bowling_type", "bowling_category",
-            "total_runs", "total_wickets", "matches_played")
+    keep = ("player_id", "full_name", "display_name", "name", "batting_hand", "bowling_type", "bowling_category",
+            "total_runs", "total_wickets", "matches_played", "recent_team", "latest_team", "primary_role")
     return [{k: r[k] for k in keep} for _, r in scored[:limit]]
 
 

@@ -6,13 +6,14 @@ import json
 import sys
 from copy import deepcopy
 from time import perf_counter
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi.testclient import TestClient
 
 import cli
 from api import db, main, model_registry
+from models.claim_verifier import FEATURED_SCHEMA_VERSION
 
 KOHLI = "ba607b88"
 DHONI = "4a8a2e3b"
@@ -21,6 +22,7 @@ BUMRAH = "462411b3"
 MI = "Mumbai Indians"
 CSK = "Chennai Super Kings"
 RCB = "Royal Challengers Bengaluru"
+SRH = "Sunrisers Hyderabad"
 WANKHEDE = "Wankhede Stadium, Mumbai"
 UNKNOWN = "unknown-player-id"
 
@@ -101,8 +103,11 @@ def test_player_aware_win_probability(client):
     assert result["player_skill_delta"] == pytest.approx(result["batting_win_prob"] - result["context_win_prob"])
     skills = result["skill_breakdown"]
     assert skills["striker"]["player_id"] == KOHLI
+    assert skills["striker"]["display_name"] == "Virat Kohli"
     assert skills["non_striker"]["player_id"] == DHONI
+    assert skills["non_striker"]["display_name"] == "MS Dhoni"
     assert [p["player_id"] for p in skills["remaining_bowlers"]] == [BUMRAH]
+    assert skills["remaining_bowlers"][0]["display_name"] == "Jasprit Bumrah"
 
 
 @pytest.mark.parametrize("params,status", [
@@ -124,6 +129,8 @@ def test_bowling_quadrants_and_profile(client):
     assert [r["raw_econ"] for r in rows] == sorted(r["raw_econ"] for r in rows)
     profile = body(client.get(f"/api/bowling/player/{BUMRAH}"))
     assert profile["player_id"] == BUMRAH and profile["balls"] > 500
+    assert profile["display_name"] == "Jasprit Bumrah"
+    assert all(row["display_name"] for row in rows)
     assert profile["spell_overs"] == strict_json(profile["spell_overs_json"])
     assert body(client.get(QUADRANTS, params={"sort": "bad-sort"}), 400)["detail"]
     assert "Unknown player" in body(client.get(f"/api/bowling/player/{UNKNOWN}"), 404)["detail"]
@@ -150,6 +157,53 @@ def test_moneyball_war_filters_and_order(client):
     assert [r["recent_fair_cr"] for r in rows] == sorted((r["recent_fair_cr"] for r in rows), reverse=True)
     for param in ("sort", "role", "nationality", "stage"):
         assert body(client.get(WAR, params={param: "invalid"}), 400)["detail"]
+
+
+def test_moneyball_2027_availability_matches_the_auction_room(client, squad_request):
+    retired = {
+        "c03f1114",  # Dinesh Karthik
+        "0a476045",  # Shikhar Dhawan
+        "fe11caa6",  # Wriddhiman Saha
+        "495d42a5",  # R Ashwin
+        "98ae73b1",  # Piyush Chawla
+        "6b19d823",  # Amit Mishra
+    }
+    auction = body(client.get(AUCTION_POOL))
+    pool = {row["player_id"] for row in auction["lots"] + auction["reserve_lots"]}
+    retained = {row["player_id"]: roster["team"] for roster in auction["franchises"] for row in roster["retained_core"]}
+    war = body(client.get(WAR, params={"limit": 1000, "min_balls": 0}))["players"]
+    legacy = {row["player_id"]: row for row in war if row["player_id"] in retired}
+    assert legacy.keys() == retired
+    assert all(row["is_retired_2027"] is True and row["in_2027_auction_pool"] is False for row in legacy.values())
+
+    twins = body(client.get(f"{TWINS}/{BUMRAH}"))
+    bundles = [row for bundle in twins["aggregate_bundles"] for row in bundle["players"]]
+    gaps = body(client.post(GAPS, json=squad_request | {"budget_cr": 120, "limit": 100}))["recommendations"]
+    assert gaps and retired.isdisjoint(row["player_id"] for row in gaps)
+    assert all(row["player_id"] in pool or row["player_id"] in retained for row in gaps)
+    assert all(row["is_retired_2027"] is False for row in gaps)
+    swaps = body(client.post(ROSTER_EVAL, json={
+        "team_name": squad_request["team_name"], "venue_canonical": squad_request["venue_canonical"],
+        "xi_ids": squad_request["current_xi_ids"], "limit": 100,
+    }))["suggested_swaps"]
+    assert swaps and all(row["player_id"] in pool or row["player_id"] in retained for row in swaps)
+    for row in war + [twins["target"]] + twins["twins"] + twins["cheaper_replacements"] + bundles + gaps + swaps:
+        assert row["in_2027_auction_pool"] is (row["player_id"] in pool)
+        assert row["retained_2027_team"] == retained.get(row["player_id"])
+        assert type(row["is_retired_2027"]) is bool
+
+
+def test_recent_players_outside_the_2027_pool_are_not_retired(client):
+    rows = body(client.get(WAR, params={"limit": 1000, "min_balls": 0}))["players"]
+    players = {row["display_name"]: row for row in rows}
+    for name in ("Jake Fraser-McGurk", "Rahmanullah Gurbaz", "Maheesh Theekshana", "Devon Conway", "Adam Zampa"):
+        row = players[name]
+        assert row["last_season"] >= 2023
+        assert (row["is_retired_2027"], row["retained_2027_team"], row["in_2027_auction_pool"]) == (False, None, False)
+    for name in ("MS Dhoni", "Ajinkya Rahane", "Faf du Plessis", "Kane Williamson"):
+        row = players[name]
+        assert (row["is_retired_2027"], row["retained_2027_team"], row["in_2027_auction_pool"]) == (True, None, False)
+    assert body(client.get(f"{TWINS}/{DE_VILLIERS}"))["target"]["is_retired_2027"] is True
 
 
 @pytest.mark.parametrize("sort", ["win_now_fair_cr", "projected_3yr_war"])
@@ -218,6 +272,16 @@ def test_twins_domestic_only_and_inactive_target(client):
     assert inactive["twins"] == inactive["aggregate_bundles"] == inactive["cheaper_replacements"] == []
 
 
+@pytest.mark.parametrize("params", [{}, {"domestic_only": True}, {"max_cr": 8}])
+def test_head_aggregate_bundles_use_active_2027_players(client, params):
+    result = body(client.get(f"{TWINS}/12b610c2", params=params))
+    assert result["target"]["display_name"] == "Travis Head"
+    assert result["aggregate_bundles"] and result["domestic_aggregate_bundle"]
+    for bundle in [*result["aggregate_bundles"], result["domestic_aggregate_bundle"]]:
+        assert all(not row["is_retired_2027"] and (row["retained_2027_team"] or row["in_2027_auction_pool"])
+                   for row in bundle["players"])
+
+
 def test_roster_evaluation_and_swaps(client, squads):
     squad = squads[CSK]
     request = {"team_name": CSK, "xi_ids": squad["xi_ids"], "venue_canonical": squad["home_venue"]}
@@ -261,6 +325,34 @@ def test_roster_evaluation_and_swaps(client, squads):
                                                            "swap_slot_player_id": original_id}))
     assert full_cap["remaining_cap_cr"] == 0 and full_cap["cap_compliant"]
     assert all(row["net_cap_delta_cr"] <= 0 for row in full_cap["suggested_swaps"])
+
+
+def test_roster_replacement_applies_prompt_constraints(client, squads):
+    squad = squads[CSK]
+    request = {"team_name": CSK, "xi_ids": squad["xi_ids"], "venue_canonical": squad["home_venue"], "limit": 1}
+    constraints = {"nationality": "overseas", "role": "Bowler", "specialty": "death", "max_cr": 6}
+    result = body(client.post(ROSTER_EVAL, json=request | {"replacement": constraints}))
+    target = next(row for row in result["xi_players"] if row["player_id"] == result["swap_slot_player_id"])
+    assert target["display_name"] == "Jamie Overton"
+    candidate, = result["suggested_swaps"]
+    assert candidate["display_name"] == "Matheesha Pathirana"
+    assert candidate["is_overseas"] and candidate["specialty"] == "Death Bowler"
+    assert candidate["recent_fair_cr"] <= 6
+
+    constraints |= {"max_cr": 4.7}
+    win_now = body(client.post(ROSTER_EVAL, json=request | {"replacement": constraints | {"lens": "1yr"}}))
+    assert win_now["suggested_swaps"][0]["player_id"] == candidate["player_id"]
+    auction = body(client.post(ROSTER_EVAL, json=request | {"replacement": constraints}))
+    assert auction["suggested_swaps"][0]["player_id"] != candidate["player_id"]
+
+    explicit = squad["xi_ids"][0]
+    empty = body(client.post(ROSTER_EVAL, json=request | {"replacement": constraints | {"remove_player_id": explicit, "max_cr": 0}}))
+    assert empty["swap_slot_player_id"] == explicit
+    assert empty["suggested_swaps"] == []
+
+    swapped = [candidate["player_id"] if pid == target["player_id"] else pid for pid in squad["xi_ids"]]
+    updated = body(client.post(ROSTER_EVAL, json=request | {"xi_ids": swapped}))
+    assert updated["projection"]["projected_wins"] == pytest.approx(candidate["projected_wins_if_swapped"])
 
 
 def test_roster_validation(client, squads):
@@ -312,7 +404,8 @@ def test_roster_impact_sub_and_overseas_repair(client, squads):
 
 def test_auction_pool(client, squads):
     data = body(client.get(AUCTION_POOL))
-    assert (data["purse_cr"], data["xi_target_cr"], data["overseas_limit"], data["squad_target"]) == (120, 95, 4, 15)
+    assert (data["squad_season"], data["roster_context"]) == (2027, "IPL 2027 Mini-Auction")
+    assert (data["purse_cr"], data["overseas_limit"], data["squad_overseas_limit"], data["squad_target"]) == (130, 4, 8, 25)
     assert data["increment_ladder"][-1]["up_to_cr"] is None
     assert all(step["increment_cr"] > 0 for step in data["increment_ladder"])
     franchises = data["franchises"]
@@ -320,20 +413,39 @@ def test_auction_pool(client, squads):
     retained = set()
     for row in franchises:
         core = row["retained_core"]
-        assert len(core) == 4 and row["home_venue"] == squads[row["team"]]["home_venue"]
+        squad = squads[row["team"]]
+        assert len(core) == row["retained_count"] and row["home_venue"] == squad["home_venue"]
         ids = {player["player_id"] for player in core}
-        assert ids <= set(squads[row["team"]]["xi_ids"]) and len(ids) == 4
+        assert ids == set(squad["xi_ids"] + squad["reserves"]) and len(ids) == len(core)
+        assert row["key_xi_ids"] == squad["xi_ids"]
+        if row["short_name"] == "PBKS":
+            assert "dbe50b21" in row["key_xi_ids"]
         assert not ids & retained
         retained.update(ids)
-        assert row["remaining_purse_cr"] == pytest.approx(120 - sum(player["retention_charge_cr"] for player in core))
+        assert row["remaining_purse_cr"] == row["purse_remaining_cr"] == squad["purse_remaining_cr"]
+        assert row["remaining_purse_cr"] == pytest.approx(
+            130 - sum(player["retention_charge_cr"] for player in core) - row["cap_adjustment_cr"],
+        )
+        assert row["slots_remaining"] == 25 - len(ids)
         assert row["overseas_count"] == sum(player["is_overseas"] for player in core)
+        assert row["overseas_slots_remaining"] == 8 - row["overseas_count"]
+        assert row["purse_remaining_cr"] >= row["slots_remaining"] * data["reserve_price_cr"]
         assert set(row["gap_weights"]) == DIMENSIONS and all(weight > 0 for weight in row["gap_weights"].values())
     lots = data["lots"]
-    assert len({row["player_id"] for row in lots}) == len(lots) >= 50
-    assert retained.isdisjoint(row["player_id"] for row in lots)
+    draftable = lots + data["reserve_lots"]
+    assert len({row["player_id"] for row in draftable}) == len(draftable)
+    assert retained.isdisjoint(row["player_id"] for row in draftable)
+    assert len(lots) == 87
     assert list(dict.fromkeys(row["set_name"] for row in lots)) == [
         "Marquee", "Powerplay Batters", "Middle & Finishers", "Fast Bowlers", "Spinners", "All-Rounders",
     ]
+    assert {"Travis Head", "Trent Boult", "Mitchell Starc", "Matheesha Pathirana", "Deepak Chahar", "Lockie Ferguson",
+            "Shimron Hetmyer", "Wanindu Hasaranga", "Anrich Nortje", "Abishek Porel", "Nitish Rana"} <= {
+        row["display_name"] for row in lots if row["set_name"] == "Marquee"
+    }
+    assert sum(not row["is_overseas"] and row["base_price_cr"] == data["reserve_price_cr"] for row in draftable) >= sum(
+        row["slots_remaining"] for row in franchises
+    )
     assert all(0.30 <= row["base_price_cr"] <= row["fair_cr"] and row["win_now_cr"] >= 0.30 for row in lots)
     assert all(set(row["dna"]) == DIMENSIONS and 0 <= row["bowling_overs_cap"] <= 4 for row in lots)
 
@@ -399,6 +511,123 @@ def test_team_power_tiers_season_and_phase_deltas(client):
             assert row["yoy_delta_by_phase"][phase] == round((row[bat] - row[bowl]) - (prior[bat] - prior[bowl]), 4)
 
 
+def test_team_power_tiers_accepts_latest_in_one_request(client):
+    latest = body(client.get(POWER_TIERS, params={"season": "latest"}))
+    assert latest["mode"] == "season" and latest["season"] == latest["available_seasons"][0] == 2026
+    assert latest == body(client.get(POWER_TIERS, params={"season": 2026}))
+
+
+def test_war_response_is_gzipped(client):
+    params = {"limit": 500}
+    compressed = client.get(WAR, params=params, headers={"Accept-Encoding": "gzip"})
+    plain = client.get(WAR, params=params, headers={"Accept-Encoding": "identity"})
+    assert body(compressed) == body(plain)
+    assert "content-encoding" not in plain.headers
+    assert compressed.headers["content-encoding"] == "gzip"
+    assert int(compressed.headers["content-length"]) < .25 * len(plain.content)
+
+
+def test_squads_cache_resets_with_the_registry(monkeypatch):
+    registry = model_registry.ModelRegistry()
+    get_serving_squads = Mock(return_value={MI: {"team": MI}})
+    monkeypatch.setattr(registry, "_load", Mock(return_value=Mock(get_serving_squads=get_serving_squads)))
+    cached = registry.moneyball_squads_response()
+    assert json.loads(cached) == {"squads": {MI: {"team": MI}}}
+    assert registry.moneyball_squads_response() is cached
+    get_serving_squads.assert_called_once_with()
+    registry.reset()
+    assert registry.moneyball_squads_response() == cached
+    assert get_serving_squads.call_count == 2
+
+
+def test_team_detail_loads_current_moneyball_roster(client, squads):
+    detail = body(client.get("/api/teams/MI"))
+    assert detail["current_squad_season"] == 2027
+    assert detail["roster_context"] == "IPL 2027 Pre-Auction"
+    assert (detail["purse_remaining_cr"], detail["slots_remaining"], detail["overseas_slots_remaining"]) == (30.25, 9, 2)
+    assert len(detail["current_squad"]) == detail["retained_count"] == 16
+    assert detail["notable_trades"] == ["Arshdeep Singh ← PBKS", "Hardik Pandya → PBKS"]
+    assert {"Trent Boult", "Deepak Chahar"} <= set(detail["notable_releases"])
+    assert set(squads[MI]["xi_ids"]) <= {player["player_id"] for player in detail["current_squad"]}
+    bumrah = next(player for player in detail["current_squad"] if player["player_id"] == BUMRAH)
+    assert bumrah["display_name"] == "Jasprit Bumrah"
+    assert bumrah["primary_role"] == "Bowler" and bumrah["is_overseas"] is False
+    assert {"archetype", "recent_fair_cr", "projected_3yr_war"} <= bumrah.keys()
+    shares = [row["wicket_share"] for row in detail["bowling_attack"]]
+    assert all(isinstance(share, int) for share in shares)
+    assert sum(shares) == 100
+
+
+def test_2027_squads_account_for_all_releases_and_wicketkeepers(client, squads):
+    from models.ipl_2027_rosters import load_rosters
+
+    all_releases, keepers = [], {}
+    for team, roster in load_rosters().items():
+        detail = body(client.get(f"/api/teams/{roster['short_name']}"))
+        releases = {row["name"] for row in roster["released"]}
+        assert releases == set(detail["notable_releases"]) == set(squads[team]["notable_releases"])
+        all_releases.extend(detail["notable_releases"])
+        assert all(type(row["is_wicketkeeper"]) is bool for row in detail["current_squad"])
+        keepers.update((row["player_id"], team) for row in detail["current_squad"] if row["is_wicketkeeper"])
+    assert len(all_releases) == len(set(all_releases)) == 89
+    auction = body(client.get(AUCTION_POOL))
+    lots = auction["lots"] + auction["reserve_lots"]
+    release_names = {row["display_name"] for row in lots if row.get("released_by")}
+    assert release_names and release_names <= set(all_releases)
+    assert keepers["a4cc73aa"] == CSK  # Sanju Samson
+    expected_names = {
+        "KL Rahul", "Rishabh Pant", "Jos Buttler", "Heinrich Klaasen", "Nicholas Pooran", "Dhruv Jurel",
+        "Phil Salt", "Jitesh Sharma", "Ishan Kishan", "Quinton de Kock", "Ryan Rickelton", "Prabhsimran Singh",
+    }
+    assert expected_names <= {
+        player["name"] for roster in load_rosters().values() for player in roster["retained"]
+        if player["player_id"] in keepers
+    }
+
+
+def test_2027_franchise_rosters_and_search_assignments(client, squads):
+    purses_and_sizes = {
+        "CSK": (28.05, 19, 2), "DC": (39.50, 16, 4), "GT": (8.75, 22, 2), "KKR": (41.65, 17, 3),
+        "LSG": (47.45, 18, 3), "MI": (30.25, 16, 2), "PBKS": (18.60, 19, 2), "RR": (27.05, 19, 3),
+        "RCB": (14.15, 20, 1), "SRH": (40.15, 18, 3),
+    }
+    seen = set()
+    for team, squad in squads.items():
+        short_name = main.tm.SHORT_NAMES[team]
+        purse, count, overseas_slots = purses_and_sizes[short_name]
+        assert squad["purse_remaining_cr"] == purse and squad["retained_count"] == count
+        assert squad["slots_remaining"] == 25 - count and squad["overseas_slots_remaining"] == overseas_slots
+        assert squad["mentor"] == ("MS Dhoni" if short_name == "CSK" else None)
+        xi = squad["key_xi"]
+        ids = [row["player_id"] for row in xi] + squad["reserves"]
+        assert len(xi) == 11 and len(set(ids)) == count and not seen.intersection(ids)
+        assert squad["captain_id"] in squad["xi_ids"]
+        assert any(row["is_keeper"] for row in xi) and sum(row["is_overseas"] for row in xi) <= 4
+        assert len(set(squad["bowling_options"]) & set(squad["xi_ids"])) >= 5
+        assert squad["reserves"] == [row["player_id"] for row in squad["reserve_players"]]
+        assert all(1 <= row["natural_batting_position"] <= 11 for row in squad["reserve_players"])
+        seen.update(ids)
+
+    for name, pid, short_name in (
+        ("Arshdeep Singh", "244048f6", "MI"), ("Hardik Pandya", "dbe50b21", "PBKS"),
+        ("Rishabh Pant", "919a3be2", "DC"), ("Kuldeep Yadav", "8d2c70ad", "LSG"),
+        ("Sanju Samson", "a4cc73aa", "CSK"), ("Ravindra Jadeja", "fe93fd9d", "RR"),
+        ("Harshal Patel", "f986ca1a", "GT"), ("Nathan Ellis", "9eb1455b", "SRH"),
+        ("Mohsin Khan", "c33d8116", "LSG"), ("Ravi Bishnoi", "df064e1a", "RR"),
+    ):
+        players = body(client.get("/api/search", params={"q": name}))["players"]
+        row = next(player for player in players if player["player_id"] == pid)
+        team = main.tm.ABBREVIATIONS[short_name.lower()]
+        assert row["recent_team"] == team and pid in squads[team]["xi_ids"]
+
+
+def test_twins_can_apply_replacement_budget(client):
+    result = body(client.get(f"{TWINS}/{BUMRAH}", params={"cheaper_only": True, "max_cr": 8}))
+    assert result["cheaper_replacements"]
+    assert all(player["recent_fair_cr"] <= 8 for player in result["cheaper_replacements"])
+    assert all(bundle["total_cost_cr"] <= 8 for bundle in result["aggregate_bundles"])
+
+
 @pytest.mark.parametrize("season,without_previous", [(2008, None), (2018, {CSK, "Rajasthan Royals"})])
 def test_team_power_tiers_missing_previous_season(client, season, without_previous):
     result = body(client.get(POWER_TIERS, params={"season": season}))
@@ -458,10 +687,51 @@ def test_default_squads(squads):
     assert len(squads) == 10
     assert squads[MI]["home_venue"] == WANKHEDE
     assert BUMRAH in squads[MI]["xi_ids"]
+    all_starters = {pid for squad in squads.values() for pid in squad["xi_ids"]}
     for team, squad in squads.items():
         assert squad["team"] == team and squad["venue_canonical"] == squad["home_venue"]
         assert len(set(squad["xi_ids"])) == 11
         assert set(squad["bowling_options"]) <= set(squad["xi_ids"])
+        assert all_starters.isdisjoint(squad["reserves"])
+        assert [row["player_id"] for row in squad["reserve_players"]] == squad["reserves"]
+    de_kock = next(row for row in squads[MI]["reserve_players"] if row["display_name"] == "Quinton de Kock")
+    assert de_kock["natural_batting_position"] in (1, 2)
+
+
+def test_squad_xi_and_reserves_use_broadcast_names(squads):
+    names = {player["display_name"] for squad in squads.values() for key in ("key_xi", "reserve_players")
+             for player in squad[key]}
+    assert {"Nitish Kumar Reddy", "Arshad Khan", "Sam Curran", "Quinton de Kock", "Smaran Ravichandran",
+            "Raj Bawa", "Jasprit Bumrah", "Rinku Singh"} <= names
+    assert names.isdisjoint({"Kaki Kumar Reddy", "Mohd Khan", "Samuel Curran", "Q de Kock", "R Smaran",
+                             "RA Bawa", "JJ Bumrah", "RK Singh", "BCJ Cutting"})
+
+
+def test_wankhede_chase_wicket_chances_reflect_bowling_context(client):
+    hardik, boult, santner = "dbe50b21", "a818c1be", "e4a0deae"
+    state = LIVE | {"over": 16, "runs": 152, "wickets": 5, "target": 200, "striker_id": KOHLI,
+                    "non_striker_id": "c740ea83", "bowler_ids": [BUMRAH, boult, hardik, santner]}
+    rows = body(client.post("/api/tactics/recommend-bowler", json=state))["recommendations"]
+    assert rows[0]["bowler_id"] == BUMRAH
+    by_id = {row["bowler_id"]: row for row in rows}
+    assert by_id[BUMRAH]["expected_over_runs"] < by_id[hardik]["expected_over_runs"]
+    assert by_id[BUMRAH]["wicket_prob_per_ball"] > by_id[hardik]["wicket_prob_per_ball"]
+    for row in rows:
+        assert row["expected_wicket_prob"] == pytest.approx(1 - (1 - row["wicket_prob_per_ball"]) ** 6, abs=.00051)
+
+
+def test_csk_current_squad_exposes_dhoni_as_mentor(client, squads):
+    detail = body(client.get("/api/teams/CSK"))
+    players = {row["player_id"]: row for row in detail["current_squad"]}
+    assert detail["mentor"] == "MS Dhoni"
+    assert DHONI not in players
+    edwards = next(row for row in players.values() if row["display_name"] == "Jack Edwards")
+    assert edwards["squad_status"] == "Reserve" and edwards["has_ipl_history"] is False
+    for keeper_id in ("a4cc73aa", "cf59b3f0", "7b679de5"):  # Sanju Samson, Urvil Patel, Kartik Sharma
+        assert players[keeper_id]["is_wicketkeeper"] is True
+        assert any(row["player_id"] == keeper_id and row["is_keeper"]
+                   for row in squads[CSK]["key_xi"] + squads[CSK]["reserve_players"])
+    assert {pid for pid, row in players.items() if row["squad_status"] == "XI"} == set(squads[CSK]["xi_ids"])
 
 
 def test_squad_gaps_and_validation(client, squad_request):
@@ -486,6 +756,10 @@ def test_impact_sub_history(client, squads):
     for row in result:
         assert 0 < row["impact_sub_matches"] <= row["matches_2023_26"]
         assert row["most_used_subs"]
+        assert row["without_sub_matches"] + row["impact_sub_matches"] + row["unknown_sub_usage_matches"] == row["matches_2023_26"]
+        assert 0 <= row["wins_without_sub"] <= row["decided_without_sub_matches"] <= row["without_sub_matches"]
+        assert row["win_pct_without_sub"] is None
+        assert row["without_sub_win_pct_status"] == "small_sample"
 
 
 def test_live_impact_sub(client, sub_request):
@@ -493,14 +767,131 @@ def test_live_impact_sub(client, sub_request):
     assert result["side"] == "batting" and result["n_sims"] == 100
     assert {p["player_id"] for p in result["recommendations"]} == set(sub_request["sub_candidates"])
     for row in result["recommendations"]:
-        assert row["side"] == "batting" and row["replaced_player_id"] == sub_request["batting_team_batters"][-1]
+        assert row["side"] == "batting" and row["replaced_player_id"] in sub_request["batting_team_batters"][6:]
         assert row["wp_gain_vs_no_sub"] == pytest.approx(row["expected_win_prob"] - result["no_sub_win_prob"], abs=1e-6)
+
+
+@pytest.mark.parametrize("team,opponent", [
+    (CSK, RCB), (SRH, MI), (RCB, CSK), (MI, SRH), ("Delhi Capitals", MI),
+    ("Gujarat Titans", MI), ("Kolkata Knight Riders", MI), ("Lucknow Super Giants", MI),
+    ("Punjab Kings", MI), ("Rajasthan Royals", MI),
+])
+@pytest.mark.parametrize("side", ["batting", "bowling"])
+def test_2027_impact_sub_skips_unknown_candidates(client, squads, team, opponent, side):
+    batting, bowling = (squads[team], squads[opponent]) if side == "batting" else (squads[opponent], squads[team])
+    reserves = squads[team]["reserve_players"]
+    candidates = [row["player_id"] for row in reserves if row.get("has_ipl_history", True)][:5]
+    inactive = next((row["player_id"] for row in reserves if row["player_id"].startswith("ipl2027:")),
+                    "ipl2027:jack-edwards")
+    assert candidates
+    response = body(client.post(SUB, json={
+        "innings": 2, "over": 16.0, "runs": 138, "wickets": 4, "target": 176,
+        "venue_canonical": squads[team]["home_venue"], "side": side, "n_sims": 100,
+        "batting_team_batters": batting["batting_order"], "bowling_team_bowlers": bowling["bowling_options"],
+        "bowling_team_xi": bowling["xi_ids"], "batting_captain_id": batting["captain_id"],
+        "bowling_captain_id": bowling["captain_id"], "sub_candidates": [inactive, UNKNOWN, *candidates],
+    }))
+    assert response["side"] == side
+    evaluated = response["recommendations"] + response["ineligible_candidates"]
+    assert {row["player_id"] for row in evaluated} == {*candidates, inactive}
+    assert {"player_id": inactive, "reason": "No IPL appearances yet"} in response["ineligible_candidates"]
+
+
+def test_impact_sub_reports_an_unmodeled_only_bench(client, sub_request):
+    candidate = "ipl2027:jack-edwards"
+    response = body(client.post(SUB, json=sub_request | {"sub_candidates": [candidate]}))
+    assert response["recommendations"] == []
+    assert response["ineligible_candidates"] == [{"player_id": candidate, "reason": "No IPL appearances yet"}]
+
+
+@pytest.mark.parametrize("batting_team,bowling_team", [
+    (CSK, RCB), ("Gujarat Titans", "Kolkata Knight Riders"), ("Punjab Kings", SRH),
+])
+def test_impact_sub_auto_evaluates_reserves_for_their_own_side(client, squads, batting_team, bowling_team):
+    batting, bowling = squads[batting_team], squads[bowling_team]
+    candidates = {"batting": batting["reserves"], "bowling": bowling["reserves"]}
+    if bowling_team == RCB:
+        assert len(candidates["bowling"]) >= 9
+    response = body(client.post(SUB, json=LIVE | {
+        "over": 8, "runs": 65, "wickets": 1, "n_sims": 100,
+        "batting_team_batters": batting["batting_order"], "bowling_team_bowlers": bowling["bowling_options"],
+        "bowling_team_xi": bowling["xi_ids"], "batting_captain_id": batting["captain_id"],
+        "bowling_captain_id": bowling["captain_id"],
+        "batting_sub_candidates": candidates["batting"], "bowling_sub_candidates": candidates["bowling"],
+    }))
+    recommendations = response["recommendations"]
+    skipped = {row["player_id"]: row["reason"] for row in response["ineligible_candidates"]}
+    assert {row["side"] for row in recommendations} == {"batting", "bowling"}
+    assert all(row["player_id"] in candidates[row["side"]] for row in recommendations)
+    assert {row["player_id"] for row in recommendations} | skipped.keys() == set(candidates["batting"] + candidates["bowling"])
+    assert {pid for pid, reason in skipped.items() if reason == "No IPL appearances yet"} == {
+        pid for ids in candidates.values() for pid in ids if pid.startswith("ipl2027:")
+    }
+
+
+@pytest.mark.parametrize("side,candidate", [("batting", "4d7f517e"), ("bowling", "bf74b130")])
+def test_impact_sub_single_side_list_never_falls_back_to_other_side(client, sub_request, side, candidate):
+    response = body(client.post(SUB, json=sub_request | {f"{side}_sub_candidates": [candidate], "n_sims": 100}))
+    assert response["recommendations"] == []
+    assert [row["player_id"] for row in response["ineligible_candidates"]] == [candidate]
+
+
+def test_impact_sub_accepts_nine_legacy_candidates(client, squads, sub_request):
+    reserves = squads[RCB]["reserves"]
+    assert len(reserves) >= 9
+    result = body(client.post(SUB, json=sub_request | {"sub_candidates": reserves, "side": "batting", "n_sims": 100}))
+    assert {row["player_id"] for row in result["recommendations"] + result["ineligible_candidates"]} == set(reserves)
+
+
+def test_impact_sub_uses_live_wp_and_keeps_active_contributors(client, squads):
+    mi, rcb = squads[MI], squads[RCB]
+    iyer = next(row["player_id"] for row in rcb["reserve_players"] if row["display_name"] == "Venkatesh Iyer")
+    reserve_bowler = next(row["player_id"] for row in mi["reserve_players"] if row["role"] == "Bowler")
+    live = LIVE | {"over": 8.0, "runs": 65, "wickets": 1}
+    state = body(client.post("/api/models/win-prob", json=live))
+    war_room = body(client.post("/api/tactics/recommend-bowler", json=live | {
+        "striker_id": KOHLI, "non_striker_id": rcb["batting_order"][0], "bowler_ids": mi["bowling_options"],
+    }))
+    for side in ("batting", "bowling"):
+        assert war_room["match_state"][f"current_{side}_win_prob"] == state[f"{side}_win_prob"]
+    assert len({row["expected_wicket_prob"] for row in war_room["recommendations"]}) > 2
+    for row in war_room["recommendations"]:
+        assert row["expected_wicket_prob"] == pytest.approx(1 - (1 - row["wicket_prob_per_ball"]) ** 6, abs=.00051)
+        assert row["display_name"] in row["tactical_rationale"]
+    assert any("Jasprit Bumrah" in row["tactical_rationale"] and "Virat Kohli" in row["tactical_rationale"]
+               for row in war_room["recommendations"])
+
+    request = live | {"batting_team_batters": rcb["batting_order"], "bowling_team_bowlers": mi["bowling_options"],
+                      "bowling_team_xi": mi["xi_ids"], "n_sims": 100}
+    batting = body(client.post(SUB, json=request | {"side": "batting", "sub_candidates": [iyer]}))
+    bowling = body(client.post(SUB, json=request | {"side": "bowling", "sub_candidates": [reserve_bowler]}))
+    for side, result in (("batting", batting), ("bowling", bowling)):
+        row, = result["recommendations"]
+        assert row["baseline_win_prob"] == result["baseline_win_prob"] == state[f"{side}_win_prob"]
+        assert result["no_sub_win_prob_by_side"] == {
+            key: state[f"{key}_win_prob"] for key in ("batting", "bowling")
+        }
+        assert row["sim_delta_wp"] == pytest.approx(row["sim_with_sub_wp"] - row["sim_baseline_wp"], abs=2e-6)
+        expected = min(1, max(0, row["baseline_win_prob"] + row["sim_delta_wp"]))
+        assert row["with_sub_win_prob"] == pytest.approx(expected, abs=1e-6)
+    incoming = batting["recommendations"][0]
+    assert incoming["natural_batting_position"] == 4 and incoming["simulated_batting_position"] == 4
+    assert incoming["replaced_player_id"] in rcb["batting_order"][3:]
+    outgoing = bowling["recommendations"][0]["replaced_player_id"]
+    assert outgoing not in {*mi["bowling_options"], mi["captain_id"]}
+    assert next(row for row in mi["key_xi"] if row["player_id"] == outgoing)["role"] == "Batter"
+    late = body(client.post(SUB, json=request | {"side": "batting", "sub_candidates": [iyer], "wickets": 5}))
+    assert late["recommendations"][0]["simulated_batting_position"] == 8
+    final_pair = body(client.post(SUB, json=request | {"side": "batting", "sub_candidates": [iyer], "wickets": 9}))
+    assert final_pair["recommendations"] == []
 
 
 @pytest.mark.parametrize("changes,status", [
     ({"venue_canonical": "unknown ground"}, 400), ({"sub_candidates": [UNKNOWN]}, 404),
     ({"batting_team_batters": [UNKNOWN] * 7}, 404), ({"bowling_team_bowlers": [UNKNOWN] * 5}, 404),
-    ({"target": None}, 400), ({"sub_candidates": []}, 422), ({"sub_candidates": [KOHLI] * 9}, 422),
+    ({"target": None}, 400), ({"sub_candidates": []}, 422), ({"sub_candidates": [KOHLI] * 16}, 422),
+    ({"batting_sub_candidates": [KOHLI] * 16}, 422), ({"bowling_sub_candidates": [KOHLI] * 16}, 422),
+    ({"side": "batting", "bowling_sub_candidates": [KOHLI]}, 422),
     ({"n_sims": 2001}, 422),
 ])
 def test_impact_sub_rejects_invalid_input(client, sub_request, changes, status):
@@ -515,7 +906,8 @@ def test_custom_season_xi(client, squads):
     assert len(result["standings"]) == 10 and len(result["baseline_comparison"]) == 10
     _check_bracket_probabilities(result)
     changed = next(row for row in result["standings"] if row["team"] == MI)
-    assert [player["player_id"] for player in changed["key_xi"]] == xi
+    assert {player["player_id"] for player in changed["key_xi"]} == set(xi)
+    assert next(i for i, player in enumerate(changed["key_xi"]) if player["player_id"] == BUMRAH) >= 7
     for custom, status in ((xi[:-1], 400), (xi[:-1] + [xi[0]], 400), (xi[:-1] + [UNKNOWN], 404)):
         bad = request | {"overrides": {"team": "MI", "custom_xi_ids": custom}}
         assert body(client.post(SEASON, json=bad), status)["detail"]
@@ -525,6 +917,7 @@ def test_season_baseline_and_bumrah_injury(client):
     baseline = body(client.post(SEASON, json={}))
     assert baseline["n_seasons"] == 300 and baseline["era"] == "impact_sub" and baseline["seed"] == 42
     assert baseline["league_matches"] == 70 and baseline["playoff_matches"] == 4
+    assert baseline["squad_season"] == 2026 and baseline["roster_context"] == "IPL 2026 Complete Squads"
     assert baseline["overrides_applied"] is None and len(baseline["standings"]) == 10
     assert sum(row["title_prob"] for row in baseline["standings"]) == pytest.approx(1)
     assert sum(row["playoff_prob"] for row in baseline["standings"]) == pytest.approx(4)
@@ -563,6 +956,8 @@ def _check_bracket_probabilities(result):
 
 
 def test_real_cached_season_bracket_never_loads_models(monkeypatch):
+    # This test isolates the bundled artifact route from unrelated startup warmups.
+    monkeypatch.setattr(main, "_warm_analytics", AsyncMock())
     registry = model_registry.ModelRegistry()
     monkeypatch.setattr(main, "registry", registry)
     load = Mock(side_effect=AssertionError("The bundled season baseline loaded a model"))
@@ -598,9 +993,10 @@ def test_season_save_lifecycle_and_replay(client, squads):
     standings = complete["standings"]
     assert set(row["team"] for row in standings) == set(squads)
     for row in standings:
-        assert row["P"] == row["W"] + row["L"] + row["NR"] + row["T"] == 14
-        assert row["Pts"] == 2 * row["W"] + row["NR"] + row["T"]
-        assert len(row["form"]) == 5 and set(row["form"]) <= {"W", "L", "T", "NR"}
+        assert row["T"] == 0
+        assert row["P"] == row["W"] + row["L"] + row["NR"] == 14
+        assert row["Pts"] == 2 * row["W"] + row["NR"]
+        assert len(row["form"]) == 5 and set(row["form"]) <= {"W", "L", "NR"}
         assert row["NRR"] == pytest.approx(6 * (row["runs_for"] / row["balls_for"] - row["runs_against"] / row["balls_against"]))
     assert sum(row["Pts"] for row in standings) == 140
     assert [row["qualified"] for row in standings] == [True] * 4 + [False] * 6
@@ -614,7 +1010,7 @@ def test_season_save_lifecycle_and_replay(client, squads):
     assert complete["champion"] == bracket["final"]["winner"]
 
     awards = complete["awards"]
-    for kind, metric in (("orange_cap", "runs"), ("purple_cap", "wickets"), ("mvp", "total_wpa")):
+    for kind, metric in (("orange_cap", "runs"), ("purple_cap", "wickets"), ("mvp", "mvp_score")):
         assert len(awards[kind]) == 10
         assert [row[metric] for row in awards[kind]] == sorted((row[metric] for row in awards[kind]), reverse=True)
         assert awards[kind][0]["rank"] == 1
@@ -622,7 +1018,7 @@ def test_season_save_lifecycle_and_replay(client, squads):
     xi = awards["team_of_tournament"]
     assert len(xi) == len({row["player_id"] for row in xi}) == 11
     assert [row["batting_position"] for row in xi] == list(range(1, 12))
-    assert any(row["is_keeper"] for row in xi) and sum(row["can_bowl"] for row in xi) >= 5
+    assert sum(row["is_keeper"] for row in xi) == 1 and sum(row["can_bowl"] for row in xi) >= 5
     assert sum(row["is_overseas"] for row in xi) <= 4
 
     rained_out = next(row for row in complete["completed_fixtures"] if row["no_result"])
@@ -655,7 +1051,7 @@ def test_season_tournament_xi_balances_roles_and_represents_cap_races(client, se
     assert sum(row["role"] == "Batter" for row in xi) >= 4
     assert sum(row["role"] == "Bowler" for row in xi) <= 5
     assert sum(row["is_overseas"] for row in xi) <= 4
-    assert any(row["is_keeper"] for row in xi)
+    assert sum(row["is_keeper"] for row in xi) == 1
     assert sum(row["can_bowl"] for row in xi) >= 5
     assert [row["batting_position"] for row in xi] == list(range(1, 12))
     assert all(row["role"] != "Bowler" for row in xi[:6])
@@ -696,7 +1092,7 @@ def test_season_save_replays_a_custom_xi(client, squads):
 
 def test_season_save_replay_discloses_seeded_playoff_tiebreak(client, monkeypatch):
     season = main.registry.get("season")
-    initial = season.init_season_save(2026)
+    initial = season.init_season_save(2026, squad_season="2027")
     state = season.advance_season_save(initial, 70)
     mock_match = {"result": {"winner": "tie", "winner_name": None}}
     monkeypatch.setattr(season.ball_model, "_play_matchday", lambda *args, **kwargs: deepcopy(mock_match))
@@ -705,7 +1101,41 @@ def test_season_save_replay_discloses_seeded_playoff_tiebreak(client, monkeypatc
     assert first == season._save_match(state, fixture, season.squads, {}, full=True)
     assert first["result"]["winner"] == "tie"
     assert first["playoff_tiebreak"]["winner_name"] in {fixture["home"], fixture["away"]}
-    assert first["playoff_tiebreak"]["method"] == "seeded_coin_flip"
+    assert first["playoff_tiebreak"]["method"] == "strength_weighted_super_over"
+    legacy = season._save_match(state | {"simulation_version": 3}, fixture, season.squads, {}, full=True)
+    assert legacy["playoff_tiebreak"]["method"] == "seeded_coin_flip"
+
+
+def test_season_save_league_super_over_and_no_result(client, monkeypatch):
+    season = main.registry.get("season")
+    routes = f"{SEASON}/save"
+    initial = body(client.post(f"{routes}/init", json={"seed": 2026, "squad_season": "2027"}))
+    fixture = initial["fixtures"][0]
+    score = {"wickets": 6, "total_runs": 174, "legal_balls": 120}
+    match = {
+        "no_result": False, "player_of_the_match": None, "scorecards": {"team1": score, "team2": score},
+        "result": {"winner": "tie", "winner_name": None, "margin_type": "tie",
+                   "margin_text": "Match tied", "team1_score_str": "174/6", "team2_score_str": "174/6"},
+    }
+    monkeypatch.setattr(season.ball_model, "_play_matchday", lambda *args, **kwargs: deepcopy(match))
+    monkeypatch.setattr(season, "_save_book_players", lambda *args: None)
+    monkeypatch.setattr(season, "no_result_rate", 0)
+    advanced = body(client.post(f"{routes}/advance", json={"save": initial}))
+    completed, = advanced["completed_fixtures"]
+    assert completed["tiebreak"] and "won the Super Over" in completed["margin_text"]
+    assert completed["home_score"] == completed["away_score"] == "174/6"
+    replay = body(client.post(f"{routes}/fixture", json={"save": advanced, "fixture_index": 0}))
+    assert replay["result"]["winner_name"] == completed["winner"]
+    assert replay["result"]["margin_type"] == "super_over"
+    sides = {row["team"]: row for row in advanced["standings"] if row["P"]}
+    assert sides[completed["winner"]]["Pts"] == 2
+    assert sorted((row["Pts"], row["form"][0]) for row in sides.values()) == [(0, "L"), (2, "W")]
+
+    monkeypatch.setattr(season, "no_result_rate", 1)
+    rained_out = body(client.post(f"{routes}/advance", json={"save": initial}))
+    assert rained_out["completed_fixtures"][0]["no_result"]
+    sides = [row for row in rained_out["standings"] if row["team"] in {fixture["home"], fixture["away"]}]
+    assert all((row["Pts"], row["T"], row["NR"], row["form"]) == (1, 0, 1, ["NR"]) for row in sides)
 
 
 @pytest.mark.parametrize("payload,status", [
@@ -728,14 +1158,16 @@ def precomputed_artifacts(monkeypatch, tmp_path):
     rosters = model_dir / "season_rosters.json"
     rosters.write_bytes((json.dumps({"squads": {CSK: {"xi_ids": [DHONI]}}}, indent=2) + "\n").encode("utf-8"))
     metadata = {
-        "schema_version": 1, "data_through": "2026-05-31",
+        "schema_version": FEATURED_SCHEMA_VERSION, "data_through": "2026-05-31",
         "rosters_sha256": hashlib.sha256(rosters.read_bytes()).hexdigest(),
     }
     claims = [{"claim": f"Claim {i}", "verdict": "true"} for i in range(12)]
-    simulation = {"n_seasons": 300, "era": "impact_sub", "seed": 42, "standings": [],
+    simulation = {"n_seasons": 300, "era": "impact_sub", "seed": 42, "squad_season": 2026, "standings": [],
                   "position_probs": {}, "bracket_odds": {}}
     (model_dir / "featured_claims.json").write_text(json.dumps(metadata | {"claims": claims}), encoding="utf-8")
-    (model_dir / "season_baseline.json").write_text(json.dumps(metadata | {"simulation": simulation}), encoding="utf-8")
+    (model_dir / "season_baseline.json").write_text(
+        json.dumps(metadata | {"schema_version": 3, "simulation": simulation}), encoding="utf-8",
+    )
     monkeypatch.setattr(model_registry, "MODEL_DIR", model_dir)
     monkeypatch.setattr(model_registry, "MANIFEST_PATH", manifest)
     monkeypatch.setattr(main, "registry", model_registry.ModelRegistry())
@@ -743,6 +1175,7 @@ def precomputed_artifacts(monkeypatch, tmp_path):
 
 
 def test_valid_http_artifacts_never_load_models(precomputed_artifacts, monkeypatch):
+    monkeypatch.setattr(main, "_warm_analytics", AsyncMock())
     from models.claim_verifier import ClaimVerifier
     from models.season_simulator import SeasonAndImpactSubModel
 
@@ -771,7 +1204,7 @@ def test_valid_http_artifacts_never_load_models(precomputed_artifacts, monkeypat
     (FEATURED, "featured_claims.json", None),
     (FEATURED, "manifest.json", {"last_match_date": "2026-06-01"}),
     (FEATURED, "season_rosters.json", {"squads": {MI: {"xi_ids": [BUMRAH]}}}),
-    (SEASON, "season_baseline.json", {"schema_version": 0}),
+    (SEASON, "season_baseline.json", {"schema_version": 1}),
     (SEASON, "season_baseline.json", {"data_through": "1900-01-01"}),
     (SEASON, "season_baseline.json", {"rosters_sha256": "wrong-hash"}),
     (SEASON, "season_baseline.json", None),
@@ -780,6 +1213,7 @@ def test_valid_http_artifacts_never_load_models(precomputed_artifacts, monkeypat
 ])
 def test_http_artifacts_fall_back_after_cache_becomes_stale(precomputed_artifacts, monkeypatch, endpoint,
                                                             filename, change):
+    monkeypatch.setattr(main, "_warm_analytics", AsyncMock())
     model_dir, manifest, claims, simulation = precomputed_artifacts
     is_featured = endpoint == FEATURED
     fallback = [{"source": "live"}] if is_featured else {"source": "live"}
@@ -854,6 +1288,55 @@ def test_jev_transcript_triage_and_fact_check_telemetry(client, offline_jev):
     assert batch["decision"]["source"] == "rules"
     assert [row["is_testable"] for row in batch["triage"]] == [True, False]
     assert batch["results"][0]["decision"]["source"] == "rules"
+
+
+def test_compound_transcript_triage_matches_batch_segmentation(client, offline_jev):
+    lines = [
+        "Good evening and welcome to a packed M. Chinnaswamy Stadium! Teams love chasing at the Chinnaswamy, so the toss could be crucial tonight.",
+        "Virat Kohli struggles against left-arm spin in the middle overs, and the opposition know it.",
+        "Suryakumar Yadav dominates spin, he just walks across and sweeps everything.",
+        "What a noise from the crowd here.",
+        "Left-handers struggle against off-spin; expect an early change of bowling.",
+        "And at the other end, Jasprit Bumrah is the best death bowler in the IPL.",
+    ]
+    triage = body(client.post("/api/jev/triage-transcript", json={"lines": lines}))["lines"]
+    batch = body(client.post("/api/fact-check/batch", json={"text": "\n".join(lines)}))
+    assert batch["triage"] == triage
+    assert len(triage) == batch["input_segments"] == batch["total_segments"] == len(batch["results"]) == 9
+    assert [(item["text"], item["is_testable"]) for item in triage] == [
+        ("Good evening and welcome to a packed M. Chinnaswamy Stadium!", False),
+        ("Teams love chasing at the Chinnaswamy", True),
+        ("the toss could be crucial tonight.", False),
+        (lines[1], True), (lines[2], True), (lines[3], False),
+        ("Left-handers struggle against off-spin", True), ("expect an early change of bowling.", False),
+        (lines[5], True),
+    ]
+    for item in batch["results"]:
+        assert item["segment_text"] == triage[item["segment_index"]]["text"]
+    unmatched = next(item for item in batch["results"] if item["segment_index"] == 0)
+    assert unmatched["unmatched"] is True and unmatched["tested"] is False
+    assert unmatched["verdict"] == "SMALL SAMPLE"
+    chasing = next(item for item in batch["results"] if item["segment_index"] == 1)
+    assert chasing["tested"] and chasing["parsed_intent"]["claim_type"] == "ground_chasing_bias"
+    assert chasing["primary_metric"]["actual"] == pytest.approx(56.0)
+    assert chasing["primary_metric"]["baseline"] == pytest.approx(55.2)
+
+
+@pytest.mark.parametrize("join", ["so", "and", "but", "while"])
+def test_transcript_splits_two_verifiable_clauses(client, offline_jev, join):
+    line = f"Teams love chasing at the Chinnaswamy, {join} Kohli struggles against left-arm spin."
+    result = body(client.post("/api/fact-check/batch", json={"text": line}))
+    assert [row["parsed_intent"]["claim_type"] for row in result["results"]] == [
+        "ground_chasing_bias", "player_vs_bowling_type",
+    ]
+
+
+def test_claim_bust_explains_the_meaningful_gap_and_uses_broadcast_names(client, offline_jev):
+    result = body(client.post("/api/fact-check", json={"claim": "Is Kohli slow in the death overs?"}))
+    assert result["verdict"] == "BUSTED"
+    assert "5% or larger slowdown" in result["verdict_reason"]
+    assert "Virat Kohli" in result["headline"]
+    assert any(row["label"] == "Virat Kohli" for row in result["comparison_chart"])
 
 
 def test_models_ready_requires_metrics_and_both_core_artifacts(tmp_path, monkeypatch):

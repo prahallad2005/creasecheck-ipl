@@ -2,7 +2,7 @@ import { useId, useState } from "react";
 import { ERAS, eraRange, stringParams } from "../lib/prefs";
 import { ListFilter, RotateCcw, Users } from "lucide-react";
 import { AdvancedFields, EMPTY_SPLIT, EraChips, RESULTS, STAGES, bowlingOptions, filtersFromQuery, toApiFilters, useMeta, type SplitFilterState } from "../components/Filters";
-import { initials } from "../components/SearchCombobox";
+import { initials, SearchCombobox } from "../components/SearchCombobox";
 import { SaveQuery } from "../components/SaveQuery";
 import { AsyncBlock, Card, DataTable, EmptyState, Field, FilterChips, PageHeader, Pill, Segmented, Select, SkeletonRows, franchiseColor, inputCls, type Column } from "../components/ui";
 import { api } from "../lib/api";
@@ -88,14 +88,14 @@ function Leaderboard({ route }: { route: Route }) {
   const playerCol: Column<PlayerListRow> = {
     key: "name",
     label: "Player",
-    sortValue: (r) => r.full_name ?? r.name,
+    sortValue: (r) => r.display_name || r.full_name || r.name,
     render: (r) => {
       const style = role === "batting" ? r.batting_hand : r.bowling_type;
       return (
         <span className="flex items-center gap-2.5">
-          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-slate-100 text-[10px] font-bold text-ink-soft">{initials(r.full_name || r.name || "?")}</span>
+          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-slate-100 text-[10px] font-bold text-ink-soft">{initials(r.display_name || r.full_name || r.name || "?")}</span>
           <span className="flex min-w-0 flex-col gap-x-2 xl:flex-row xl:items-baseline">
-            <span className="font-semibold text-ink">{r.full_name || r.name}</span>
+            <span className="font-semibold text-ink">{r.display_name || r.full_name || r.name}</span>
             {style && style !== "Unknown" && <span className="w-fit"><Pill>{style}</Pill></span>}
           </span>
         </span>
@@ -148,12 +148,17 @@ function Leaderboard({ route }: { route: Route }) {
           <div className="flex flex-col gap-1">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">Role</span>
             <div className="flex min-h-9 items-center">
-              <Segmented size="sm" value={role} onChange={switchRole} options={[
+              <Segmented ariaLabel="Player statistics discipline" size="sm" value={role} onChange={switchRole} options={[
                 { value: "batting", label: "Batting" },
                 { value: "bowling", label: "Bowling" },
               ]} />
             </div>
           </div>
+          <Field label="Search player by name" className="w-full sm:w-72 sm:min-w-[260px]">
+            <SearchCombobox include={["players"]} placeholder="Search player by name…" onSelect={hit => {
+              if (hit.kind === "player") navigate("players", [hit.player.player_id], selection);
+            }} />
+          </Field>
           <Field label="Sort" className="min-w-0 w-44 max-w-full">
             <Select value={sort} onChange={(v) => setSort(v as LeaderboardSort)} options={SORTS[role]} />
           </Field>

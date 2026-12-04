@@ -8,79 +8,41 @@ and "?" always do. Lines lose bullet markers ("-", "*", "1.", "2)") first.
 
 from __future__ import annotations
 
-import re
 from typing import Any, Callable
 
-from models.jev_router import triage_transcript_with_jev
+from models.jev_router import split_claim_transcript, triage_segments
+from models.transcript import MIN_SEGMENT_CHARS, claim_text
 
 MAX_CLAIMS = 12
-MIN_SEGMENT_CHARS = 10
 VERDICTS = ("CONFIRMED", "PARTIALLY TRUE", "BUSTED", "UNPROVEN", "SMALL SAMPLE")
-
-ABBREVIATIONS = {
-    "st", "vs", "v", "mr", "mrs", "ms", "dr", "jr", "sr", "no", "nos", "mt", "ft", "approx", "etc",
-    "e.g", "i.e", "cf", "avg", "max", "min", "aus", "eng", "ind", "sa", "nz", "wi", "sl", "pak", "ban",
-}
-_BULLET = re.compile(r"^\s*(?:[-*•–—>]+|\(?\d{1,2}[.)])\s+")
-_END = re.compile(r"[.!?]+")
-_INITIALS = re.compile(r"(?:[A-Z]\.)*[A-Z]")
-
-
-def _ends_sentence(text: str, m: re.Match[str]) -> bool:
-    nxt = text[m.end():m.end() + 1]
-    if nxt and not nxt.isspace():
-        return False  # "7.5", "e.g.x", "...)" mid-token
-    if "!" in m.group() or "?" in m.group() or len(m.group()) > 1:
-        return True
-    word = re.search(r"(\S+)$", text[:m.start()])
-    if word is None:
-        return True
-    token = word.group(1).lstrip("(\"'")
-    return not (_INITIALS.fullmatch(token) or token.lower() in ABBREVIATIONS)
 
 
 def split_segments(text: str) -> list[str]:
-    """Candidate claim sentences in reading order, de-duplicated, short fragments dropped."""
-    out: list[str] = []
-    seen: set[str] = set()
-    for line in re.split(r"[\r\n;]+", text):
-        line = _BULLET.sub("", line).strip()
-        start = 0
-        pieces = []
-        for m in _END.finditer(line):
-            if _ends_sentence(line, m):
-                pieces.append(line[start:m.start()])
-                start = m.end()
-        pieces.append(line[start:])
-        for piece in pieces:
-            seg = _BULLET.sub("", piece).strip(" \t\"'“”,:-")
-            key = " ".join(seg.lower().split())
-            if len(seg) < MIN_SEGMENT_CHARS or key in seen:
-                continue
-            seen.add(key)
-            out.append(seg)
-    return out
+    """Candidate claim sentences in reading order with repeated claims removed."""
+    return [claim_text(segment) for segment in split_claim_transcript([text], min_chars=MIN_SEGMENT_CHARS, unique=True)]
 
 
 def _claim_type(result: dict[str, Any]) -> str | None:
     return (result.get("parsed_intent") or {}).get("claim_type")
 
 
-def fact_check_batch(text: str, verify: Callable[[str], dict[str, Any]]) -> dict[str, Any]:
+def fact_check_batch(text: str, verify: Callable[[str], dict[str, Any]],
+                     *, is_claim: Callable[[str], bool] | None = None) -> dict[str, Any]:
     """Run ``verify`` (ClaimVerifier.verify_claim) on each sentence and build the accuracy scorecard."""
-    segments = split_segments(text)
+    segments = split_claim_transcript([text], is_claim)
     checked, over_cap = segments[:MAX_CLAIMS], segments[MAX_CLAIMS:]
-    triage = triage_transcript_with_jev(checked)
+    triage = triage_segments(checked, is_claim=is_claim)
     tested: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
     untested: list[str] = []
-    for i, seg in enumerate(checked):
+    for i, segment in enumerate(checked):
+        seg = claim_text(segment)
         try:
             res = verify(seg)
         except ValueError:
             untested.append(seg)
             continue
-        res = {**res, "segment_index": i}
+        res = {**res, "segment_index": i, "segment_text": segment}
         if _claim_type(res) in (None, "unsupported"):
             res["tested"] = False
             skipped.append(res)
@@ -97,6 +59,7 @@ def fact_check_batch(text: str, verify: Callable[[str], dict[str, Any]]) -> dict
                 if decided else None)
     return {
         "total_segments": len(checked),
+        "input_segments": len(segments),
         "tested_claims": len(tested),
         "skipped_segments": len(checked) - len(tested),
         "counts": counts,
@@ -104,7 +67,7 @@ def fact_check_batch(text: str, verify: Callable[[str], dict[str, Any]]) -> dict
         "accuracy_score": accuracy,
         "results": tested + skipped,
         "untested": untested,
-        "segments_over_cap": over_cap,
+        "segments_over_cap": [claim_text(segment) for segment in over_cap],
         "max_claims": MAX_CLAIMS,
         "triage": triage["lines"],
         "decision": triage["decision"],

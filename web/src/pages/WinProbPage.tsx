@@ -1,21 +1,24 @@
 import { href, replaceRoute, type Route } from "../lib/router";
-import { useEffect, useState } from "react";
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { ArrowUpRight, Gauge, ShieldCheck, Sparkles, UserRound, X } from "lucide-react";
+import { shortFranchise } from "../components/MatchHub";
 import { WinProbWormCard } from "../components/WinProbWormCard";
 import { useMeta } from "../components/Filters";
 import { SearchCombobox, type SearchHit } from "../components/SearchCombobox";
 import { AsyncBlock, C, Card, EmptyState, ErrorBanner, Field, PageHeader, Pill, SectionTitle, Segmented, Select, Skeleton, Stat, axisProps, cx, inputCls, tooltipProps } from "../components/ui";
 import { api } from "../lib/api";
-import { fmtNum, fmtSigned, isNum } from "../lib/format";
+import { cricketScore, fmtNum, fmtSigned, isNum } from "../lib/format";
 import { useAsync, useDebounced } from "../lib/hooks";
-import type { CalibrationBin, MatchupMetrics, MatchupScoreBlock, ModelMetrics, PlayerAwareWinProbRequest, PlayerAwareWinProbResponse, WinProbMetrics, WinProbRequest, WinProbResponse } from "../types/api";
+import type { CalibrationBin, MatchupMetrics, MatchupScoreBlock, ModelMetrics, PlayerAwareWinProbRequest, PlayerAwareWinProbResponse, RecentMatch, WinProbMetrics, WinProbRequest, WinProbResponse } from "../types/api";
 
 /** Every win probability the API returns is 0..1. */
 const toPct = (v: number | null | undefined) => (isNum(v) ? v * 100 : null);
+const roundedPct = (v: number) => Math.round(v * 1000) / 10;
 
 export default function WinProbPage({ route }: { route: Route }) {
   const matchId = route.query.get("match_id");
+  const calculatorParams = ["innings", "over", "balls", "runs", "wickets", "venue", "target", "mode", "striker", "non_striker", "next_batter", "bowler", "bowlers"];
+  const showCalculator = !matchId || calculatorParams.some(key => route.query.has(key));
   return (
     <div className="space-y-4">
       <PageHeader
@@ -24,31 +27,37 @@ export default function WinProbPage({ route }: { route: Route }) {
         subtitle="Calculate live odds from a match state and see how the model performs on held-out seasons."
         compact
       />
+      <ReplayPicker matchId={matchId} />
       {matchId && <section aria-label="Match replay" className="space-y-2">
         <WinProbWormCard matchId={matchId} compact={false} showWarRoomLinks={true} />
-        <a className="cc-action" href={href("matches", [matchId])}>Open Full Match Story &amp; Scorecard <ArrowUpRight size={14} /></a>
+        <div className="flex flex-wrap gap-2">
+          <a className="cc-action" href={href("matches", [matchId])}>Open Full Match Story &amp; Scorecard <ArrowUpRight size={14} /></a>
+          {!showCalculator && <a className="cc-action" href={href("win-prob")}>Open standalone odds calculator <ArrowUpRight size={14} /></a>}
+        </div>
       </section>}
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
-        <Simulator />
+        {showCalculator && <Simulator query={route.query} />}
         <ModelEvaluation />
       </div>
-      <ReplayPicker matchId={matchId} />
     </div>
   );
 }
 
 function ReplayPicker({ matchId }: { matchId: string | null }) {
   const matches = useAsync((signal) => api.recentMatches({ limit: 40 }, signal), "recent");
-  const options = (matches.data?.matches ?? []).map((match) => ({
+  const options = (matches.data?.matches ?? []).map(match => ({
     value: match.match_id,
-    label: `${match.season} · ${match.team1} vs ${match.team2}`,
+    label: `${match.date || match.season} · ${shortFranchise(match.team1)} vs ${shortFranchise(match.team2)} (${replayResult(match)})`,
   }));
-  const selected = matchId && options.some((match) => match.value === matchId) ? matchId : "";
+  const labelCounts = new Map<string, number>();
+  for (const option of options) labelCounts.set(option.label, (labelCounts.get(option.label) ?? 0) + 1);
+  for (const option of options) if ((labelCounts.get(option.label) ?? 0) > 1) option.label += ` · ${option.value}`;
+  if (matchId && !options.some(match => match.value === matchId)) options.unshift({ value: matchId, label: "Selected archive match" });
   return (
     <Card>
       <div className="flex flex-wrap items-end gap-3">
         <Field label="Replay a recent IPL match" className="w-full min-w-0 sm:max-w-sm">
-          <Select value={selected} onChange={(id) => { if (id) { replaceRoute("win-prob", [], { match_id: id }); window.scrollTo({ top: 0 }); } }}
+          <Select value={matchId ?? ""} onChange={id => replaceRoute("win-prob", [], { match_id: id })}
             options={options} placeholder={matches.loading ? "Loading matches…" : "Choose a match"} />
         </Field>
         <a className="cc-action" href={href("matches")}>Browse all matches <ArrowUpRight size={14} /></a>
@@ -58,47 +67,64 @@ function ReplayPicker({ matchId }: { matchId: string | null }) {
   );
 }
 
-function Simulator() {
+function replayResult(match: RecentMatch) {
+  if (match.is_super_over) return "Super Over";
+  if (match.winner && match.result_margin != null && (match.result_type === "runs" || match.result_type === "wickets")) {
+    const unit = match.result_margin === 1 ? match.result_type.slice(0, -1) : match.result_type;
+    return `${shortFranchise(match.winner)} won by ${match.result_margin} ${unit}`;
+  }
+  return match.winner ? `${shortFranchise(match.winner)} won` : match.result_type === "tie" ? "Tie" : "No result";
+}
+
+function scenarioNumber(query: URLSearchParams, key: string, fallback: number, min: number, max: number) {
+  const raw = query.get(key);
+  const value = raw === null ? fallback : Number(raw);
+  return Number.isFinite(value) ? Math.max(min, Math.min(max, Math.trunc(value))) : fallback;
+}
+
+function Simulator({ query }: { query: URLSearchParams }) {
   const meta = useMeta();
-  const [innings, setInnings] = useState<1 | 2>(2);
-  const [balls, setBalls] = useState(84); // 14.0 overs
-  const [runs, setRuns] = useState(118);
-  const [wickets, setWickets] = useState(4);
-  const [venue, setVenue] = useState("");
-  const [target, setTarget] = useState(186);
-
-  useEffect(() => {
-    if (!venue && meta?.grounds?.length) {
-      setVenue(meta.grounds.find((g) => /Wankhede/i.test(g)) ?? meta.grounds[0]);
-    }
-  }, [meta, venue]);
-
-  const [mode, setMode] = useState<SimMode>("context");
-  const [striker, setStriker] = useState<PickedPlayer | null>(null);
-  const [nonStriker, setNonStriker] = useState<PickedPlayer | null>(null);
-  const [bowlers, setBowlers] = useState<PickedPlayer[]>([]);
-
-  const applyPreset = () => {
-    setMode("player");
-    setInnings(2);
-    setBalls(96); // 16.0 overs
-    setRuns(152);
-    setWickets(5);
-    setTarget(205);
-    const chinnaswamy = meta?.grounds?.find((g) => /Chinnaswamy/i.test(g));
-    if (chinnaswamy) setVenue(chinnaswamy);
-    setStriker(PRESET.striker);
-    setNonStriker(PRESET.nonStriker);
-    setBowlers(PRESET.bowlers);
+  const innings = query.get("innings") === "1" ? 1 : 2;
+  const overParam = /^(\d{1,2})(?:\.([0-5]))?$/.exec(query.get("over") ?? "");
+  const balls = overParam ? Math.min(119, Number(overParam[1]) * 6 + Number(overParam[2] ?? 0))
+    : scenarioNumber(query, "balls", PRESET.balls, 0, 119);
+  const runs = scenarioNumber(query, "runs", PRESET.runs, 0, 400);
+  const wickets = scenarioNumber(query, "wickets", PRESET.wickets, 0, 9);
+  const venue = query.get("venue") || PRESET.venue;
+  const target = scenarioNumber(query, "target", PRESET.target, 1, 400);
+  const mode: SimMode = query.get("mode") === "context" ? "context" : "player";
+  const player = (key: string, fallback: PickedPlayer): PickedPlayer | null => {
+    const id = query.get(key);
+    if (id === "none") return null;
+    return id ? { id, name: query.get(key + "_name") || [PRESET.striker, PRESET.nonStriker, PRESET.nextBatter].find(pick => pick.id === id)?.name || "" } : fallback;
   };
-
+  const striker = player("striker", PRESET.striker);
+  const nonStriker = player("non_striker", PRESET.nonStriker);
+  const nextBatter = player("next_batter", PRESET.nextBatter);
+  const bowlerParam = query.get("bowler") ?? query.get("bowlers");
+  const bowlers = bowlerParam === null ? PRESET.bowlers : [...new Set(bowlerParam.split(",").filter(id => id && id !== "none"))].slice(0, MAX_BOWLERS)
+    .map((id, index) => ({ id, name: query.get("bowler_names")?.split("|")[index] || PRESET.bowlers.find(pick => pick.id === id)?.name || "" }));
   const over = Math.floor(balls / 6) + (balls % 6) / 10;
-  const body: WinProbRequest = { innings, over: Number(over.toFixed(1)), runs, wickets, venue_canonical: venue, target: innings === 2 ? target : null };
-  const paBody: PlayerAwareWinProbRequest = { ...body, striker_id: striker?.id ?? null, non_striker_id: nonStriker?.id ?? null, remaining_bowler_ids: bowlers.length ? bowlers.map((b) => b.id) : null };
-  const deb = useDebounced(body, 250);
-  const debPa = useDebounced(paBody, 250);
-  const ctxRes = useAsync((s) => api.winProb(deb, s), JSON.stringify(deb), mode === "context" && !!deb.venue_canonical);
-  const paRes = useAsync((s) => api.winProbPlayerAware(debPa, s), JSON.stringify(debPa), mode === "player" && !!debPa.venue_canonical);
+  const playerParams = (key: string, pick: PickedPlayer | null) => ({ [key]: pick?.id ?? "none", [key + "_name"]: pick?.name || null });
+  const bowlerParams = (picks: PickedPlayer[]) => ({ bowler: picks.map(pick => pick.id).join(",") || "none", bowler_names: picks.map(pick => pick.name).join("|") });
+  const params = {
+    ...Object.fromEntries(query), balls: null, bowlers: null,
+    innings, over, runs, wickets, target, venue, mode,
+    ...playerParams("striker", striker), ...playerParams("non_striker", nonStriker), ...playerParams("next_batter", nextBatter), ...bowlerParams(bowlers),
+  };
+  const update = (patch: Record<string, string | number | null>) => replaceRoute("win-prob", [], { ...params, ...patch });
+  const setPlayer = (key: string, pick: PickedPlayer | null) => update(playerParams(key, pick));
+  const applyPreset = () => update({
+    mode: "player", innings: 2, over: PRESET.balls / 6, runs: PRESET.runs, wickets: PRESET.wickets, target: PRESET.target, venue: PRESET.venue,
+    ...playerParams("striker", PRESET.striker), ...playerParams("non_striker", PRESET.nonStriker),
+    ...playerParams("next_batter", PRESET.nextBatter), ...bowlerParams(PRESET.bowlers),
+  });
+  const body: WinProbRequest = { innings, over, runs, wickets, venue_canonical: venue, target: innings === 2 ? target : null };
+  const paBody: PlayerAwareWinProbRequest = { ...body, striker_id: striker?.id ?? null, non_striker_id: nonStriker?.id ?? null, remaining_batter_ids: wickets < 9 && nextBatter ? [nextBatter.id] : null, remaining_bowler_ids: bowlers.length ? bowlers.map(bowler => bowler.id) : null };
+  const deb = useDebounced(JSON.stringify(body), 250);
+  const debPa = useDebounced(JSON.stringify(paBody), 250);
+  const ctxRes = useAsync(s => api.winProb(JSON.parse(deb), s), "context:" + deb, mode === "context");
+  const paRes = useAsync(s => api.winProbPlayerAware(JSON.parse(debPa), s), "player:" + debPa, mode === "player");
   const res = mode === "player" ? paRes : ctxRes;
   const r: WinProbResponse | null | undefined = mode === "player" ? paRes.data : ctxRes.data;
   const pa = mode === "player" ? paRes.data : null;
@@ -113,10 +139,10 @@ function Simulator() {
         title="Match-state simulator"
         subtitle="Set the scoreboard and the model returns live win probability for the batting side. Player-Aware Mode also weighs who is batting and who is left to bowl."
         right={
-          <Segmented
+          <Segmented ariaLabel="Win probability model"
             size="sm"
             value={mode}
-            onChange={setMode}
+            onChange={mode => update({ mode })}
             options={[
               { value: "context", label: "Context only" },
               { value: "player", label: <span className="inline-flex items-center gap-1 whitespace-nowrap"><Sparkles size={12} /> Player-Aware Mode</span> },
@@ -125,15 +151,16 @@ function Simulator() {
         }
       />
       {mode === "player" && (
-        <PlayerPickers striker={striker} nonStriker={nonStriker} bowlers={bowlers} setStriker={setStriker} setNonStriker={setNonStriker} setBowlers={setBowlers} onPreset={applyPreset} />
+        <PlayerPickers striker={striker} nonStriker={nonStriker} nextBatter={nextBatter} canAddDepth={wickets < 9} bowlers={bowlers} setStriker={pick => setPlayer("striker", pick)} setNonStriker={pick => setPlayer("non_striker", pick)} setNextBatter={pick => setPlayer("next_batter", pick)}
+          setBowlers={picks => update(bowlerParams(picks))} onPreset={applyPreset} />
       )}
       <div className="grid gap-6 md:grid-cols-[minmax(0,1fr)_minmax(0,220px)]">
         <div className="space-y-4">
           <div className="flex flex-wrap items-end gap-3">
             <Field label="Innings">
-              <Segmented
+              <Segmented ariaLabel="Innings"
                 value={innings}
-                onChange={setInnings}
+                onChange={innings => update({ innings })}
                 options={[
                   { value: 1, label: "1st (setting)" },
                   { value: 2, label: "2nd (chasing)" },
@@ -141,16 +168,16 @@ function Simulator() {
               />
             </Field>
             <Field label="Venue" className="min-w-[200px] flex-1">
-              <Select value={venue} onChange={setVenue} options={meta?.grounds ?? []} placeholder={meta ? undefined : "Loading grounds…"} />
+              <Select value={venue} onChange={venue => update({ venue })} options={[...new Set([venue, ...(meta?.grounds ?? [])])]} placeholder={meta ? undefined : "Loading grounds…"} />
             </Field>
           </div>
-          <Slider label="Overs bowled" display={`${Math.floor(balls / 6)}.${balls % 6}`} min={0} max={119} value={balls} onChange={setBalls} />
-          <Slider label="Runs" display={String(runs)} min={0} max={300} value={runs} onChange={setRuns} />
-          <Slider label="Wickets down" display={String(wickets)} min={0} max={9} value={wickets} onChange={setWickets} />
+          <Slider label="Overs bowled" display={`${Math.floor(balls / 6)}.${balls % 6}`} min={0} max={119} value={balls} onChange={balls => update({ over: Math.floor(balls / 6) + (balls % 6) / 10 })} />
+          <Slider label="Runs" display={String(runs)} min={0} max={300} value={runs} onChange={runs => update({ runs })} />
+          <Slider label="Wickets down" display={String(wickets)} min={0} max={9} value={wickets} onChange={wickets => update({ wickets })} />
           {innings === 2 && (
             <div className="grid grid-cols-[1fr_auto] items-end gap-3">
-              <Slider label="Target" display={String(target)} min={60} max={300} value={target} onChange={setTarget} />
-              <input className={inputCls + " num w-20"} inputMode="numeric" value={target} onChange={(e) => setTarget(Math.min(400, Number(e.target.value.replace(/\D/g, "")) || 0))} aria-label="Target" />
+              <Slider label="Target" display={String(target)} min={60} max={300} value={target} onChange={target => update({ target })} />
+              <input className={inputCls + " num w-20"} inputMode="numeric" value={target} onChange={e => update({ target: Math.min(400, Number(e.target.value.replace(/\D/g, "")) || 1) })} aria-label="Target" />
             </div>
           )}
           <div className="rounded-lg bg-chalk px-3 py-2 text-[12px] text-ink-soft">
@@ -165,7 +192,7 @@ function Simulator() {
             ) : (
               <>
                 <span className="num font-semibold text-ink">
-                  {runs}/{wickets}
+                  {cricketScore(runs, wickets)}
                 </span>{" "}
                 after {Math.floor(balls / 6)}.{balls % 6} overs, {ballsLeft} balls to go.
               </>
@@ -180,7 +207,7 @@ function Simulator() {
             <Skeleton className="h-[150px] w-[220px] rounded-t-full" />
           ) : (
             <div className={cx("transition-opacity", res.loading && "opacity-60")}>
-              <WinGauge pct={toPct(r.batting_win_prob) ?? 50} />
+              <WinGauge pct={pa ? roundedPct(pa.player_aware_win_prob) : toPct(r.batting_win_prob) ?? 50} />
             </div>
           )}
           {pa && <PlayerAwareCompare pa={pa} />}
@@ -188,7 +215,7 @@ function Simulator() {
             <Stat label="Venue par" value={fmtNum(r?.venue_par_score, 0)} />
             <Stat label="Current RR" value={fmtNum(r?.current_run_rate, 2)} />
             {innings === 1 ? <Stat label="Projected" value={fmtNum(r?.expected_final_score, 0)} accent="turf" /> : <Stat label="Required RR" value={fmtNum(r?.required_run_rate, 2)} accent={isNum(r?.required_run_rate) && isNum(r?.current_run_rate) && r.required_run_rate > r.current_run_rate ? "crimson" : "turf"} />}
-            <Stat label="Bowling side" value={r ? `${fmtNum(toPct(r.bowling_win_prob), 0)}%` : "—"} />
+            <Stat label="Bowling side" value={r ? `${fmtNum(pa ? 100 - Math.round(roundedPct(pa.player_aware_win_prob)) : toPct(r.bowling_win_prob), 0)}%` : "—"} />
           </div>
         </div>
       </div>
@@ -207,28 +234,43 @@ interface PickedPlayer {
 
 const MAX_BOWLERS = 6;
 const PRESET = {
-  label: "AB de Villiers & Andre Russell vs Jasprit Bumrah",
-  striker: { id: "c4487b84", name: "AB de Villiers" },
-  nonStriker: { id: "bbd41817", name: "Andre Russell" },
-  bowlers: [{ id: "462411b3", name: "Jasprit Bumrah" }],
+  label: "Wankhede thriller · MI chase 26 off 12 vs RCB",
+  venue: "Wankhede Stadium, Mumbai",
+  balls: 108,
+  runs: 160,
+  wickets: 5,
+  target: 186,
+  striker: { id: "271f83cd", name: "Suryakumar Yadav" },
+  nonStriker: { id: "b0482a1d", name: "Tilak Varma" },
+  nextBatter: { id: "fffa744b", name: "Naman Dhir" },
+  bowlers: [
+    { id: "03806cf8", name: "Josh Hazlewood" },
+    { id: "2e81a32d", name: "Bhuvneshwar Kumar" },
+  ],
 };
 
-const pickPlayer = (h: SearchHit): PickedPlayer | null => (h.kind === "player" ? { id: h.player.player_id, name: h.player.full_name } : null);
+const pickPlayer = (h: SearchHit): PickedPlayer | null => (h.kind === "player" ? { id: h.player.player_id, name: h.player.display_name || h.player.full_name || h.player.name } : null);
 
 function PlayerPickers({
   striker,
   nonStriker,
+  nextBatter,
+  canAddDepth,
   bowlers,
   setStriker,
   setNonStriker,
+  setNextBatter,
   setBowlers,
   onPreset,
 }: {
   striker: PickedPlayer | null;
   nonStriker: PickedPlayer | null;
+  nextBatter: PickedPlayer | null;
+  canAddDepth: boolean;
   bowlers: PickedPlayer[];
   setStriker: (p: PickedPlayer | null) => void;
   setNonStriker: (p: PickedPlayer | null) => void;
+  setNextBatter: (p: PickedPlayer | null) => void;
   setBowlers: (p: PickedPlayer[]) => void;
   onPreset: () => void;
 }) {
@@ -242,11 +284,15 @@ function PlayerPickers({
       </div>
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Striker">
-          <SearchCombobox placeholder="Search a batter…" include={["players"]} selectedLabel={striker?.name ?? null} onClear={() => setStriker(null)} onSelect={(h) => setStriker(pickPlayer(h))} />
+          <SearchCombobox placeholder="Search a batter…" include={["players"]} selectedLabel={striker ? striker.name || "Selected player" : null} onClear={() => setStriker(null)} onSelect={(h) => setStriker(pickPlayer(h))} />
         </Field>
         <Field label="Non-striker">
-          <SearchCombobox placeholder="Search a batter…" include={["players"]} selectedLabel={nonStriker?.name ?? null} onClear={() => setNonStriker(null)} onSelect={(h) => setNonStriker(pickPlayer(h))} />
+          <SearchCombobox placeholder="Search a batter…" include={["players"]} selectedLabel={nonStriker ? nonStriker.name || "Selected player" : null} onClear={() => setNonStriker(null)} onSelect={(h) => setNonStriker(pickPlayer(h))} />
         </Field>
+        {canAddDepth && <Field label="Next batter" className="sm:col-span-2 sm:max-w-xs">
+          <SearchCombobox placeholder="Add batting depth…" include={["players"]} selectedLabel={nextBatter ? nextBatter.name || "Selected player" : null}
+            onClear={() => setNextBatter(null)} onSelect={hit => setNextBatter(pickPlayer(hit))} />
+        </Field>}
       </div>
       <Field label={`Remaining bowlers (up to ${MAX_BOWLERS})`} className="mt-3">
         <div className="space-y-2">
@@ -254,8 +300,8 @@ function PlayerPickers({
             <div className="flex flex-wrap gap-1.5">
               {bowlers.map((b) => (
                 <span key={b.id} className="inline-flex items-center gap-1 rounded-full border border-hair bg-white py-0.5 pl-2.5 pr-1 text-[12px] font-semibold text-ink">
-                  {b.name}
-                  <button onClick={() => setBowlers(bowlers.filter((x) => x.id !== b.id))} aria-label={`Remove ${b.name}`} className="rounded-full p-0.5 text-muted hover:bg-chalk hover:text-crimson">
+                  {b.name || "Selected bowler"}
+                  <button onClick={() => setBowlers(bowlers.filter((x) => x.id !== b.id))} aria-label={`Remove ${b.name || "selected bowler"}`} className="rounded-full p-0.5 text-muted hover:bg-chalk hover:text-crimson">
                     <X size={12} />
                   </button>
                 </span>
@@ -281,21 +327,23 @@ function PlayerPickers({
 }
 
 function PlayerAwareCompare({ pa }: { pa: PlayerAwareWinProbResponse }) {
-  const delta = toPct(pa.player_skill_delta);
+  const context = roundedPct(pa.context_win_prob);
+  const playerAware = roundedPct(pa.player_aware_win_prob);
+  const delta = playerAware - context;
   return (
     <div className="mt-3 w-full rounded-xl border border-hair p-3">
       <div className="grid grid-cols-2 gap-3 text-center">
         <div>
           <div className="text-[10px] font-semibold uppercase tracking-wider text-muted">Context-only</div>
-          <div className="num text-[22px] font-semibold text-ink-soft">{fmtNum(toPct(pa.context_win_prob), 1)}%</div>
+          <div className="num text-[22px] font-semibold text-ink-soft">{fmtNum(context, 1)}%</div>
         </div>
         <div>
           <div className="text-[10px] font-semibold uppercase tracking-wider text-muted">Player-aware</div>
-          <div className="num text-[22px] font-semibold text-ink">{fmtNum(toPct(pa.player_aware_win_prob), 1)}%</div>
+          <div className="num text-[22px] font-semibold text-ink">{fmtNum(playerAware, 1)}%</div>
         </div>
       </div>
       <div className="mt-2 flex justify-center">
-        <Pill tone={!isNum(delta) || Math.abs(delta) < 0.05 ? "slate" : delta > 0 ? "turf" : "crimson"}>{fmtSigned(delta, 1, "%")} from who is playing</Pill>
+        <Pill tone={!isNum(delta) || Math.abs(delta) < 0.05 ? "slate" : delta > 0 ? "turf" : "crimson"}>{fmtSigned(delta, 1, " pp")} from who is playing</Pill>
       </div>
     </div>
   );
@@ -329,7 +377,7 @@ function SkillBreakdown({ pa }: { pa: PlayerAwareWinProbResponse }) {
             <li key={`${p.label}-${p.player_id}`} className="flex items-center gap-2 rounded-lg bg-chalk px-3 py-2 text-[12px]">
               <UserRound size={14} className="shrink-0 text-muted" />
               <span className="min-w-0 flex-1 truncate">
-                <span className="font-semibold text-ink">{p.full_name}</span> <span className="text-muted">· {p.label}</span>
+                <span className="font-semibold text-ink">{p.display_name || p.full_name}</span> <span className="text-muted">· {p.label}</span>
               </span>
               <span className={cx("num font-semibold", isNum(p.skill) && p.skill > 0 ? "text-turf" : isNum(p.skill) && p.skill < 0 ? "text-crimson" : "text-ink-soft")}>{fmtSigned(p.skill, 1)}</span>
             </li>
@@ -416,7 +464,7 @@ function fmtSeasons(s: number[] | undefined): string {
 }
 
 function ModelEvaluation() {
-  const metrics = useAsync((s) => api.modelMetrics(s), "metrics");
+  const metrics = useAsync((s) => api.modelMetrics(s), "model-metrics");
   return (
     <Card>
       <SectionTitle icon={<ShieldCheck size={16} />} title="Model evaluation" subtitle="Scores from a copy trained on 2008–2023 and tested on 2024 onward, seasons it never saw. The model running here has since been refitted on every season." />
@@ -548,7 +596,7 @@ function MatchupMetricsTable({ mu, first }: { mu: MatchupMetrics; first: boolean
                     const v = mu[l.key]![c.key];
                     return (
                       <td key={c.key} className={cx("num py-2 pl-3 text-right", isNum(v) && v === best[c.key] ? "font-bold text-turf" : "text-ink-soft")}>
-                        {isNum(v) ? v.toFixed(4) : "—"}
+                        {fmtNum(v, 4)}
                       </td>
                     );
                   })}
@@ -581,7 +629,7 @@ function MetricTile({ label, value, hint, digits = 2 }: { label: string; value: 
   return (
     <div className="rounded-xl border border-hair bg-chalk/60 p-3">
       <div className="truncate text-[10px] font-semibold uppercase tracking-wider text-muted">{label}</div>
-      <div className="num mt-1 text-[20px] font-semibold text-ink">{isNum(value) ? value.toFixed(digits) : "—"}</div>
+      <div className="num mt-1 text-[20px] font-semibold text-ink">{fmtNum(value, digits)}</div>
       {hint && <div className="text-[10px] text-muted">{hint}</div>}
     </div>
   );

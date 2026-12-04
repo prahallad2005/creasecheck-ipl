@@ -1,3 +1,4 @@
+import { ScatterCallouts, spotlightPoints } from "../components/ScatterCallouts";
 import { useMemo, useState } from "react";
 import { CartesianGrid, Cell, ReferenceLine, ResponsiveContainer, Scatter, ScatterChart, Tooltip, XAxis, YAxis, ZAxis } from "recharts";
 import { Target } from "lucide-react";
@@ -39,9 +40,12 @@ export default function BowlerQuadrantsView() {
   const [category, setCategory] = useState<Category>("all");
   const [sort, setSort] = useState<BowlerQuadrantSort>("true_econ_delta");
   const [minBalls, setMinBalls] = useState("250");
+  const [showAll, setShowAll] = useState(false);
   // The scatter always shows the whole field so the quadrants read correctly; the pills filter the table.
-  const params = { sort, min_balls: Number(minBalls), limit: 400, bowling_category: category === "all" ? undefined : category };
-  const board = useAsync((s) => api.bowlerQuadrants(params, s), JSON.stringify(params));
+  const params = { sort, min_balls: Number(minBalls), limit: 1000, bowling_category: category === "all" ? undefined : category };
+  const defaultBoard = minBalls === "250" && sort === "true_econ_delta" && category === "all";
+  const board = useAsync((s) => api.bowlerQuadrants(params, s),
+    defaultBoard ? "savant-bowl" : `savant-bowl:${JSON.stringify(params)}`);
   const all = board.data?.bowlers ?? [];
   const rows = useMemo(() => (quadrant ? all.filter((r) => r.bowler_quadrant === quadrant) : all), [all, quadrant]);
   const counts = useMemo(() => {
@@ -53,9 +57,9 @@ export default function BowlerQuadrantsView() {
   return (
     <div>
       <PageHeader
-        eyebrow="Bowler Kimber Quadrants"
+        eyebrow="Bowling analysis"
         title="Cheap, dangerous, or both?"
-        subtitle="Each bowler is measured against par: what an average bowler would have conceded and taken bowling the same overs, at the same grounds, in the same seasons, to the same batters' hands. A bowler who goes for 9 an over at the death may still be well under par."
+        subtitle="Par is the IPL average for the same era, venue, innings, phase and wickets down. The quadrants apply cricket analyst Jarrod Kimber’s approach of pairing two measures. Here they are runs conceded and wickets taken."
       />
 
       <Card>
@@ -67,7 +71,7 @@ export default function BowlerQuadrantsView() {
         />
         <div className="mb-3 flex flex-wrap items-end gap-3">
           <Field label="Bowling type">
-            <Segmented size="sm" value={category} onChange={setCategory} options={[{ value: "all", label: "All" }, { value: "Pace", label: "Pace" }, { value: "Spin", label: "Spin" }]} />
+            <Segmented ariaLabel="Bowling category" size="sm" value={category} onChange={setCategory} options={[{ value: "all", label: "All" }, { value: "Pace", label: "Pace" }, { value: "Spin", label: "Spin" }]} />
           </Field>
           <Field label="Minimum balls" className="w-40">
             <Select value={minBalls} onChange={setMinBalls} options={MIN_BALLS} />
@@ -106,7 +110,9 @@ export default function BowlerQuadrantsView() {
           <EmptyState title="Nobody in that quadrant" hint="Pick another quadrant or lower the minimum balls." />
         ) : (
           <div className={cx(board.loading && "opacity-60 transition-opacity")}>
-            <DataTable
+            {rows.length > 50 && <button className="cc-action mb-2" type="button" aria-expanded={showAll}
+              onClick={() => setShowAll(value => !value)}>{showAll ? "Show 50" : "Show all"}</button>}
+            <DataTable rowLimit={showAll ? undefined : 50}
               columnPickerId="bowler-quadrants"
               key={sort}
               rows={rows}
@@ -154,7 +160,7 @@ export function BowlerQuadrantTag({ q }: { q: BowlerQuadrant }) {
 }
 
 const COLUMNS: Column<BowlerAnalyticsRow>[] = [
-  { key: "p", label: "Bowler", sortValue: (r) => r.full_name ?? r.name, render: (r) => <span className="font-semibold text-ink">{r.full_name || r.name}</span> },
+  { key: "p", label: "Bowler", sortValue: (r) => r.display_name || r.full_name || r.name, render: (r) => <span className="font-semibold text-ink">{r.display_name || r.full_name || r.name}</span> },
   { key: "type", label: "Type", sortValue: (r) => r.bowling_type, render: (r) => <span className="whitespace-nowrap text-ink-soft">{r.bowling_type ?? "—"}</span> },
   { key: "q", label: "Quadrant", sortValue: (r) => r.bowler_quadrant, render: (r) => <BowlerQuadrantTag q={r.bowler_quadrant} /> },
   { key: "balls", label: "Balls", align: "right", sortValue: (r) => r.balls, render: (r) => fmtInt(r.balls) },
@@ -169,8 +175,11 @@ const COLUMNS: Column<BowlerAnalyticsRow>[] = [
 function QuadrantScatter({ rows, highlight }: { rows: BowlerAnalyticsRow[]; highlight: BowlerQuadrant | null }) {
   const points = rows.filter((r) => isNum(r.true_econ_delta) && isNum(r.true_wicket_delta));
   // Symmetric domains keep the zero lines through the middle, so each quadrant gets a fair corner.
-  const xMax = Math.ceil((Math.max(0.5, ...points.map((r) => Math.abs(r.true_econ_delta as number))) + 0.1) * 2) / 2;
+  const xMax = Math.ceil(Math.max(3, ...points.map(row => Math.abs(row.true_econ_delta as number))));
   const yMax = Math.ceil((Math.max(0.2, ...points.map((r) => Math.abs(r.true_wicket_delta as number))) + 0.05) * 10) / 10;
+  const callouts = spotlightPoints(points.filter(row => !highlight || row.bowler_quadrant === highlight),
+    ["bumrah", "narine", "rashid", "malinga", "chahal", "boult", "chakravarthy", "harshal", "hazlewood", "bhuvneshwar"], row => row.display_name || row.full_name || row.name || "",
+    row => ({ x: row.true_econ_delta as number, y: row.true_wicket_delta as number, label: row.display_name || row.full_name || row.name || "Unnamed bowler", color: bowlerQuadrantColor(row.bowler_quadrant) }), 10);
   const corner = "pointer-events-none text-[10px] font-bold uppercase tracking-wide sm:text-[11px]";
   return (
     <div className="quadrant-plot">
@@ -187,8 +196,10 @@ function QuadrantScatter({ rows, highlight }: { rows: BowlerAnalyticsRow[]; high
             name="True Econ"
             reversed
             domain={[-xMax, xMax]}
-            tickFormatter={(v) => fmtSigned(Number(v), 1)}
+            tickFormatter={v => fmtSigned(Number(v), 0)}
             {...axisProps}
+            ticks={Array.from({ length: 2 * xMax + 1 }, (_, i) => i - xMax)}
+            interval={0}
 
           />
           <YAxis
@@ -220,6 +231,7 @@ function QuadrantScatter({ rows, highlight }: { rows: BowlerAnalyticsRow[]; high
               />
             ))}
           </Scatter>
+          <ScatterCallouts points={callouts} />
         </ScatterChart>
       </ResponsiveContainer>
       <div className="quadrant-labels">
@@ -245,7 +257,7 @@ function BowlerTip({ active, payload }: { active?: boolean; payload?: { payload:
   );
   return (
     <div className="min-w-[230px] rounded-lg border border-hair bg-paper px-3 py-2.5 text-[12px] shadow-lg">
-      <div className="text-[13px] font-bold text-ink">{r.full_name || r.name}</div>
+      <div className="text-[13px] font-bold text-ink">{r.display_name || r.full_name || r.name}</div>
       <div className="mb-1.5 mt-0.5">
         <BowlerQuadrantTag q={r.bowler_quadrant} />
         <span className="num ml-2 text-[11px] text-muted">

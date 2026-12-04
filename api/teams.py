@@ -16,10 +16,13 @@ match of a season, which in this data is exactly one match per season.
 from __future__ import annotations
 
 from functools import lru_cache
-from typing import Any
+from typing import Any, Literal
+
+from models.player_names import display_name
 
 from . import queries as q
 from .db import query, query_one, rnd, scalar_list
+from .model_registry import ModelUnavailable, registry
 
 STD = q.STD
 DECIDED = "result_type IN ('runs', 'wickets')"
@@ -279,6 +282,8 @@ def _bowling_attack(team: str) -> list[dict[str, Any]]:
         [team],
     )
     total_wk = sum(c["wickets"] for c in cats)
+    pace_wk = sum(c["wickets"] for c in cats if c["bowling_category"] == "Pace")
+    pace_share = round(100 * pace_wk / total_wk) if total_wk else None
     return [
         {
             "bowling_category": c["bowling_category"],
@@ -288,7 +293,8 @@ def _bowling_attack(team: str) -> list[dict[str, Any]]:
             "wickets": c["wickets"],
             "economy": _rate(c["runs"], c["balls"]),
             "strike_rate": rnd(c["balls"] / c["wickets"]) if c["wickets"] else None,
-            "wicket_share": _pct(c["wickets"], total_wk),
+            "wicket_share": (pace_share if c["bowling_category"] == "Pace" or pace_share is None
+                             else 100 - pace_share),
         }
         for c in cats
     ]
@@ -312,7 +318,7 @@ def _head_to_head(team: str) -> list[dict[str, Any]]:
 
 
 def _top_batters(team: str, limit: int = 10) -> list[dict[str, Any]]:
-    return query(
+    rows = query(
         f"""
         WITH f AS (SELECT * FROM deliveries WHERE {STD} AND batting_team = ?),
         b AS (
@@ -322,7 +328,7 @@ def _top_batters(team: str, limit: int = 10) -> list[dict[str, Any]]:
             FROM f GROUP BY batter_id
         ),
         o AS (SELECT player_out_id AS player_id, count(*) AS dismissals FROM f WHERE {q.OUT_ANY} GROUP BY 1)
-        SELECT b.player_id, p.full_name, b.innings, b.runs, b.balls, coalesce(o.dismissals, 0) AS dismissals,
+        SELECT b.player_id, p.full_name, p.name, b.innings, b.runs, b.balls, coalesce(o.dismissals, 0) AS dismissals,
                round(b.runs::DOUBLE / nullif(o.dismissals, 0), 2) AS average,
                round(100.0 * b.runs / nullif(b.balls, 0), 2) AS strike_rate,
                b.fours, b.sixes
@@ -331,12 +337,15 @@ def _top_batters(team: str, limit: int = 10) -> list[dict[str, Any]]:
         """,
         [team, limit],
     )
+    for row in rows:
+        row["display_name"] = display_name(row["player_id"], row["full_name"], row.pop("name"))
+    return rows
 
 
 def _top_bowlers(team: str, limit: int = 10) -> list[dict[str, Any]]:
     rows = query(
         f"""
-        SELECT a.player_id, p.full_name, p.bowling_type, a.innings, a.wickets, a.balls,
+        SELECT a.player_id, p.full_name, p.name, p.bowling_type, a.innings, a.wickets, a.balls,
                (a.balls // 6) + (a.balls % 6) / 10.0 AS overs, a.runs_conceded,
                round(6.0 * a.runs_conceded / nullif(a.balls, 0), 2) AS economy,
                round(a.runs_conceded::DOUBLE / nullif(a.wickets, 0), 2) AS average,
@@ -352,6 +361,7 @@ def _top_bowlers(team: str, limit: int = 10) -> list[dict[str, Any]]:
         [team, limit],
     )
     for r in rows:
+        r["display_name"] = display_name(r["player_id"], r["full_name"], r.pop("name"))
         r["overs"] = rnd(r["overs"], 1)
     return rows
 
@@ -433,10 +443,15 @@ def _phase_net_rpo(row: dict[str, Any], phase: str) -> float | None:
 
 
 @lru_cache(maxsize=64)
-def team_power_tiers(era: str = "impact_sub", season: int | None = None, cycle: str | None = None) -> dict[str, Any]:
+def team_power_tiers(era: str = "impact_sub", season: int | Literal["latest"] | None = None,
+                     cycle: str | None = None) -> dict[str, Any]:
     if era not in ("impact_sub", "all_time"):
         raise ValueError("era must be impact_sub or all_time")
     available_seasons = scalar_list("SELECT DISTINCT season FROM matches WHERE season IS NOT NULL ORDER BY season DESC")
+    if season == "latest":
+        if not available_seasons:
+            raise ValueError("No IPL seasons available")
+        season = available_seasons[0]
     min_matches = 1
     champion = None
     previous = {}
@@ -509,6 +524,10 @@ def team_detail(team: str) -> dict[str, Any] | None:
     }
     futures = {k: q._POOL.submit(fn) for k, fn in jobs.items()}
     res = {k: fut.result() for k, fut in futures.items()}
+    try:
+        squad = registry.call("moneyball", "get_current_squad", team)
+    except ModelUnavailable:
+        squad = {}
     return {
         "summary": dict(summary),
         "season_trend": res["season_trend"],
@@ -517,4 +536,15 @@ def team_detail(team: str) -> dict[str, Any] | None:
         "head_to_head": res["head_to_head"],
         "top_batters": res["top_batters"],
         "top_bowlers": res["top_bowlers"],
+        "current_squad_season": squad.get("season"),
+        "current_squad": [
+            player | {"is_wicketkeeper": player["is_keeper"]}
+            for player in squad.get("current_squad", [])
+        ],
+        **{field: squad.get(field) for field in (
+            "roster_context", "purse_remaining_cr", "slots_remaining", "overseas_slots_remaining",
+            "retained_count", "mentor", "captain_id",
+        )},
+        "notable_trades": squad.get("notable_trades", []),
+        "notable_releases": squad.get("notable_releases", []),
     }

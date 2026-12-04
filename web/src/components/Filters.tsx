@@ -3,31 +3,16 @@ import { ERAS, eraRange } from "../lib/prefs";
 import { SaveQuery } from "./SaveQuery";
 import { ListFilter, RefreshCw } from "lucide-react";
 import { api } from "../lib/api";
+import { useAsync } from "../lib/hooks";
 import type { MetaFilters, PlayerFilters } from "../types/api";
 import { BOWLING_TYPES, PHASES } from "../types/api";
 import { Field, Select, inputCls } from "./ui";
 
 // ---------- Shared meta cache ----------
 
-let metaPromise: Promise<MetaFilters> | null = null;
-
-/** `/api/meta/filters` rarely changes, so every page shares one request (retried after a failure). */
+/** Shared archive filters are stable throughout a browsing session. */
 export function useMeta(): MetaFilters | null {
-  const [meta, setMeta] = useState<MetaFilters | null>(null);
-  useEffect(() => {
-    let alive = true;
-    if (!metaPromise) metaPromise = api.metaFilters();
-    metaPromise.then(
-      (m) => alive && setMeta(m),
-      () => {
-        metaPromise = null;
-      },
-    );
-    return () => {
-      alive = false;
-    };
-  }, []);
-  return meta;
+  return useAsync(api.metaFilters, "meta-filters").data;
 }
 
 // ---------- Split filters ----------

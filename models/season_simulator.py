@@ -5,17 +5,20 @@ from __future__ import annotations
 import base64
 import json
 import zlib
-from copy import deepcopy
+from concurrent.futures import ThreadPoolExecutor
+from copy import copy, deepcopy
 from functools import cached_property, lru_cache
 from itertools import combinations
 from math import isfinite
 from operator import index
 from pathlib import Path
+from threading import Lock
 from time import perf_counter
 from zipfile import ZipFile
 
 import numpy as np
 import pandas as pd
+from numba import njit
 from scipy.optimize import linear_sum_assignment
 from scipy.stats import rankdata
 
@@ -24,16 +27,37 @@ from models.ball_simulator import (
     TEAM_KEYS, BallSimulatorModel, _scorecard_overs,
 )
 from models.common import DEFAULT_DB, DEFAULT_MODEL_DIR, connect, load_matches, overs_to_balls
-from models.ipl_moneyball import IPLMoneyballModel, RECENT, _appearances
+from models.ipl_2027_rosters import ROSTER_CONTEXT, SQUAD_SEASON, retained_keeper_overrides, roster_metadata
+from models.ipl_moneyball import (
+    IPLMoneyballModel, RECENT, _appearances, _lineup_role, _natural_batting_position, _sort_batting_order,
+)
+from models.player_names import display_name, player_label
+from models.season_baselines import DEFAULT_FORECAST, season_baseline_responses, season_pair_samples
 from models.win_probability import WinProbabilityModel
 from pipeline.canonicalize import canonical_team
 
 PAIR_SAMPLES = 128
-CACHE_VERSION = 1
-BASELINE_SCHEMA_VERSION = 1
+CACHE_VERSION = 2
 SAVE_SCHEMA_VERSION = 1
+SAVE_SIMULATION_VERSION = 5
+SQUAD_SEASONS = tuple(str(year) for year in range(2008, 2028))
 PLAYOFF_STAGES = {"q1": "Qualifier 1", "eliminator": "Eliminator", "q2": "Qualifier 2", "final": "Final"}
 HOME, NEUTRAL = 0, 1
+_PAIR_WORKERS = 4
+_PAIR_POOL = ThreadPoolExecutor(max_workers=_PAIR_WORKERS, thread_name_prefix="season-pairs")
+MIN_NO_SUB_DECISIONS = 10
+# Season-specific captaincies for the squads packaged with the 2026 simulator.
+CAPTAINS_2026 = {
+    "Chennai Super Kings": "Ruturaj Gaikwad", "Delhi Capitals": "Axar Patel", "Gujarat Titans": "Shubman Gill",
+    "Kolkata Knight Riders": "Ajinkya Rahane", "Lucknow Super Giants": "Rishabh Pant",
+    "Mumbai Indians": "Hardik Pandya", "Punjab Kings": "Shreyas Iyer", "Rajasthan Royals": "Riyan Parag",
+    "Royal Challengers Bengaluru": "Rajat Patidar", "Sunrisers Hyderabad": "Pat Cummins",
+}
+
+
+def _super_over_probability(first_rating, second_rating):
+    """Favor the stronger XI while keeping a short tiebreak close to even."""
+    return 0.5 + 0.1 * np.tanh((first_rating - second_rating) / 4)
 
 
 def _runs_from_ball_tables(tables, plan, draws, *, start_ball=0, runs=0, wickets=0,
@@ -143,12 +167,97 @@ def _draws(seed, n_sims, start_ball=0):
     return np.random.default_rng(seed).random((120 - start_ball, 4, 3, n_sims), dtype=np.float32)
 
 
+@njit(cache=True, nogil=True)
+def _pair_innings(outcomes, deliveries, dots, no_ball_hits, wicket_credit, draws, targets,
+                  sample_ids, scores, balls, spill_keys, spills):
+    """Sample full innings using the same draws and delivery transitions as the state simulator."""
+    group_size = draws.shape[-1]
+    batting_size = outcomes.shape[2]
+    missing = np.full((len(sample_ids), 3), -1, dtype=np.int32)
+    for row, i in enumerate(sample_ids):
+        group = i // group_size
+        sample = i % group_size
+        faced = np.zeros(batting_size, dtype=np.int16)
+        score, wickets, slot, attempt = 0, 0, 0, 0
+        striker, partner, free_hit = 0, 1, False
+        while slot < 120 and wickets < batting_size - 1 and score < targets[i]:
+            over = slot // 6
+            if attempt < draws.shape[2]:
+                random = draws[group, slot, attempt, :, sample]
+            else:
+                spill = -1
+                for k in range(len(spill_keys)):
+                    if spill_keys[k, 0] == group and spill_keys[k, 1] == slot and spill_keys[k, 2] == attempt:
+                        spill = k
+                        break
+                if spill == -1:
+                    missing[row] = group, slot, attempt
+                    break
+                random = spills[spill, :, sample]
+            event_draw, outcome_draw, detail = random
+            event = np.searchsorted(deliveries[group, over], event_draw, side="right")
+            legal = event == 0
+            wide = 0 < event < NO_BALL
+            no_ball = event >= NO_BALL
+            age = min(faced[striker] // 10, 3)
+            cdf = outcomes[group, over, striker, age, WICKET_BUCKET_BY_COUNT[wickets]]
+            hit = outcome_draw * cdf[WICKET - 1] if free_hit else outcome_draw
+            outcome = np.searchsorted(no_ball_hits, outcome_draw) if no_ball else np.searchsorted(cdf, hit, side="right")
+            total = (0 if wide else OUTCOME_RUNS[outcome]) + (event - 7 if no_ball else event)
+            if legal and outcome == 0:
+                total += np.searchsorted(dots[group, over], detail, side="right")
+            score += total
+            faced[striker] += not wide
+            free_hit = no_ball or (wide and free_hit)
+            if legal and outcome == WICKET:
+                if detail >= 1 - wicket_credit[over, 1]:
+                    partner = wickets + 2
+                else:
+                    striker = wickets + 2
+                wickets += 1
+            if (total - (not legal)) % 2:
+                striker, partner = partner, striker
+            if legal:
+                slot += 1
+                attempt = 0
+                if slot % 6 == 0:
+                    striker, partner = partner, striker
+            else:
+                attempt += 1
+        scores[i] = score
+        balls[i] = 120 if wickets == batting_size - 1 else slot
+    return missing
+
+
+def _sample_pair_innings(tables, draws, targets):
+    group_size = draws.shape[-1]
+    n_sims = draws.shape[0] * group_size
+    samples = np.arange(n_sims)
+    scores = np.zeros(n_sims, dtype=np.int16)
+    balls = np.zeros_like(scores)
+    extras = {}
+    while samples.size:
+        keys = np.asarray(list(extras), dtype=np.int32).reshape(-1, 3)
+        spills = np.stack(list(extras.values())) if extras else np.empty((0, 3, group_size), dtype=np.float32)
+        missing = _pair_innings(*tables, draws, targets, samples, scores, balls, keys, spills)
+        pending = missing[:, 0] >= 0
+        samples = samples[pending]
+        # Replay only trajectories that asked for another seeded draw at the same legal slot.
+        for group, slot, attempt in np.unique(missing[pending], axis=0):
+            seed = int(draws[group, 0, 0, 0, 0] * 2**24)
+            extras[group, slot, attempt] = np.random.default_rng([slot, attempt, seed]).random(
+                (3, group_size), dtype=np.float32,
+            )
+    return scores, balls
+
+
 def _scorecard_replacements(db_path, match_ids):
-    """Load declared Impact Players from source scorecards when available."""
+    """Load declared Impact Players and teams explicitly listed with an XI only."""
     archive = Path(db_path).parent.parent / "raw" / "ipl_json.zip"
     if not archive.is_file():
-        return {}
+        return {}, set()
     replacements = {}
+    no_sub = set()
     with ZipFile(archive) as source:
         filenames = set(source.namelist())
         for match_id in match_ids:
@@ -157,6 +266,8 @@ def _scorecard_replacements(db_path, match_ids):
                 continue
             match = json.loads(source.read(file))
             people = match["info"]["registry"]["people"]
+            no_sub.update((match_id, canonical_team(team)) for team, players in match["info"]["players"].items()
+                          if len(players) == 11)
             for innings in match["innings"]:
                 for over in innings.get("overs", []):
                     for ball in over["deliveries"]:
@@ -165,13 +276,13 @@ def _scorecard_replacements(db_path, match_ids):
                                 replacements[match_id, canonical_team(swap["team"])] = (
                                     people[swap["in"]], "Batter" if innings["team"] == swap["team"] else "Bowler",
                                 )
-    return replacements
+    return replacements, no_sub - replacements.keys()
 
 
 def _audit(db_path, teams, players):
     matches = load_matches(db_path)
     matches = matches[matches.season.between(RECENT, 2026)]
-    declared = _scorecard_replacements(db_path, matches.match_id)
+    declared, scorecard_no_sub = _scorecard_replacements(db_path, matches.match_id)
     appearances = _appearances(db_path, RECENT)
     appeared = {key: rows for key, rows in appearances.groupby(["match_id", "team"], sort=False)}
     records = []
@@ -179,6 +290,7 @@ def _audit(db_path, teams, players):
         games = matches[(matches.team1 == team) | (matches.team2 == team)]
         subs, without, with_sub = [], [], []
         inferred = 0
+        unknown = 0
         for game in games.itertuples(index=False):
             key = game.match_id, team
             rows = appeared.get(key)
@@ -199,8 +311,11 @@ def _audit(db_path, teams, players):
                 ).iloc[-1]
                 player_id, runs, wickets = candidate.player_id, int(candidate.runs), int(candidate.wickets)
                 inferred += 1
-            else:
+            elif key in scorecard_no_sub:
                 without.append(won)
+                continue
+            else:
+                unknown += 1
                 continue
             with_sub.append(won)
             subs.append((player_id, role, runs, wickets))
@@ -213,38 +328,47 @@ def _audit(db_path, teams, players):
         for player_id, *_ in subs:
             uses[player_id] = uses.get(player_id, 0) + 1
         top = sorted(uses, key=lambda pid: (-uses[pid], pid))[:3]
+        decided_without = sum(won is not None for won in without)
+        decided_with = sum(won is not None for won in with_sub)
         records.append({
             "team": team, "matches_2023_26": len(games), "impact_sub_matches": len(subs),
-            "inferred_impact_sub_matches": inferred, "usage_pct": pct([1] * len(subs) + [0] * len(without)),
+            "inferred_impact_sub_matches": inferred, "usage_pct": pct([1] * len(subs) + [0] * (len(without) + unknown)),
+            "without_sub_matches": len(without), "unknown_sub_usage_matches": unknown,
+            "decided_with_sub_matches": decided_with, "decided_without_sub_matches": decided_without,
+            "wins_without_sub": sum(won == 1 for won in without),
             "batter_sub_pct": pct([role == "Batter" for _, role, _, _ in subs]),
             "bowler_sub_pct": pct([role == "Bowler" for _, role, _, _ in subs]),
-            "win_pct_with_sub": pct(with_sub), "win_pct_without_sub": pct(without),
+            "win_pct_with_sub": pct(with_sub),
+            "win_pct_without_sub": pct(without) if decided_without >= MIN_NO_SUB_DECISIONS else None,
+            "without_sub_win_pct_status": "ok" if decided_without >= MIN_NO_SUB_DECISIONS else "small_sample",
             "avg_sub_runs": round(float(np.mean([s[2] for s in subs])), 2) if subs else 0,
             "avg_sub_wickets": round(float(np.mean([s[3] for s in subs])), 2) if subs else 0,
-            "most_used_subs": [{"player_id": pid, "full_name": players.get(pid, {}).get("full_name", pid),
+            "most_used_subs": [{"player_id": pid, "full_name": player_label(players, pid) if pid in players else pid,
                                 "matches": uses[pid]} for pid in top],
         })
     return records
 
 
-def _season_fixture_context(db_path, squads):
-    """Keep real league pairings and assign seven home fixtures per side."""
+def _season_fixture_context(db_path, squads, season=None):
+    """Use a double round-robin or the ten-team IPL fixture format."""
     with connect(db_path) as con:
         games = con.execute("""
             SELECT team1, team2, venue_canonical, stage FROM matches JOIN match_stages USING (match_id)
-            WHERE season = (SELECT max(season) FROM matches) ORDER BY date, match_id
-        """).fetchall()
+            WHERE season = coalesce(?, (SELECT max(season) FROM matches)) ORDER BY date, match_id
+        """, [season]).fetchall()
         no_result, total = con.execute("""
             SELECT count(*) FILTER (WHERE result_type = 'no result'), count(*)
             FROM matches JOIN match_stages USING (match_id) WHERE season >= ? AND NOT is_playoff
         """, [RECENT]).fetchone()
     teams = list(squads)
     ids = {team: i for i, team in enumerate(teams)}
-    home_slots = np.repeat(np.arange(len(teams)), 7)
-    league = [(one, two, venue) for one, two, venue, stage in games if stage == "League"]
     neutral = next((venue for _, _, venue, stage in games if stage == "Final"), None)
     weather_rate = no_result / max(total, 1)
-    if len(league) == len(home_slots):
+    if len(teams) < 10:
+        return [(i, (i + j) % len(teams)) for j in range(1, len(teams)) for i in range(len(teams))], neutral, weather_rate
+    home_slots = np.repeat(np.arange(len(teams)), 7)
+    league = [(one, two, venue) for one, two, venue, stage in games if stage == "League"]
+    if len(league) == len(home_slots) and all(one in ids and two in ids for one, two, _ in league):
         costs = np.full((len(league), len(home_slots)), 100)
         for game, (one, two, venue) in enumerate(league):
             for order, team in enumerate((one, two)):
@@ -255,7 +379,8 @@ def _season_fixture_context(db_path, squads):
                         for (one, two, _), slot in zip(league, slots)]
             if (np.bincount([away for _, away in fixtures], minlength=len(ids)) == 7).all():
                 return fixtures, neutral, weather_rate
-    fixtures = [(i, (i + distance) % len(teams)) for i in range(len(teams)) for distance in range(1, 8)]
+    # A balanced ten-team schedule plays everyone once and five opponents twice.
+    fixtures = [(i, (i + distance) % 10) for distance in (1, 2, 3, 4, 5, 7, 8) for i in range(10)]
     return fixtures, neutral, weather_rate
 
 
@@ -319,7 +444,7 @@ def _tournament_xi(rated):
         if groups[roles] > 11:
             continue
         for (size, os_count, bowl_count, has_keeper, batters, pure_bowlers), (score, picks) in list(states.items()):
-            if (size == 11 or os_count + overseas > 4 or pure_bowlers + pure_bowler > 5
+            if (size == 11 or (has_keeper and keeper) or os_count + overseas > 4 or pure_bowlers + pure_bowler > 5
                     or batters + specialist_batter > 6):
                 continue
             key = (size + 1, os_count + overseas, min(5, bowl_count + bowling), has_keeper or keeper,
@@ -343,51 +468,300 @@ def _tournament_xi(rated):
     players[:6] = sorted(players[:6], key=batting_order)
     players[6:] = sorted(players[6:], key=batting_order)
     return [{
-        **{key: row[key] for key in ("player_id", "full_name", "team", "role", "avg_rating",
+        **{key: row[key] for key in ("player_id", "full_name", "team", "role", "avg_rating", "avg_match_rating",
                                     "is_keeper", "is_overseas", "can_bowl")},
+        "display_name": display_name(row["player_id"], row["full_name"]),
         "batting_position": slot,
     } for slot, row in enumerate(players, 1)]
 
 
 def _save_awards(player_totals):
+    batting_balls = sum(player.get("balls_faced", 0) for player in player_totals.values())
+    bowling_balls = sum(player["balls_bowled"] for player in player_totals.values())
+    batting_par = sum(player["runs"] for player in player_totals.values()) / max(batting_balls, 1)
+    bowling_par = sum(player["runs_conceded"] for player in player_totals.values()) / max(bowling_balls, 1)
+    wicket_par = sum(player["wickets"] for player in player_totals.values()) / max(bowling_balls, 1)
     rated, orange, purple, mvp = [], [], [], []
     for player in player_totals.values():
         common = {key: player[key] for key in ("player_id", "full_name", "team", "runs", "wickets")}
+        common["display_name"] = display_name(player["player_id"], player["full_name"])
         matches = player["matches"]
         avg_rating = player["rating_sum"] / matches if matches else None
         wpa = player["total_wpa"]
+        # Put batting, economy and wickets on a run scale. Replacement pace
+        # is 95% of season scoring and replacement strike rate is 90% of the
+        # season's wickets per ball. Raw WPA is retained for
+        # reporting and tie-breaking since its allocation favors bowlers.
+        batting_value = player["runs"] - .95 * batting_par * player.get("balls_faced", 0)
+        runs_saved = bowling_par * player["balls_bowled"] - player["runs_conceded"]
+        wicket_value = 12 * (player["wickets"] - .90 * wicket_par * player["balls_bowled"])
+        economy = _season_rate(player["runs_conceded"], player["balls_bowled"], 6)
+        rating = {"avg_rating": avg_rating, "avg_match_rating": avg_rating}
         if matches:
-            rated.append({**player, "avg_rating": avg_rating})
-            mvp.append({**common, "total_wpa": wpa, "matches": matches, "avg_rating": avg_rating})
+            rated.append({**player, **rating})
+            mvp.append({
+                **common, **rating, "total_wpa": wpa, "matches": matches, "economy": economy,
+                "bowling_runs_saved": round(runs_saved, 2),
+                "mvp_score": round((batting_value + runs_saved + wicket_value) / 100, 6),
+            })
         if player["batting_innings"]:
             orange.append({
-                **{key: common[key] for key in ("player_id", "full_name", "team", "runs")},
+                **{key: common[key] for key in ("player_id", "full_name", "display_name", "team", "runs")},
                 "innings": player["batting_innings"], "balls": player["balls_faced"],
                 "sr": _season_rate(player["runs"], player["balls_faced"], 100), "fours": player["fours"],
-                "sixes": player["sixes"], "fifties": player["fifties"], "avg_rating": avg_rating,
+                "sixes": player["sixes"], "fifties": player["fifties"], **rating,
             })
         if player["bowling_innings"]:
             purple.append({
-                **{key: common[key] for key in ("player_id", "full_name", "team", "wickets")},
+                **{key: common[key] for key in ("player_id", "full_name", "display_name", "team", "wickets")},
                 "innings": player["bowling_innings"], "overs": _scorecard_overs(player["balls_bowled"]),
                 "runs_conceded": player["runs_conceded"],
-                "econ": _season_rate(player["runs_conceded"], player["balls_bowled"], 6),
-                "best_bowling": f"{player['best_wickets']}/{player['best_runs']}", "avg_rating": avg_rating,
+                "econ": economy, "economy": economy,
+                "bowling_avg": _season_rate(player["runs_conceded"], player["wickets"], 1),
+                "best_bowling": f"{player['best_wickets']}/{player['best_runs']}", **rating,
             })
     orange.sort(key=lambda row: (-row["runs"], row["full_name"], row["team"], row["player_id"]))
     purple.sort(key=lambda row: (-row["wickets"], row["full_name"], row["team"], row["player_id"]))
-    mvp.sort(key=lambda row: (-row["total_wpa"], row["full_name"], row["team"], row["player_id"]))
+    mvp.sort(key=lambda row: (-row["mvp_score"], -row["total_wpa"], row["full_name"], row["team"], row["player_id"]))
     rated.sort(key=lambda row: (-row["avg_rating"], -row["total_wpa"], row["team"], row["player_id"]))
     unique_rated = {}
     for row in rated:
         unique_rated.setdefault(row["player_id"], row)
     return {
         "orange_cap": _award_rank(orange, "runs"), "purple_cap": _award_rank(purple, "wickets"),
-        "mvp": _award_rank(mvp, "total_wpa"), "team_of_tournament": _tournament_xi(list(unique_rated.values())),
+        "mvp": _award_rank(mvp, "mvp_score"), "team_of_tournament": _tournament_xi(list(unique_rated.values())),
     }
 
 
-class SeasonAndImpactSubModel:
+def _squad_venues(db_path, years):
+    from api.db import read_cursor
+
+    with read_cursor(db_path) as con:
+        rows = con.execute("""
+            WITH grounds AS (
+                SELECT season, team1 AS team, venue_canonical, true AS home
+                FROM matches WHERE season IN (SELECT unnest(?))
+                UNION ALL
+                SELECT season, team2, venue_canonical, false
+                FROM matches WHERE season IN (SELECT unnest(?))
+            )
+            SELECT season, team, coalesce(mode(venue_canonical ORDER BY venue_canonical) FILTER (WHERE home),
+                                         mode(venue_canonical ORDER BY venue_canonical))
+            FROM grounds GROUP BY season, team
+        """, [years, years]).fetchall()
+    venues = {}
+    for year, team, venue in rows:
+        venues.setdefault(year, {})[team] = venue
+    return venues
+
+
+@lru_cache(maxsize=2)
+def _historical_squad_inputs(db_path):
+    years = list(range(2008, 2027))
+    appearances = _appearances(db_path, years, exact=True)
+    venues = _squad_venues(db_path, years)
+    return {year: (appearances[appearances.season.eq(year)], venues.get(year, {})) for year in years}
+
+
+class _SquadReader:
+    def __init__(self, model_dir, db_path):
+        self.model_dir = Path(model_dir)
+        self.db_path = Path(db_path)
+        self._load_squad_rosters()
+
+    def _load_squad_rosters(self):
+        path = self.model_dir
+        artifact = json.loads((path / "season_rosters.json").read_text(encoding="utf-8"))
+        version = artifact["version"]
+        if version not in (1, CACHE_VERSION) or artifact["samples_per_pair"] != PAIR_SAMPLES:
+            raise ValueError("Rebuild the season cache with python -m models.season_simulator")
+        self.squads = artifact["squads"] if version == CACHE_VERSION else self._current_squads()
+        self.legacy_squads = artifact.get("legacy_squads") if version == CACHE_VERSION else artifact["squads"]
+        self.squads_2026 = artifact.get("squads_2026")
+        self._normalize_squads()
+        return artifact
+
+    def _current_squads(self):
+        return IPLMoneyballModel.load(self.model_dir, self.db_path).get_default_squads()
+
+    def _normalize_squads(self):
+        keeper_overrides = retained_keeper_overrides()
+        for team, squad in self.squads.items():
+            if squad.get("squad_season") == SQUAD_SEASON:
+                squad.update(roster_metadata(team))
+                for player in squad["key_xi"] + squad["reserve_players"]:
+                    pid = player["player_id"]
+                    player["full_name"] = player["display_name"] = display_name(
+                        pid, player.get("full_name"), player.get("display_name"))
+                    if pid in keeper_overrides:
+                        player["is_keeper"] = keeper_overrides[pid]
+                continue
+            batters = self._sort_batting_order(squad["batting_order"])
+            squad["xi_ids"] = squad["batting_order"] = batters
+            xi_by_id = {row["player_id"]: row for row in squad["key_xi"]}
+            squad["key_xi"] = [xi_by_id[pid] for pid in batters]
+            for row in squad["key_xi"]:
+                row["full_name"] = display_name(row["player_id"], row["full_name"])
+
+    @cached_property
+    def player_rows(self):
+        cols = ["player_id", "full_name", "name", "primary_role", "playing_role", "is_overseas", "recent_bowling_balls",
+                "bowling_balls", "bowling_raa", "pp_bowl", "pp_bowl_balls", "middle_spin", "middle_spin_balls",
+                "death_bowl", "death_bowl_balls", "batting_position", "archetype", "recent_war_per_season",
+                "recent_batting_war", "recent_batting_balls"]
+        moneyball = self.__dict__.get("moneyball")
+        rows = (moneyball.war[cols] if moneyball is not None
+                else pd.read_parquet(self.model_dir / "ipl_war.parquet", columns=cols))
+        return rows.set_index("player_id").to_dict("index")
+
+    def _sort_batting_order(self, players):
+        return _sort_batting_order(players, self.player_rows)
+
+    def _captain(self, team, xi):
+        if captain := self.squads.get(team, {}).get("captain_id"):
+            return captain if captain in xi else None
+        return next((pid for pid in xi if player_label(self.player_rows, pid) == CAPTAINS_2026.get(team)), None)
+
+    def get_serving_squads(self) -> dict[str, dict]:
+        squads = deepcopy(self.squads)
+        on_field = {pid for squad in squads.values() for pid in squad["xi_ids"]}
+        for team, squad in squads.items():
+            if squad.get("squad_season") == SQUAD_SEASON:
+                continue
+            squad["captain_id"] = self._captain(team, squad["xi_ids"])
+            for row in squad["key_xi"]:
+                row["display_name"] = player_label(self.player_rows, row["player_id"])
+            squad["reserves"] = [pid for pid in dict.fromkeys(squad["reserves"])
+                                 if pid in self.player_rows and pid not in on_field]
+            squad["reserve_players"] = [
+                {"player_id": pid, "display_name": player_label(self.player_rows, pid),
+                 "role": _lineup_role(self.player_rows[pid]),
+                 "natural_batting_position": round(_natural_batting_position(self.player_rows[pid]))}
+                for pid in squad["reserves"]
+            ]
+        return squads
+
+    @staticmethod
+    def _season_label(season):
+        return ROSTER_CONTEXT if season == "2027" else f"IPL {season} Complete Squads" if season == "2026" else f"IPL {season} Historical Squads"
+
+    @staticmethod
+    def _resolve_squad_season(season, overrides=None):
+        season = str(season) if season is not None else "2027" if overrides and "custom_xi_ids" in overrides else "2026"
+        if season not in SQUAD_SEASONS:
+            raise ValueError("Choose an IPL squad season from 2008 to 2027")
+        return season
+
+    @lru_cache(maxsize=len(SQUAD_SEASONS))
+    def _exact_season_appearances(self, year):
+        appearances, _ = _historical_squad_inputs(self.db_path)[year]
+        return appearances[appearances.player_id.isin(self.player_rows)]
+
+    @lru_cache(maxsize=len(SQUAD_SEASONS))
+    def _simulator_squads(self, season):
+        if season == "2027":
+            return self.get_serving_squads()
+
+        year = int(season)
+        appearances = self._exact_season_appearances(year)
+        _, home_venues = _historical_squad_inputs(self.db_path)[year]
+        squads = {}
+        keeper_overrides = retained_keeper_overrides()
+        for team, games in appearances.groupby("team"):
+            batting = games.dropna(subset=["batting_entry"]).copy()
+            batting["position"] = batting.groupby("match_id").batting_entry.rank(method="first")
+            stats = games.groupby("player_id").agg(matches=("match_id", "size"), bat=("batting_balls", "sum"),
+                                                   bowl=("bowling_balls", "sum"), runs=("runs", "sum"))
+            stats["position"] = batting.groupby("player_id").position.median()
+            rows = {}
+            players = {}
+            season_load = (stats.bat + stats.bowl).to_dict()
+            season_matches = stats.matches.to_dict()
+            season_bowling = stats.bowl.to_dict()
+            for row in stats.itertuples():
+                pid = row.Index
+                profile = self.player_rows.get(pid, {})
+                declared_role = str(profile.get("playing_role", ""))
+                role = ("All-Rounder" if min(row.bat, row.bowl) >= 18 and min(row.bat, row.bowl) >= .18 * (row.bat + row.bowl)
+                        else "Bowler" if row.bowl > row.bat else "Batter")
+                position = float(row.position) if pd.notna(row.position) else np.nan
+                rows[pid] = {**profile, "primary_role": role, "playing_role": declared_role,
+                             "batting_position": position, "archetype": profile.get("archetype"),
+                             "recent_batting_balls": row.bat, "recent_batting_war": row.runs}
+                name = player_label(self.player_rows, pid)
+                players[pid] = {"player_id": pid, "full_name": name, "display_name": name,
+                                "role": _lineup_role(rows[pid]), "is_overseas": bool(profile.get("is_overseas")),
+                                "is_keeper": keeper_overrides.get(pid, "keeper" in declared_role.casefold()),
+                                "natural_batting_position": round(_natural_batting_position(rows[pid])),
+                                "has_ipl_history": True}
+            ranked = sorted(rows, key=lambda pid: (-season_matches[pid], -season_load[pid], pid))
+            attack = [pid for pid in ranked if season_bowling[pid] > 0]
+            keepers = [pid for pid in ranked if players[pid]["is_keeper"]]
+            core = keepers[:1]
+            for pid in attack:
+                if sum(player in attack for player in core) == 5:
+                    break
+                if pid not in core and (not players[pid]["is_overseas"] or sum(players[p]["is_overseas"] for p in core) < 4):
+                    core.append(pid)
+            packaged = (self.squads_2026 or {}).get(team, {}) if year == 2026 else {}
+            xi = packaged.get("batting_order", [])
+            if (not set(xi) <= players.keys() or len(xi) != 11 or len(set(xi).intersection(attack)) < 5
+                    or keepers and not set(xi).intersection(keepers)):
+                xi = core[:]
+                for pid in ranked:
+                    if len(xi) == 11:
+                        break
+                    if pid not in xi and (not players[pid]["is_overseas"] or sum(players[p]["is_overseas"] for p in xi) < 4):
+                        xi.append(pid)
+            xi = _sort_batting_order(xi, rows)
+            bowlers = sorted((pid for pid in xi if pid in attack), key=lambda pid: -season_bowling[pid])[:6]
+            reserves = [pid for pid in ranked if pid not in xi]
+            home = packaged.get("home_venue") or home_venues.get(team) or self.squads.get(team, {}).get("home_venue")
+            if len(xi) != 11 or not 5 <= len(bowlers) <= 6:
+                raise ValueError(f"{team} {season} requires 11 players and at least five bowling options")
+            squads[team] = {"team": team, "home_venue": home, "venue_canonical": home, "squad_season": year,
+                            "roster_context": self._season_label(season), "xi_ids": xi, "batting_order": xi,
+                            "bowling_options": bowlers, "reserves": reserves, "key_xi": [players[pid] for pid in xi],
+                            "reserve_players": [players[pid] for pid in reserves],
+                            "purse_remaining_cr": None, "slots_remaining": None, "overseas_slots_remaining": None,
+                            "retained_count": None, "mentor": None, "notable_trades": [], "notable_releases": [],
+                            "captain_id": next((pid for pid in xi if players[pid]["full_name"] == CAPTAINS_2026.get(team)), None)
+                            if year == 2026 else None}
+        return squads
+
+    def get_simulator_squads(self, season="2026"):
+        season = self._resolve_squad_season(season)
+        squads = self._simulator_squads(season)
+        return {"season": season, "label": self._season_label(season), "is_pre_auction": season == "2027",
+                "teams_count": len(squads), "available_seasons": list(SQUAD_SEASONS), "squads": deepcopy(squads)}
+
+
+@lru_cache(maxsize=2)
+def _squad_reader(db_path, model_dir):
+    return _SquadReader(model_dir, db_path)
+
+
+_squad_locks = {season: Lock() for season in SQUAD_SEASONS}
+
+
+@lru_cache(maxsize=2 * len(SQUAD_SEASONS))
+def _squad_response(reader, season):
+    from api.db import dumps
+
+    return dumps(reader.get_simulator_squads(season))
+
+
+def simulator_squads_response(season, db_path=DEFAULT_DB, model_dir=DEFAULT_MODEL_DIR):
+    with _squad_locks[season]:
+        return _squad_response(_squad_reader(Path(db_path), Path(model_dir)), season)
+
+
+def warm_historical_squads(db_path=DEFAULT_DB, model_dir=DEFAULT_MODEL_DIR):
+    for season in SQUAD_SEASONS:
+        simulator_squads_response(season, db_path, model_dir)
+
+
+class SeasonAndImpactSubModel(_SquadReader):
     """Evaluate a live substitution and sample full seasons from cached innings."""
 
     def __init__(self, *, moneyball=None, ball_sim=None, win_prob=None):
@@ -401,27 +775,35 @@ class SeasonAndImpactSubModel:
 
     def train(self, db_path: str | Path = DEFAULT_DB, out_dir: str | Path = DEFAULT_MODEL_DIR) -> dict:
         self._initialize(out_dir, db_path)
+        roster_path = self.model_dir / "season_rosters.json"
+        previous = json.loads(roster_path.read_text(encoding="utf-8")) if roster_path.exists() else {}
+        self.legacy_squads = previous.get("squads") if previous.get("version") == 1 else previous.get("legacy_squads")
+        self.squads_2026 = previous.get("squads_2026")
+        if previous.get("version") == CACHE_VERSION and "squad_season" not in previous:
+            self.squads_2026 = previous["squads"]
+            for squad in self.squads_2026.values():
+                squad["xi_ids"] = squad["batting_order"] = self._sort_batting_order(squad["batting_order"])
         self.squads = self.moneyball.get_default_squads()
         self.teams = list(self.squads)
         self.fixtures, self.playoff_venue, self.no_result_rate = _season_fixture_context(self.db_path, self.squads)
         self.history = _audit(self.db_path, self.teams, self.player_rows)
-        self.pairs = {}
-        keys = self._pair_keys()
-        for era in SIMULATION_ERAS:
-            self.pairs[era] = {}
-            for offset in range(0, len(keys), 27):
-                self.pairs[era].update(self._pair_samples(keys[offset:offset + 27], self.squads, era))
+        self.pairs = {era: self._build_pair_cache(era) for era in SIMULATION_ERAS}
         directory = Path(out_dir)
         (directory / "impact_sub_history.json").write_text(
             json.dumps(self.history, indent=2) + "\n", encoding="utf-8",
         )
         artifact = {
-            "version": CACHE_VERSION, "squads": self.squads, "teams": self.teams, "fixtures": self.fixtures,
+            "version": CACHE_VERSION, "squad_season": SQUAD_SEASON, "squads": self.squads,
+            "teams": self.teams, "fixtures": self.fixtures,
             "playoff_venue": self.playoff_venue, "no_result_rate": self.no_result_rate, "samples_per_pair": PAIR_SAMPLES,
             "pair_columns": ["team_a_runs", "team_b_runs", "team_a_nrr_balls", "team_b_nrr_balls"],
             "pair_samples": {era: _encode_pairs(pairs) for era, pairs in self.pairs.items()},
         }
-        (directory / "season_rosters.json").write_text(json.dumps(artifact) + "\n", encoding="utf-8")
+        if self.legacy_squads:
+            artifact["legacy_squads"] = self.legacy_squads
+        if self.squads_2026:
+            artifact["squads_2026"] = self.squads_2026
+        roster_path.write_text(json.dumps(artifact) + "\n", encoding="utf-8")
         return {"teams": len(self.teams), "league_fixtures": len(self.fixtures), "playoff_matches": 4,
                 "samples_per_pair": PAIR_SAMPLES, "precomputed_pairs": len(self.pairs[DEFAULT_ERA]),
                 "eras": list(self.pairs), "historical_impact_subs": sum(r["impact_sub_matches"] for r in self.history)}
@@ -436,18 +818,28 @@ class SeasonAndImpactSubModel:
         model = cls(moneyball=moneyball, ball_sim=ball_sim, win_prob=win_prob)
         model._initialize(model_dir, db_path)
         model.model_provider = model_provider
-        path = Path(model_dir)
-        artifact = json.loads((path / "season_rosters.json").read_text(encoding="utf-8"))
-        if artifact["version"] != CACHE_VERSION or artifact["samples_per_pair"] != PAIR_SAMPLES:
-            raise ValueError("Rebuild the season cache with python -m models.season_simulator")
-        model.squads = artifact["squads"]
+        artifact = model._load_squad_rosters()
+        version = artifact["version"]
+        path = model.model_dir
         model.teams = artifact["teams"]
         model.fixtures = [tuple(pair) for pair in artifact["fixtures"]]
         model.playoff_venue = artifact["playoff_venue"]
         model.no_result_rate = artifact["no_result_rate"]
-        model.pairs = {era: _decode_pairs(data) for era, data in artifact["pair_samples"].items()}
+        model.pairs = ({era: _decode_pairs(data) for era, data in artifact["pair_samples"].items()}
+                       if version == CACHE_VERSION else {})
         model.history = json.loads((path / "impact_sub_history.json").read_text(encoding="utf-8"))
+        for row in model.history:
+            if "decided_without_sub_matches" not in row:
+                # Old caches conflated an unrecorded replacement with a verified XI.
+                row["win_pct_without_sub"] = None
+                row["without_sub_win_pct_status"] = "unverified"
+            for player in row.get("most_used_subs", []):
+                player["full_name"] = display_name(player["player_id"], player["full_name"])
+                player["display_name"] = player["full_name"]
         return model
+
+    def _current_squads(self):
+        return self.moneyball.get_default_squads()
 
     @cached_property
     def moneyball(self):
@@ -459,23 +851,13 @@ class SeasonAndImpactSubModel:
     def ball_model(self):
         if self.model_provider is not None:
             return self.model_provider("ball_sim")
-        return BallSimulatorModel.load(self.model_dir)
+        return BallSimulatorModel.load(self.model_dir, self.db_path)
 
     @cached_property
     def wp_model(self):
         if self.model_provider is not None:
             return self.model_provider("win_prob")
         return WinProbabilityModel.load(self.model_dir)
-
-    @cached_property
-    def player_rows(self):
-        cols = ["player_id", "full_name", "primary_role", "playing_role", "is_overseas", "recent_bowling_balls",
-                "bowling_balls", "bowling_raa", "pp_bowl", "pp_bowl_balls", "middle_spin", "middle_spin_balls",
-                "death_bowl", "death_bowl_balls"]
-        moneyball = self.__dict__.get("moneyball")
-        rows = (moneyball.war[cols] if moneyball is not None
-                else pd.read_parquet(self.model_dir / "ipl_war.parquet", columns=cols))
-        return rows.set_index("player_id").to_dict("index")
 
     @lru_cache(maxsize=256)
     def _tables(self, batters, bowlers, plan, venue, innings, era):
@@ -491,11 +873,62 @@ class SeasonAndImpactSubModel:
     def get_impact_sub_history(self) -> list[dict]:
         return deepcopy(self.history)
 
+    @lru_cache(maxsize=len(SQUAD_SEASONS))
+    def _season_context(self, season):
+        if season == "2027":
+            self._load_packaged_pairs(season)
+            return self
+        context = copy(self)
+        context.squads = self._simulator_squads(season)
+        context.teams = list(context.squads)
+        context.fixtures, context.playoff_venue, context.no_result_rate = _season_fixture_context(
+            self.db_path, context.squads, int(season))
+        context.season_bowling_balls = self._exact_season_appearances(int(season)).groupby("player_id").bowling_balls.sum().to_dict()
+        context.pairs = {}
+        context._load_packaged_pairs(season)
+        return context
+
+    def _load_packaged_pairs(self, season):
+        packaged = season_pair_samples(self.model_dir, self.db_path.with_name("manifest.json"), season)
+        expected = set(self._pair_keys())
+        for era in SIMULATION_ERAS:
+            if era in self.pairs or era not in packaged:
+                continue
+            try:
+                pairs = _decode_pairs(packaged[era])
+            except (KeyError, TypeError, ValueError, zlib.error):
+                continue
+            if pairs.keys() == expected and all(row.shape == (PAIR_SAMPLES, 4) for row in pairs.values()):
+                self.pairs[era] = pairs
+
+    def warm_forecasts(self):
+        # Initialize shared model and directory lookups before copying the model to each season.
+        _ = self.player_rows
+        ball = self.ball_model
+        _ = ball._simulation_lookups
+        for year in SQUAD_SEASONS:
+            self._season_context(year)
+        key = self._pair_keys()[0]
+        self._pair_samples([key], self.squads, DEFAULT_ERA)
+
+    def _lineup_bowling_balls(self, pid):
+        player = self.player_rows[pid]
+        if historical := getattr(self, "season_bowling_balls", None):
+            return historical.get(pid, player["bowling_balls"])
+        return player["recent_bowling_balls"]
+
     def _pair_keys(self):
         total = len(self.teams)
         return [(i, j, HOME) for i in range(total) for j in range(total) if i != j] + [
             (i, j, NEUTRAL) for i, j in combinations(range(total), 2)
         ]
+
+    def _build_pair_cache(self, era):
+        keys = self._pair_keys()
+        pairs = {}
+        for offset in range(0, len(keys), 27):
+            pairs.update(self._pair_samples(keys[offset:offset + 27], self.squads, era))
+        return pairs
 
     def _pair_samples(self, keys, squads, era):
         # Both toss orders use the same draws after a what-if swap.
@@ -509,19 +942,18 @@ class SeasonAndImpactSubModel:
                 groups.append((first, second, venue, seeds))
 
         def sample(innings, target=None):
-            batches, draws = [], []
-            for first, second, venue, seeds in groups:
+            batches = []
+            draws = np.empty((len(groups), 120, 4, 3, half), dtype=np.float32)
+            for i, (first, second, venue, seeds) in enumerate(groups):
                 batting, bowling = (first, second) if innings == 1 else (second, first)
                 batters, bowlers = tuple(batting["batting_order"]), tuple(bowling["bowling_options"])
                 batches.append(self._tables(batters, bowlers, self._plan(bowlers), venue, innings, era))
-                draws.append(_draws(seeds[innings - 1], half))
+                np.random.default_rng(seeds[innings - 1]).random(draws[i].shape, dtype=np.float32, out=draws[i])
             # The no-ball hit distribution and wicket credit are league-level tables.
             outcomes, delivery, dots = (np.stack(columns) for columns in list(zip(*batches))[:3])
-            tables = outcomes, delivery, dots, *batches[0][3:]
-            scores, _, balls, _ = _runs_from_ball_tables(
-                tables, None, np.concatenate(draws, axis=-1), target=target, samples_per_group=half,
-            )
-            return scores, balls
+            hits, credits = batches[0][3:]
+            targets = target if target is not None else np.full(len(groups) * half, 32767, dtype=np.int16)
+            return _sample_pair_innings((outcomes, delivery, dots, hits, np.asarray(credits)), draws, targets)
 
         first_runs, first_balls = sample(1)
         second_runs, second_balls = sample(2, target=first_runs + 1)
@@ -546,10 +978,40 @@ class SeasonAndImpactSubModel:
 
         return min(counts, key=ability)
 
+    def _match_squad(self, players, field):
+        matches = [(team, squad) for team, squad in self.squads.items() if set(players) <= set(squad[field])]
+        return matches[0] if len(matches) == 1 else (None, {})
+
+    def _batting_replacement(self, xi, next_slot, captain):
+        players = self.player_rows
+        top_war = max(xi, key=lambda pid: players[pid]["recent_war_per_season"])
+        available = [pid for pid in xi[next_slot:] if pid != captain]
+        available = [pid for pid in available if pid != top_war] or available
+        return min(available, default=None, key=lambda pid: (
+            players[pid]["primary_role"] != "Bowler", players[pid]["recent_batting_war"], -xi.index(pid),
+        ))
+
+    def _bowling_replacement(self, xi, bowlers, captain):
+        if not xi:
+            return None
+        players = self.player_rows
+        top_war = max(xi, key=lambda pid: players[pid]["recent_war_per_season"])
+        keepers = [pid for pid in xi if "keeper" in str(players[pid]["playing_role"]).casefold()]
+        protected = {captain, *keepers} if len(keepers) == 1 else {captain}
+        available = [pid for pid in xi if pid not in bowlers and pid not in protected]
+        available = [pid for pid in available if pid != top_war] or available
+        return min(available, default=None, key=lambda pid: (
+            players[pid]["primary_role"] != "Batter", players[pid]["recent_war_per_season"],
+        ))
+
     def recommend_impact_sub(self, batting_team_batters: list[str], bowling_team_bowlers: list[str],
-                             sub_candidates: list[str], side: str, venue_canonical: str, innings: int,
+                             sub_candidates: list[str] | None, side: str, venue_canonical: str, innings: int,
                              over: float, runs: int, wickets: int, target: int | None = None,
-                             era: str = DEFAULT_ERA, n_sims: int = 600, seed: int = 42) -> dict:
+                             era: str = DEFAULT_ERA, n_sims: int = 600, seed: int = 42,
+                             bowling_team_xi: list[str] | None = None, batting_captain_id: str | None = None,
+                             bowling_captain_id: str | None = None, *,
+                             batting_sub_candidates: list[str] | None = None,
+                             bowling_sub_candidates: list[str] | None = None, allow_shared_players: bool = False) -> dict:
         start = perf_counter()
         ball = self.ball_model
         ball._validate_era(era)
@@ -557,7 +1019,25 @@ class SeasonAndImpactSubModel:
             raise ValueError("side must be batting, bowling or auto")
         ball._validate_players(batting_team_batters, 7, 11, "batting order")
         ball._validate_players(bowling_team_bowlers, 5, 11, "bowling options")
-        ball._validate_players(sub_candidates, 0, len(ball.players), "sub candidates")
+        if bowling_team_xi is not None:
+            ball._validate_players(bowling_team_xi, 7, 15, "bowling team XI")
+            if not set(bowling_team_bowlers) <= set(bowling_team_xi):
+                raise ValueError("Bowling options must be in the bowling team XI")
+        legacy_candidates = batting_sub_candidates is None and bowling_sub_candidates is None
+        if legacy_candidates:
+            batting_sub_candidates = bowling_sub_candidates = sub_candidates
+        batting_candidates = (batting_sub_candidates or []) if side != "bowling" else []
+        bowling_candidates = (bowling_sub_candidates or []) if side != "batting" else []
+        requested = list(dict.fromkeys([*batting_candidates, *bowling_candidates]))
+        if len(batting_candidates) != len(set(batting_candidates)) or len(bowling_candidates) != len(set(bowling_candidates)):
+            raise ValueError("sub candidates contain duplicate player IDs")
+        if not legacy_candidates and not allow_shared_players and set(batting_candidates) & set(bowling_candidates):
+            raise ValueError("A sub candidate cannot belong to both sides")
+        no_appearances = [pid for pid in requested if pid.startswith("ipl2027:")
+                          or (pid in ball.players and pid not in self.player_rows)]
+        eligible_candidates = [pid for pid in ball._known_player_ids(requested) if pid in self.player_rows]
+        ball._validate_players(eligible_candidates, 0 if no_appearances else 1, len(ball.players), "sub candidates")
+        batting_candidates, bowling_candidates = set(batting_candidates), set(bowling_candidates)
         n_sims, seed = ball._simulation_inputs(n_sims, seed)
         try:
             runs, wickets = index(runs), index(wickets)
@@ -569,6 +1049,19 @@ class SeasonAndImpactSubModel:
                 or runs < 0 or not 0 <= wickets <= 10 or (innings == 2 and (target is None or target <= 0))):
             raise ValueError("Supply a valid live state and a positive chase target for innings 2")
         batters, bowlers = tuple(batting_team_batters), tuple(bowling_team_bowlers)
+        batting_team, _ = self._match_squad(batters, "batting_order")
+        bowling_team, bowling_squad = self._match_squad(bowlers, "bowling_options")
+        bowling_xi = tuple(bowling_team_xi or bowling_squad.get("xi_ids", ()))
+        if batting_captain_id is not None and batting_captain_id not in batters:
+            raise ValueError("Batting captain must be in the batting team XI")
+        if bowling_captain_id is not None and bowling_captain_id not in (bowling_xi or bowlers):
+            raise ValueError("Bowling captain must be in the bowling team XI")
+        batting_captain = batting_captain_id or self._captain(batting_team, batters)
+        bowling_captain = bowling_captain_id or self._captain(bowling_team, bowling_xi)
+        on_field = set(batters) | set(bowling_xi or bowlers)
+        if allow_shared_players:
+            batting_candidates.difference_update(batters)
+            bowling_candidates.difference_update(bowling_xi or bowlers)
         plan = self._plan(bowlers)
         start_ball = overs_to_balls(over)
         draws = _draws(seed, n_sims, start_ball)
@@ -589,27 +1082,37 @@ class SeasonAndImpactSubModel:
                 win = ((scores >= target) + 0.5 * (scores == target - 1)).mean()
             return float(win), float(impact.mean())
 
-        baseline, _ = simulate(batters, bowlers, plan)
-        sides = {"batting": baseline, "bowling": 1 - baseline}
+        sim_baseline, _ = simulate(batters, bowlers, plan)
+        sim_sides = {"batting": sim_baseline, "bowling": 1 - sim_baseline}
+        live = self.wp_model.predict_state(innings, over, runs, wickets, venue_canonical, target)
+        sides = {side: live[f"{side}_win_prob"] for side in ("batting", "bowling")}
         next_slot = wickets + 2
+        batting_out = self._batting_replacement(batters, next_slot, batting_captain)
+        bowling_out = self._bowling_replacement(bowling_xi, bowlers, bowling_captain)
         weak_bowler = self._weakest_bowler(bowlers, plan, start_ball) if not complete else None
         records = []
-        rejected = []
-        for pid in sub_candidates:
+        rejected = [{"player_id": pid, "reason": "No IPL appearances yet"} for pid in no_appearances]
+        for pid in eligible_candidates:
             row = self.player_rows[pid]
-            role, name = row["primary_role"], row["full_name"]
-            if pid in batters or pid in bowlers:
+            role, name = row["primary_role"], player_label(self.player_rows, pid)
+            if (not allow_shared_players and pid in on_field) or (allow_shared_players and pid not in batting_candidates | bowling_candidates):
                 rejected.append({"player_id": pid, "reason": "Player already appears in the match state."})
                 continue
             options = []
-            if not complete and side in ("auto", "batting") and role != "Bowler" and next_slot < len(batters):
-                replaced = batters[-1]
-                lineup = (*batters[:next_slot], pid, *batters[next_slot:-1])
-                probability, contribution = simulate(lineup, bowlers, plan, batter_slot=next_slot)
-                reason = f"{name} replaces {self.player_rows[replaced]['full_name']} and bats at position {next_slot + 1}."
-                options.append(("batting", probability, contribution, reason, replaced))
-            if side in ("auto", "bowling") and role != "Batter" and weak_bowler is not None:
-                replaced = bowlers[weak_bowler]
+            natural_slot = round(_natural_batting_position(row))
+            suitable_slot = natural_slot > 3 or next_slot < 7
+            if not complete and pid in batting_candidates and role != "Bowler" and batting_out and suitable_slot:
+                new_batters = list(batters)
+                new_batters.remove(batting_out)
+                slot = min(len(new_batters), max(next_slot, natural_slot - 1))
+                new_batters.insert(slot, pid)
+                probability, contribution = simulate(tuple(new_batters), bowlers, plan, batter_slot=slot)
+                reason = (f"{name} replaces {player_label(self.player_rows, batting_out)}. "
+                          f"The simulation sends {name} in at the earliest suitable remaining slot, No. {slot + 1}.")
+                options.append(("batting", probability, contribution, reason, batting_out, slot + 1))
+            if (pid in bowling_candidates and role != "Batter" and weak_bowler is not None
+                    and (bowling_out or not bowling_xi)):
+                overs_donor = bowlers[weak_bowler]
                 first_full_over = (start_ball + 5) // 6
                 new_plan = plan
                 new_bowlers = (*bowlers[:weak_bowler], pid, *bowlers[weak_bowler + 1:])
@@ -617,20 +1120,30 @@ class SeasonAndImpactSubModel:
                     # The outgoing bowler finishes the current over.
                     new_plan = (*[len(bowlers) if i == weak_bowler else i for i in plan[:first_full_over]],
                                 *plan[first_full_over:])
-                    new_bowlers = (*new_bowlers, replaced)
+                    new_bowlers = (*new_bowlers, overs_donor)
                 batting_win, contribution = simulate(batters, new_bowlers, new_plan, bowler_slot=weak_bowler)
                 overs = plan[first_full_over:].count(weak_bowler)
-                name_out = self.player_rows[replaced]["full_name"]
-                reason = f"{name} takes {overs} remaining scheduled over{'s' if overs != 1 else ''} from {name_out}."
-                options.append(("bowling", 1 - batting_win, contribution, reason, replaced))
+                donor_name = player_label(self.player_rows, overs_donor)
+                reason = f"{name} takes {overs} remaining scheduled over{'s' if overs != 1 else ''} from {donor_name}."
+                if bowling_out:
+                    reason = f"{name} replaces {player_label(self.player_rows, bowling_out)}. {reason}"
+                options.append(("bowling", 1 - batting_win, contribution, reason, bowling_out, None))
             if not options:
                 rejected.append({"player_id": pid, "reason": "No eligible batting slot or bowling overs remain for this role."})
                 continue
-            chosen, probability, contribution, reason, replaced = max(options, key=lambda row: row[1] - sides[row[0]])
+            chosen, probability, contribution, reason, replaced, slot = max(
+                options, key=lambda option: option[1] - sim_sides[option[0]],
+            )
+            delta = probability - sim_sides[chosen]
+            with_sub = min(1.0, max(0.0, sides[chosen] + delta))
             records.append({
-                "player_id": pid, "full_name": name, "side": chosen, "sub_role": role,
-                "replaced_player_id": replaced, "expected_win_prob": round(probability, 6),
-                "wp_gain_vs_no_sub": round(probability - sides[chosen], 6),
+                "player_id": pid, "full_name": name, "display_name": name, "side": chosen, "sub_role": role,
+                "replaced_player_id": replaced, "expected_win_prob": round(with_sub, 6),
+                "baseline_win_prob": sides[chosen], "with_sub_win_prob": round(with_sub, 6),
+                "sim_baseline_wp": round(sim_sides[chosen], 6), "sim_with_sub_wp": round(probability, 6),
+                "sim_delta_wp": round(delta, 6), "delta_wp": round(with_sub - sides[chosen], 6),
+                "wp_gain_vs_no_sub": round(with_sub - sides[chosen], 6),
+                "natural_batting_position": natural_slot, "simulated_batting_position": slot,
                 "projected_impact_runs_or_wkts": round(contribution, 3), "tactical_rationale": reason,
             })
         records.sort(key=lambda row: (-row["wp_gain_vs_no_sub"], row["player_id"]))
@@ -641,26 +1154,32 @@ class SeasonAndImpactSubModel:
             "runs": runs, "wickets": wickets, "target": target, "era": era, "n_sims": n_sims, "seed": seed,
             "no_sub_win_prob": round(sides[result_side], 6),
             "no_sub_win_prob_by_side": {key: round(value, 6) for key, value in sides.items()},
+            "baseline_win_prob": sides[result_side],
+            "with_sub_win_prob": best["with_sub_win_prob"] if best else sides[result_side],
+            "delta_wp": best["delta_wp"] if best else 0.0,
+            "sim_baseline_wp": round(sim_sides[result_side], 6),
             "recommendations": records, "ineligible_candidates": rejected,
             "recommended_player_id": best["player_id"] if best and best["wp_gain_vs_no_sub"] > 0 else None,
             "runtime_ms": round(1000 * (perf_counter() - start), 2),
         }
 
-    def _apply_override(self, overrides):
+    def _apply_override(self, overrides, *, defaults=None, sorter=None):
         from api.teams import ABBREVIATIONS
 
+        defaults = self.squads if defaults is None else defaults
+        sorter = self._sort_batting_order if sorter is None else sorter
         team = overrides.get("team")
         if isinstance(team, str):
             key = team.strip().casefold()
-            team = ABBREVIATIONS.get(key, next((name for name in self.squads if name.casefold() == key), team))
-        if team not in self.squads:
+            team = ABBREVIATIONS.get(key, next((name for name in defaults if name.casefold() == key), team))
+        if team not in defaults:
             raise ValueError("Override team must be an active IPL franchise")
-        squad = self.squads[team]
+        squad = defaults[team]
         custom = overrides.get("custom_xi_ids")
         if custom is not None:
             if overrides.get("remove_player_id") is not None or overrides.get("replacement_player_id") is not None:
                 raise ValueError("Supply custom_xi_ids or a single-player replacement")
-            return self._apply_custom_xi(team, custom)
+            return self._apply_custom_xi(team, custom, defaults=defaults, sorter=sorter)
         removed = overrides.get("remove_player_id")
         if removed not in squad["batting_order"]:
             raise ValueError("remove_player_id must be in the selected team's XI")
@@ -679,41 +1198,51 @@ class SeasonAndImpactSubModel:
             choices = [pid for pid in squad["reserves"] if eligible(pid)]
             if not choices:
                 raise ValueError("No eligible squad reserve can replace the removed player")
-            replacement = max(choices, key=lambda pid: (
-                removed_bowler == (players[pid]["recent_bowling_balls"] >= 24),
-                players[pid]["primary_role"] == players[removed]["primary_role"],
-            ))
+            ball = self.ball_model
+            removed_style = ball._bowling_type(removed)
+            removed_usage = ball.phase_usage.get(removed, ball.type_usage.get(removed_style, np.ones(3)))
+
+            def reserve_fit(pid):
+                same_role = players[pid]["primary_role"] == players[removed]["primary_role"]
+                if not removed_bowler:
+                    return self._lineup_bowling_balls(pid) < 24, same_role
+                style = ball._bowling_type(pid)
+                usage = ball.phase_usage.get(pid, ball.type_usage.get(style, np.ones(3)))
+                # Match the overs the outgoing bowler normally covers as well as their role.
+                same_style = style == removed_style
+                phase_distance = float(np.sum((usage - removed_usage) ** 2)) if same_style else 0.0
+                return self._lineup_bowling_balls(pid) >= 24, same_role, same_style, -phase_distance
+
+            replacement = max(choices, key=reserve_fit)
         elif not eligible(replacement):
             raise ValueError("replacement_player_id must be a distinct eligible player under the overseas cap")
-        updated = dict(squad)
-        batters = [replacement if pid == removed else pid for pid in squad["batting_order"]]
+        batters = sorter([replacement if pid == removed else pid for pid in squad["batting_order"]])
         bowlers = [pid for pid in squad["bowling_options"] if pid != removed]
-        if players[replacement]["recent_bowling_balls"] >= 24 and (removed_bowler or len(bowlers) < 6):
+        if self._lineup_bowling_balls(replacement) >= 24 and (removed_bowler or len(bowlers) < 6):
             slot = squad["bowling_options"].index(removed) if removed_bowler else len(bowlers)
             bowlers.insert(slot, replacement)
         if len(bowlers) < 5:
             reserve_bowlers = sorted((pid for pid in batters if pid not in bowlers),
-                                     key=lambda pid: -players[pid]["recent_bowling_balls"])
+                                     key=lambda pid: -self._lineup_bowling_balls(pid))
             bowlers.extend(reserve_bowlers[:5 - len(bowlers)])
-        updated.update({
-            "xi_ids": batters, "batting_order": batters, "bowling_options": bowlers,
-            "key_xi": [{"player_id": pid, "full_name": players[pid]["full_name"],
-                        "role": players[pid]["primary_role"]} for pid in batters],
-        })
-        return {**self.squads, team: updated}, {
+        return self._transfer_players(defaults, team, batters, bowlers, sorter), {
             "team": team, "remove_player_id": removed, "replacement_player_id": replacement,
+            "removed_player_name": player_label(players, removed),
+            "replacement_player_name": player_label(players, replacement),
             "replacement_from_reserves": overrides.get("replacement_player_id") is None,
         }
 
-    def _apply_custom_xi(self, team, custom):
-        squad = self.squads[team]
+    def _apply_custom_xi(self, team, custom, *, defaults=None, sorter=None):
+        defaults = self.squads if defaults is None else defaults
+        sorter = self._sort_batting_order if sorter is None else sorter
+        squad = defaults[team]
         if not isinstance(custom, list) or len(custom) != 11 or any(not isinstance(pid, str) for pid in custom):
             raise ValueError("custom_xi_ids must contain 11 distinct valid player IDs")
         if len(set(custom)) != 11:
             raise ValueError("custom_xi_ids must contain 11 distinct valid player IDs")
         applied = {"team": team, "custom_xi_ids": list(custom)}
         if custom == squad["batting_order"]:
-            return self.squads, applied
+            return defaults, applied
         players = self.player_rows
         if any(pid not in players or pid not in self.ball_model.players for pid in custom):
             raise ValueError("custom_xi_ids must contain 11 distinct valid player IDs")
@@ -721,53 +1250,114 @@ class SeasonAndImpactSubModel:
             raise ValueError("custom_xi_ids exceeds the four-player overseas limit")
         if set(custom) == set(squad["batting_order"]):
             bowlers = squad["bowling_options"]
+            batters = custom
         else:
-            bowlers = sorted(custom, key=lambda pid: -players[pid]["recent_bowling_balls"])
-            options = sum(players[pid]["recent_bowling_balls"] >= 24 for pid in bowlers)
+            bowlers = sorted(custom, key=lambda pid: -self._lineup_bowling_balls(pid))
+            options = sum(self._lineup_bowling_balls(pid) >= 24 for pid in bowlers)
             bowlers = bowlers[:min(6, max(5, options))]
-        updated = {**squad, "xi_ids": custom, "batting_order": custom, "bowling_options": bowlers,
-                   "key_xi": [{"player_id": pid, "full_name": players[pid]["full_name"],
-                               "role": players[pid]["primary_role"]} for pid in custom]}
-        return {**self.squads, team: updated}, applied
+            batters = sorter(custom)
+        return self._transfer_players(defaults, team, list(batters), bowlers, sorter), applied
 
-    def _season_results(self, squads, pairs, n_seasons, seed):
+    def _legacy_batting_order(self, players):
+        def key(pid):
+            player = self.player_rows[pid]
+            role = player["primary_role"]
+            slot = player["batting_position"]
+            if not pd.notna(slot):
+                slot = 2 if player["archetype"] == "Powerplay Enforcer" else {"Batter": 5, "All-Rounder": 7, "Bowler": 10}[role]
+            return role == "Bowler", max(8, slot) if role == "Bowler" else slot, -player["recent_batting_war"]
+
+        return sorted(players, key=key)
+
+    def _transfer_players(self, defaults, team, batters, bowlers, sorter):
+        players = self.player_rows
+        squads = dict(defaults)
+        occupied = set(batters).union(*(squad["batting_order"] for squad in defaults.values()))
+
+        def update(squad, xi, attack):
+            lineup = {row["player_id"]: row for row in squad["key_xi"] + squad.get("reserve_players", [])}
+            return {**squad, "xi_ids": xi, "batting_order": xi, "bowling_options": attack,
+                    "reserves": [pid for pid in squad["reserves"] if pid not in occupied],
+                    "key_xi": [lineup.get(pid) or {"player_id": pid, "full_name": player_label(players, pid),
+                                                  "display_name": player_label(players, pid),
+                                                  "role": _lineup_role(players[pid])} for pid in xi]}
+
+        squads[team] = update(defaults[team], batters, bowlers)
+        transferred = set(batters)
+        for donor, squad in defaults.items():
+            if donor == team or transferred.isdisjoint(squad["batting_order"]):
+                continue
+            xi = squad["batting_order"]
+            remaining = [pid for pid in xi if pid not in transferred]
+            vacancies = len(xi) - len(remaining)
+            overseas_slots = 4 - sum(players[pid]["is_overseas"] for pid in remaining)
+            bowling_slots = max(0, 5 - sum(self._lineup_bowling_balls(pid) >= 24 for pid in remaining))
+            reserves = list(dict.fromkeys(pid for pid in squad["reserves"]
+                                          if pid not in occupied and pid in players and pid in self.ball_model.players))
+            selected = next((group for group in combinations(reserves, vacancies)
+                             if sum(players[pid]["is_overseas"] for pid in group) <= overseas_slots
+                             and sum(self._lineup_bowling_balls(pid) >= 24 for pid in group) >= bowling_slots), None)
+            if selected is None:
+                raise ValueError(f"{donor} cannot fill its XI from eligible reserves after the player transfer")
+            occupied.update(selected)
+            promoted = iter(selected)
+            updated_xi = [next(promoted) if pid in transferred else pid for pid in xi]
+            updated_xi = sorter(updated_xi)
+            attack = sorted(updated_xi, key=lambda pid: -self._lineup_bowling_balls(pid))
+            attack = attack[:min(6, sum(self._lineup_bowling_balls(pid) >= 24 for pid in attack))]
+            squads[donor] = update(squad, updated_xi, attack)
+        return squads
+
+    def _xi_rating(self, squad):
+        return sum(self.player_rows[pid]["recent_war_per_season"] for pid in squad["batting_order"])
+
+    def _season_draws(self, n_seasons, seed):
         rng = np.random.default_rng(seed)
-        shape = (n_seasons, len(self.teams))
-        wins = np.zeros(shape, dtype=np.int8)
-        points = np.zeros_like(wins)
-        runs_for, runs_against, overs_for, overs_against = (
-            np.zeros(shape, dtype=np.int32) for _ in range(4)
+        league_shape = (len(self.fixtures), n_seasons)
+        return (
+            rng.random(league_shape) < self.no_result_rate,
+            rng.integers(PAIR_SAMPLES, size=league_shape),
+            rng.random(league_shape),
+            rng.random((n_seasons, len(self.teams))),
+            rng.integers(PAIR_SAMPLES, size=(4, n_seasons)),
+            rng.random((4, n_seasons)),
         )
-        no_results = rng.random((len(self.fixtures), n_seasons)) < self.no_result_rate
-        sample_rows = rng.integers(PAIR_SAMPLES, size=no_results.shape)
-        for i, (home, away) in enumerate(self.fixtures):
-            a, b, balls_a, balls_b = (pairs[home, away, HOME][sample_rows[i]] * (~no_results[i, :, None])).T
-            win_a, win_b = a > b, b > a
-            equal = a == b
-            wins[:, home] += win_a
-            wins[:, away] += win_b
-            points[:, home] += 2 * win_a + equal
-            points[:, away] += 2 * win_b + equal
-            for metric, left, right in ((runs_for, a, b), (runs_against, b, a),
-                                        (overs_for, balls_a, balls_b), (overs_against, balls_b, balls_a)):
-                metric[:, home] += left
-                metric[:, away] += right
+
+    def _season_results(self, squads, pairs, n_seasons, seed, *, draws=None):
+        if draws is None:
+            draws = self._season_draws(n_seasons, seed)
+        no_results, sample_rows, league_super_overs, tie_breaks, playoff_samples, super_overs = draws
+        home, away = np.asarray(self.fixtures).T
+        # Small integer sums stay exact in NumPy's floating-point matrix multiplication.
+        indicators = np.eye(len(self.teams))
+        by_home, by_away = indicators[home], indicators[away]
+        ratings = np.array([self._xi_rating(squads[team]) for team in self.teams])
+        league_pairs = np.stack([pairs[a, b, HOME] for a, b in self.fixtures])
+        innings = league_pairs[np.arange(len(self.fixtures))[:, None], sample_rows] * (~no_results[..., None])
+        a, b, balls_a, balls_b = innings.transpose(2, 1, 0)
+        tied = (a == b) & ~no_results.T
+        super_over_win = league_super_overs.T < _super_over_probability(ratings[home], ratings[away])
+        win_a = (a > b) | (tied & super_over_win)
+        win_b = (b > a) | (tied & ~super_over_win)
+        wins = win_a @ by_home + win_b @ by_away
+        points = 2 * wins + no_results.T @ (by_home + by_away)
+        runs_for, runs_against = a @ by_home + b @ by_away, b @ by_home + a @ by_away
+        overs_for, overs_against = balls_a @ by_home + balls_b @ by_away, balls_b @ by_home + balls_a @ by_away
         nrr = 6 * (
             runs_for / np.maximum(overs_for, 1) - runs_against / np.maximum(overs_against, 1)
         )
-        order = np.lexsort((rng.random(shape), -nrr, -points), axis=1)
+        order = np.lexsort((tie_breaks, -nrr, -points), axis=1)
         playoff, top_two = order[:, :4], order[:, :2]
         samples = np.zeros((len(self.teams), len(self.teams), PAIR_SAMPLES), dtype=np.int8)
         for a, b in combinations(range(len(self.teams)), 2):
             matrix = pairs[a, b, NEUTRAL]
             decision = np.sign(matrix[:, 0] - matrix[:, 1])
             samples[a, b], samples[b, a] = decision, -decision
-        playoff_samples = rng.integers(PAIR_SAMPLES, size=(4, n_seasons))
-        super_overs = rng.random((4, n_seasons)) < 0.5
 
         def advance(a, b, stage):
             decision = samples[a, b, playoff_samples[stage]]
-            return np.where((decision > 0) | ((decision == 0) & super_overs[stage]), a, b)
+            super_over_win = super_overs[stage] < _super_over_probability(ratings[a], ratings[b])
+            return np.where((decision > 0) | ((decision == 0) & super_over_win), a, b)
 
         first, second, third, fourth = playoff.T
         q1 = advance(first, second, 0)
@@ -804,7 +1394,17 @@ class SeasonAndImpactSubModel:
         return standings, dict(zip(self.teams, positions.tolist())), bracket
 
     def simulate_season(self, n_seasons: int = 300, era: str = DEFAULT_ERA, seed: int = 42,
-                        overrides: dict | None = None) -> dict:
+                        overrides: dict | None = None, squad_season: str | None = None) -> dict:
+        season = self._resolve_squad_season(squad_season, overrides)
+        if (overrides is None and era == DEFAULT_FORECAST["era"]
+                and isinstance(n_seasons, (int, np.integer)) and n_seasons == DEFAULT_FORECAST["n_seasons"]
+                and isinstance(seed, (int, np.integer)) and seed == DEFAULT_FORECAST["seed"]):
+            responses = season_baseline_responses(self.model_dir, self.db_path.with_name("manifest.json"))
+            if season in responses:
+                return json.loads(responses[season])
+        return self._season_context(season)._simulate_season(n_seasons, era, seed, overrides, season)
+
+    def _simulate_season(self, n_seasons, era, seed, overrides, season):
         start = perf_counter()
         BallSimulatorModel._validate_era(era)
         try:
@@ -813,26 +1413,28 @@ class SeasonAndImpactSubModel:
             raise ValueError("n_seasons and seed must be integers") from error
         if not 100 <= n_seasons <= 2000 or seed < 0:
             raise ValueError("Choose 100-2000 seasons and a nonnegative seed")
-        pairs = self.pairs[era]
+        if era not in self.pairs:
+            self.pairs[era] = self._build_pair_cache(era)
+        baseline_pairs = pairs = self.pairs[era]
         squads, applied = self.squads, None
         if overrides is not None:
             squads, applied = self._apply_override(overrides)
             if squads is not self.squads:
-                team_index = self.teams.index(applied["team"])
-                updated = squads[applied["team"]]
-                changed = self._override_pairs(
-                    era, team_index, tuple(updated["batting_order"]), tuple(updated["bowling_options"]),
-                )
+                changes = tuple((i, tuple(squads[team]["batting_order"]), tuple(squads[team]["bowling_options"]))
+                                for i, team in enumerate(self.teams) if squads[team] is not self.squads[team])
+                changed = self._override_pairs(era, changes)
                 pairs = {**pairs, **changed}
-        standings, positions, bracket = self._season_results(squads, pairs, n_seasons, seed)
+        draws = self._season_draws(n_seasons, seed)
+        standings, positions, bracket = self._season_results(squads, pairs, n_seasons, seed, draws=draws)
         result = {
+            "squad_season": int(season), "roster_context": self._season_label(season),
             "n_seasons": n_seasons, "era": era, "seed": seed, "league_matches": len(self.fixtures),
             "playoff_matches": 4, "overrides_applied": applied,
             "standings": sorted(standings, key=lambda row: (-row["title_prob"], -row["avg_points"], row["team"])),
             "position_probs": positions, "bracket_odds": bracket,
         }
         if applied:
-            baseline, _, _ = self._season_results(self.squads, self.pairs[era], n_seasons, seed)
+            baseline, _, _ = self._season_results(self.squads, baseline_pairs, n_seasons, seed, draws=draws)
             metrics = ("title_prob", "playoff_prob", "top2_prob", "avg_wins")
             result["baseline_comparison"] = [
                 {"team": current["team"], **{f"{metric}_delta": round(current[metric] - previous[metric], 6)
@@ -843,7 +1445,11 @@ class SeasonAndImpactSubModel:
         return result
 
     def init_season_save(self, seed: int = 2026, era: str = DEFAULT_ERA, overrides: dict | None = None,
-                         user_team: str | None = None) -> dict:
+                         user_team: str | None = None, squad_season: str | None = None) -> dict:
+        season = self._resolve_squad_season(squad_season, overrides)
+        return self._season_context(season)._init_season_save(seed, era, overrides, user_team, season)
+
+    def _init_season_save(self, seed, era, overrides, user_team, season):
         BallSimulatorModel._validate_era(era)
         if type(seed) is not int or seed < 0:
             raise ValueError("seed must be a nonnegative integer")
@@ -873,6 +1479,8 @@ class SeasonAndImpactSubModel:
         } for team in self.teams]
         return {
             "schema_version": SAVE_SCHEMA_VERSION, "seed": seed, "era": era, "user_team": user_team,
+            "squad_season": int(season), "roster_context": self._season_label(season),
+            "batting_order_policy": "role_based", "simulation_version": SAVE_SIMULATION_VERSION,
             "overrides_applied": applied, "next_fixture_index": 0, "fixtures": fixtures,
             "completed_fixtures": [], "standings": standings, "playoffs": playoffs,
             "awards": _save_awards({}), "player_totals": {}, "champion": None,
@@ -883,6 +1491,11 @@ class SeasonAndImpactSubModel:
             raise ValueError("A versioned season save is required")
         if save["schema_version"] != SAVE_SCHEMA_VERSION:
             raise ValueError("Unsupported season save schema_version")
+        if save.get("batting_order_policy") not in (None, "role_based"):
+            raise ValueError("Unsupported season save batting order policy")
+        simulation_version = save.get("simulation_version", 1)
+        if type(simulation_version) is not int or not 1 <= simulation_version <= SAVE_SIMULATION_VERSION:
+            raise ValueError("Unsupported season save simulation version")
         BallSimulatorModel._validate_era(save.get("era"))
         if type(save.get("seed")) is not int or save["seed"] < 0:
             raise ValueError("Invalid season save seed")
@@ -937,13 +1550,25 @@ class SeasonAndImpactSubModel:
                 raise ValueError("Invalid season save player total")
         return cursor
 
+    def _save_uses_legacy_model(self, save):
+        # The old roster and probability tables keep already-played fixtures
+        # reproducible after the default model changes.
+        return save.get("simulation_version", 1) == 1 and bool(self.legacy_squads)
+
     def _save_squads(self, save):
+        legacy = self._save_uses_legacy_model(save)
+        defaults = self.legacy_squads if legacy else self.squads
+        if save.get("simulation_version") == 2 and self.squads_2026:
+            defaults = self.squads_2026
         applied = save.get("overrides_applied")
         if applied is None:
-            return self.squads
+            return defaults
         if not isinstance(applied, dict):
             raise ValueError("Invalid season save overrides")
-        return self._apply_override(applied)[0]
+        sorter = self._legacy_batting_order if legacy else self._sort_batting_order
+        if save.get("batting_order_policy") != "role_based":
+            sorter = list
+        return self._apply_override(applied, defaults=defaults, sorter=sorter)[0]
 
     def _save_match(self, save, fixture, squads, table_cache, *, full):
         i = fixture["fixture_index"]
@@ -966,32 +1591,49 @@ class SeasonAndImpactSubModel:
         batters = tuple(tuple(squads[team]["batting_order"]) for team in (home, away))
         bowlers = tuple(tuple(squads[team]["bowling_options"]) for team in (home, away))
         plans = tuple(self._plan(ids) for ids in bowlers)
+        tail_prior = not self._save_uses_legacy_model(save)
 
         def tables(side, innings):
             other = 1 - side
             key = (batters[side], bowlers[other], plans[other], venue, innings, save["era"])
+            if tail_prior:
+                return self._tables(*key)
             if key not in table_cache:
                 bats, bowls, plan, ground, number, era = key
                 types = [ball._bowling_type(pid) for pid in bowls]
-                table_cache[key] = ball._simulation_tables(bats, bowls, types, plan, ground, number, era)
+                table_cache[key] = ball._simulation_tables(bats, bowls, types, plan, ground, number, era, tail_prior=False)
             return table_cache[key]
 
         match = ball._play_matchday((home, away), batters, bowlers, plans, venue, seed, save["era"],
                                     "random", self.wp_model, tables, full=full)
         match["match_number"] = i + 1
-        if not league and match["result"]["winner"] == "tie":
-            winning_side = tiebreak % 2
-            match["playoff_tiebreak"] = {
+        if match["result"]["winner"] == "tie":
+            weighted = save.get("simulation_version", 1) >= 4
+            if weighted:
+                probability = _super_over_probability(self._xi_rating(squads[home]), self._xi_rating(squads[away]))
+                winning_side = int(tiebreak / 2**32 >= probability)
+            else:
+                winning_side = tiebreak % 2
+            winner = {
                 "winner": TEAM_KEYS[winning_side], "winner_name": (home, away)[winning_side],
-                "method": "seeded_coin_flip",
+                "method": "strength_weighted_super_over" if weighted else "seeded_coin_flip",
             }
+            if not league:
+                match["playoff_tiebreak"] = winner
+            elif i >= save["next_fixture_index"] or save["completed_fixtures"][i]["winner"] != "tie":
+                match["result"].update(
+                    winner=winner["winner"], winner_name=winner["winner_name"], margin_type="super_over",
+                    margin_text=f"{winner['winner_name']} won the Super Over" + (" (strength-weighted)" if weighted else ""),
+                )
         return match
 
-    def _save_book_players(self, player_totals, fixture, match):
+    def _save_book_players(self, player_totals, fixture, match, squads=None):
         for side, team in zip(TEAM_KEYS, (fixture["home"], fixture["away"])):
             card = match["scorecards"][side]
             batting = {row["player_id"]: (i, row) for i, row in enumerate(card["batting"], 1)}
             bowling = {row["player_id"]: row for row in card["bowling"]}
+            squad = squads[team] if squads is not None else None
+            lineup = {row["player_id"]: row for row in squad["key_xi"]} if squad else {}
             for pid in dict.fromkeys([*batting, *bowling]):
                 slot, bat = batting.get(pid, (0, None))
                 bowl = bowling.get(pid)
@@ -1004,11 +1646,12 @@ class SeasonAndImpactSubModel:
                 if key not in player_totals:
                     player = self.player_rows[pid]
                     role = player["playing_role"]
+                    entry = lineup.get(pid, {})
                     player_totals[key] = {
                         "player_id": pid, "full_name": line["full_name"], "team": team,
-                        "role": player["primary_role"], "is_overseas": bool(player["is_overseas"]),
-                        "is_keeper": isinstance(role, str) and "keeper" in role.casefold(),
-                        "can_bowl": player["recent_bowling_balls"] >= 24,
+                        "role": entry.get("role", _lineup_role(player)), "is_overseas": bool(player["is_overseas"]),
+                        "is_keeper": entry.get("is_keeper", isinstance(role, str) and "keeper" in role.casefold()),
+                        "can_bowl": pid in squad["bowling_options"] if squad else player["recent_bowling_balls"] >= 24,
                         "matches": 0, "rating_sum": 0.0, "total_wpa": 0.0, "batting_innings": 0,
                         "batting_slots": 0, "runs": 0, "balls_faced": 0, "fours": 0, "sixes": 0, "fifties": 0,
                         "bowling_innings": 0, "balls_bowled": 0, "runs_conceded": 0, "wickets": 0,
@@ -1043,10 +1686,10 @@ class SeasonAndImpactSubModel:
         indexed = {row["team"]: row for row in standings}
         for i, (key, team) in enumerate(zip(TEAM_KEYS, teams)):
             row = indexed[team]
-            form = ("NR" if match["no_result"] else "T" if winner == "tie" else "W" if winner == key else "L")
+            form = "NR" if match["no_result"] else "W" if winner == key else "L"
             row["P"] += 1
             row[form] += 1
-            row["Pts"] += {"W": 2, "L": 0, "T": 1, "NR": 1}[form]
+            row["Pts"] += {"W": 2, "L": 0, "NR": 1}[form]
             row["form"] = [*row["form"][-4:], form]
             if not match["no_result"]:
                 for suffix, side in (("for", i), ("against", 1 - i)):
@@ -1093,6 +1736,16 @@ class SeasonAndImpactSubModel:
                 save["champion"] = winner
 
     def advance_season_save(self, save: dict, count: int = 1) -> dict:
+        return self._save_context(save)._advance_season_save(save, count)
+
+    def _save_context(self, save):
+        if isinstance(save, dict) and save.get("simulation_version") == SAVE_SIMULATION_VERSION:
+            if save.get("squad_season") is None:
+                raise ValueError("A squad season is required for this save")
+            return self._season_context(self._resolve_squad_season(save["squad_season"]))
+        return self
+
+    def _advance_season_save(self, save, count):
         cursor = self._validate_save(save)
         if type(count) is not int or not 1 <= count <= len(save["fixtures"]):
             raise ValueError("count must be between 1 and the number of season fixtures")
@@ -1110,20 +1763,20 @@ class SeasonAndImpactSubModel:
             motm = match["player_of_the_match"]
             tiebreak = match.get("playoff_tiebreak")
             winner = tiebreak["winner_name"] if tiebreak else result["winner_name"]
-            if result["winner"] == "tie" and not tiebreak:
-                winner = "tie"
             margin = result["margin_text"]
             if tiebreak:
                 outcome = "won the final" if fixture["stage"] == "Final" else "advanced"
-                margin = f"{winner} {outcome} on a seeded tiebreak after a tie"
+                method = "a strength-weighted Super Over" if tiebreak["method"] == "strength_weighted_super_over" else "a seeded tiebreak"
+                margin = f"{winner} {outcome} on {method} after a tie"
             state["completed_fixtures"].append({
                 **fixture, "venue": fixture["venue_canonical"], "winner": winner, "margin_text": margin,
                 "home_score": result["team1_score_str"], "away_score": result["team2_score_str"],
                 "motm_name": motm["full_name"] if motm else None, "motm_rating": motm["rating"] if motm else None,
-                "no_result": match["no_result"], "tiebreak": bool(tiebreak),
+                "no_result": match["no_result"], "tiebreak": bool(tiebreak) or result["margin_type"] == "super_over",
             })
             if not match["no_result"]:
-                self._save_book_players(state["player_totals"], fixture, match)
+                historical = state.get("simulation_version") == SAVE_SIMULATION_VERSION and state.get("squad_season") != SQUAD_SEASON
+                self._save_book_players(state["player_totals"], fixture, match, squads if historical else None)
             if i < len(self.fixtures):
                 self._save_update_standings(state["standings"], fixture, match, squads, priority)
             self._save_update_bracket(state, i, winner, tiebreak)
@@ -1132,6 +1785,9 @@ class SeasonAndImpactSubModel:
         return state
 
     def replay_save_fixture(self, save: dict, fixture_index: int) -> dict:
+        return self._save_context(save)._replay_save_fixture(save, fixture_index)
+
+    def _replay_save_fixture(self, save, fixture_index):
         cursor = self._validate_save(save)
         if type(fixture_index) is not int or not 0 <= fixture_index < cursor:
             raise ValueError("fixture_index must identify a completed season fixture")
@@ -1140,19 +1796,22 @@ class SeasonAndImpactSubModel:
         return {**result, "fixture_index": fixture_index, "stage": fixture["stage"]}
 
     @lru_cache(maxsize=8)
-    def _override_pairs(self, era, team, batters, bowlers):
-        name = self.teams[team]
-        squads = {**self.squads, name: {**self.squads[name], "batting_order": batters, "bowling_options": bowlers}}
+    def _override_pairs(self, era, changes):
+        squads = dict(self.squads)
+        changed = set()
+        for index, batters, bowlers in changes:
+            name = self.teams[index]
+            squads[name] = {**squads[name], "batting_order": batters, "bowling_options": bowlers}
+            changed.add(index)
         fixtures = set(self.fixtures)
-        keys = []
-        for rival in range(len(self.teams)):
-            if rival == team:
-                continue
-            left, right = sorted((team, rival))
-            keys.append((left, right, NEUTRAL))
-            keys.extend((home, away, HOME) for home, away in ((team, rival), (rival, team))
-                        if (home, away) in fixtures)
-        return self._pair_samples(keys, squads, era)
+        keys = [key for key in self.pairs[era] if changed.intersection(key[:2])
+                and (key[2] == NEUTRAL or key[:2] in fixtures)]
+        groups = [[] for _ in range(_PAIR_WORKERS)]
+        for key in keys:
+            a, b, _ = key
+            groups[(min(a, b) + max(a, b)) % _PAIR_WORKERS].append(key)
+        futures = [_PAIR_POOL.submit(self._pair_samples, group, squads, era) for group in groups if group]
+        return {key: samples for future in futures for key, samples in future.result().items()}
 
 
 if __name__ == "__main__":

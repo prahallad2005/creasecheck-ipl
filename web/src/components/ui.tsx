@@ -1,9 +1,9 @@
 import { usePrefs } from "../lib/prefs";
 import { useClickOutside } from "../lib/hooks";
-import { useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useId, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { Columns3, ArrowDownRight, ArrowUpDown, ArrowUpRight, ChevronDown, ChevronUp, Minus, RefreshCw, SearchX, ServerCrash, TriangleAlert, X } from "lucide-react";
 import { ApiError } from "../lib/api";
-import { isNum } from "../lib/format";
+import { fmtCount, fmtSigned, isNum } from "../lib/format";
 
 export function cx(...parts: (string | false | null | undefined)[]): string {
   return parts.filter(Boolean).join(" ");
@@ -96,8 +96,8 @@ export const tooltipProps = {
 
 // ---------- Layout ----------
 
-export function Card({ children, className, pad = true }: { children: ReactNode; className?: string; pad?: boolean }) {
-  return <div className={cx("min-w-0 rounded-xl border border-hair bg-paper shadow-[0_2px_5px_-3px_#273d3526]", pad && "p-4 sm:p-5", className)}>{children}</div>;
+export function Card({ children, className, pad = true, ref }: { children: ReactNode; className?: string; pad?: boolean; ref?: Ref<HTMLDivElement> }) {
+  return <div ref={ref} className={cx("cc-card min-w-0 rounded-xl border border-hair bg-paper", pad && "p-4 sm:p-5", className)}>{children}</div>;
 }
 
 export function SectionTitle({ title, subtitle, icon, right }: { title: string; subtitle?: ReactNode; icon?: ReactNode; right?: ReactNode }) {
@@ -133,7 +133,7 @@ export interface FindingCardProps {
   headline?: ReactNode;
   right?: ReactNode;
   children?: ReactNode;
-  sample?: ReactNode;
+  sample?: { sample_size: number; sample_unit: string } | null;
   era?: ReactNode;
   note?: ReactNode;
   action?: ReactNode;
@@ -157,7 +157,7 @@ export function FindingCard({ eyebrow, headline, right, children, sample, era, n
       {children != null && <div className="px-4 py-4 sm:px-5">{children}</div>}
       {hasFooter && (
         <footer className={cx("flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-hair px-4 py-2 text-xs text-muted sm:px-5", children == null && hasHeader && "mt-4")}>
-          {sample != null && <span className="num text-ink-soft">{sample}</span>}
+          {sample && <span className="num text-ink-soft">{fmtCount(sample.sample_size, sample.sample_unit)}</span>}
           {era != null && <span className="num">{era}</span>}
           {note != null && <span className="min-w-0 flex-1 basis-32">{note}</span>}
           {action != null && <span className="ml-auto font-semibold text-turf-strong">{action}</span>}
@@ -264,22 +264,51 @@ export function Segmented<T extends string | number>({
   onChange,
   options,
   size = "md",
+  ariaLabel,
 }: {
   value: T;
   onChange: (v: T) => void;
   options: { value: T; label: ReactNode }[];
   size?: "sm" | "md";
+  ariaLabel: string;
 }) {
+  const focusIndex = Math.max(0, options.findIndex(option => option.value === value));
   return (
-    <div className="inline-flex max-w-full flex-wrap gap-0.5 rounded-lg border border-hair bg-chalk p-0.5" role="radiogroup">
-      {options.map((o) => (
+    <div className="inline-flex max-w-full flex-wrap gap-0.5 rounded-lg border border-hair bg-chalk p-0.5" role="radiogroup" aria-label={ariaLabel}>
+      {options.map((o, index) => (
         <button
           key={String(o.value)}
+          type="button"
           role="radio"
           aria-checked={o.value === value}
+          tabIndex={index === focusIndex ? 0 : -1}
           onClick={() => onChange(o.value)}
+          onKeyDown={event => {
+            let next: number;
+            switch (event.key) {
+              case "ArrowLeft":
+              case "ArrowUp":
+                next = (index + options.length - 1) % options.length;
+                break;
+              case "ArrowRight":
+              case "ArrowDown":
+                next = (index + 1) % options.length;
+                break;
+              case "Home":
+                next = 0;
+                break;
+              case "End":
+                next = options.length - 1;
+                break;
+              default:
+                return;
+            }
+            event.preventDefault();
+            event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>("button[role=radio]")[next]?.focus();
+            if (options[next].value !== value) onChange(options[next].value);
+          }}
           className={cx(
-            "rounded-md font-semibold transition-colors",
+            "rounded-md font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-turf",
             size === "sm" ? "px-2.5 py-1 text-xs" : "px-3 py-1.5 text-[13px]",
             o.value === value ? "bg-ink text-white shadow-sm" : "text-ink-soft hover:bg-white hover:text-ink",
           )}
@@ -522,7 +551,7 @@ export function TrajectoryBadge({ trajectory, delta }: { trajectory?: string | n
   if (!trajectory) return null;
   const style = Object.hasOwn(TRAJECTORIES, trajectory) ? TRAJECTORIES[trajectory] : TRAJECTORIES.Steady;
   return (
-    <span title={isNum(delta) ? `Change: ${delta > 0 ? "+" : ""}${delta.toFixed(1)}` : undefined}>
+    <span title={isNum(delta) ? `Change: ${fmtSigned(delta)}` : undefined}>
       <Pill tone={style.tone}><span aria-hidden="true">{style.symbol}</span>{trajectory}</Pill>
     </span>
   );
@@ -531,8 +560,8 @@ export function TrajectoryBadge({ trajectory, delta }: { trajectory?: string | n
 const PILL_TONES = {
   turf: "bg-turf-soft text-turf-strong border-turf/20",
   crimson: "bg-crimson-soft text-crimson border-crimson/20",
-  amber: "bg-amber-soft text-amber border-amber/25",
-  slate: "bg-grid text-ink-soft border-hair",
+  amber: "bg-amber-soft text-[#75450c] border-amber/30",
+  slate: "bg-grid text-ink border-hair",
   ink: "bg-ink text-paper border-ink",
   night: "bg-night text-mint border-night",
   outline: "bg-paper text-muted border-hair",
@@ -546,7 +575,7 @@ const PILL_TONES = {
 type PillTone = keyof typeof PILL_TONES;
 
 export function Pill({ children, tone = "slate", className }: { children: ReactNode; tone?: PillTone; className?: string }) {
-  return <span className={cx("inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold", PILL_TONES[tone], className)}>{children}</span>;
+  return <span className={cx("inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] leading-snug font-bold", PILL_TONES[tone], className)}>{children}</span>;
 }
 
 export function Stat({ label, value, sub, accent }: { label: string; value: ReactNode; sub?: ReactNode; accent?: "turf" | "crimson" | "amber" }) {
@@ -570,9 +599,7 @@ export function Delta({ delta, unit = "", digits = 1, goodWhen = "up" }: { delta
   return (
     <span className={cx("num inline-flex items-center gap-0.5 text-xs font-semibold", color)}>
       <Icon size={14} strokeWidth={2.5} />
-      {delta > 0 ? "+" : ""}
-      {delta.toFixed(digits)}
-      {unit}
+      {fmtSigned(delta, digits, unit)}
     </span>
   );
 }
@@ -622,6 +649,7 @@ export function DataTable<T>({
   cohortLabel,
   primaryColumn = columns[0]?.key,
   highlightRow,
+  rowLimit,
 }: {
   rows: T[];
   columns: Column<T>[];
@@ -636,6 +664,7 @@ export function DataTable<T>({
   cohortLabel?: string;
   primaryColumn?: string;
   highlightRow?: (row: T) => boolean;
+  rowLimit?: number;
 }) {
   const { tableDensity, hiddenColumns, setPrefs } = usePrefs();
   const dense = densityOverride ?? tableDensity === "compact";
@@ -656,7 +685,7 @@ export function DataTable<T>({
   const [sortKey, setSortKey] = useState<string | undefined>(initialSort);
   const [dir, setDir] = useState<SortDir>(initialDir);
   const col = columns.find((c) => c.key === sortKey);
-  const sorted = sortRows(rows, col, dir);
+  const sorted = sortRows(rows, col, dir).slice(0, rowLimit);
   const heatByColumn = useMemo(() => {
     const ranks = new Map<string, Map<T, number>>();
     for (const { key, heat, sortValue, minSample } of columns) {

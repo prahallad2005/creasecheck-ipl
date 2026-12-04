@@ -2,25 +2,25 @@ import { useState } from "react";
 import { ArrowLeft, ArrowRight, ChartLine, MapPin, Star, Trophy } from "lucide-react";
 import { Bar, CartesianGrid, ComposedChart, LabelList, Line, ReferenceDot, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { ShareCardButton } from "../components/ShareCardButton";
+import { MatchMvpCard } from "../components/MatchMvpCard";
 import { WinProbWormCard } from "../components/WinProbWormCard";
 import { STAGES, useMeta } from "../components/Filters";
 import { AsyncBlock, C, Card, ChartLegend, DataTable, EmptyState, Field, PageHeader, Pill, SectionTitle, Segmented, Select, SkeletonCard, axisProps, cx, inputCls, tooltipProps, type Column } from "../components/ui";
 import { api } from "../lib/api";
-import { fmtDate, fmtInt, fmtNum } from "../lib/format";
+import { cricketScore, fmtCount, fmtDate, fmtNum } from "../lib/format";
 import { useAsync, useDebounced } from "../lib/hooks";
 import { usePrefs } from "../lib/prefs";
 import { href, replaceRoute, type Route } from "../lib/router";
 import type { ArchiveMatch, ArchiveParams, MatchScorecard, ScoreBatter, ScoreBowler, ScoreInnings } from "../types/api";
 
 function score(r: number | null, w: number | null) {
-  return r === null ? "—" : w == null ? String(r) : `${r}/${w}`;
+  return r === null ? "—" : w == null ? String(r) : cricketScore(r, w);
 }
 function result(m: ArchiveMatch) {
   if (m.is_super_over) return m.winner ? `${m.winner} won the Super Over` : "Super Over";
   if (!m.winner) return m.result_type === "tie" ? "Match tied" : m.result_type === "no result" ? "No result" : "Result unavailable";
   if (m.result_margin == null || !m.result_type) return `${m.winner} won`;
-  const unit = m.result_margin === 1 ? m.result_type.replace(/s$/, "") : m.result_type;
-  return `${m.winner} won by ${m.result_margin} ${unit}`;
+  return `${m.winner} won by ${fmtCount(m.result_margin, m.result_type)}`;
 }
 function Stage({ m }: { m: ArchiveMatch }) {
   return <Pill tone={m.is_playoff ? "amber" : "slate"} className="uppercase tracking-wide">{m.stage}</Pill>;
@@ -58,45 +58,51 @@ async function closeArchive(params: ArchiveParams & { limit: number; offset: num
   };
 }
 
-async function rivalryArchive(params: ArchiveParams & { limit: number; offset: number }, opposition: string, signal: AbortSignal) {
-  const request = { ...params, limit: 100, offset: 0 };
-  const first = await api.matches(request, signal);
-  const remaining = await Promise.all(Array.from({ length: Math.ceil(first.total / request.limit) - 1 }, (_, index) =>
-    api.matches({ ...request, offset: (index + 1) * request.limit }, signal)));
-  const rows = [first, ...remaining].flatMap(page => page.matches).filter(match => [match.team1, match.team2].includes(opposition));
-  return { total: rows.length, offset: params.offset, limit: params.limit, matches: rows.slice(params.offset, params.offset + params.limit) };
-}
-
 function Archive({ route }: { route: Route }) {
   const meta = useMeta();
   const { favoriteTeam } = usePrefs();
   const q = Object.fromEntries(route.query);
   const update = (patch: Record<string, string | number>) => replaceRoute("matches", [], { ...q, offset: 0, ...patch });
   const search = useDebounced(q.search ?? "");
-  const params = { search, team: q.team, ground: q.ground, stage: q.stage, season: q.season ? Number(q.season) : undefined,
+  const opponent = q.opponent ?? q.opposition ?? "";
+  const params = { search, team: q.team, opponent, ground: q.ground, stage: q.stage, season: q.season ? Number(q.season) : undefined,
+    season_from: q.season_from ? Number(q.season_from) : undefined, season_to: q.season_to ? Number(q.season_to) : undefined,
     limit: 18, offset: Math.max(0, Number(q.offset) || 0) };
+  const range = !q.season && (q.season_from || q.season_to)
+    ? q.season_from && q.season_to ? `${q.season_from}–${q.season_to}`
+      : q.season_from ? `Since ${q.season_from}` : `Through ${q.season_to}`
+    : "";
+  const seasonOptions = [...(meta?.seasons ?? [])].sort((a, b) => b - a).map(year => ({ value: String(year), label: String(year) }));
+  if (range) seasonOptions.unshift({ value: range, label: range });
+  const selectSeason = (season: string) => update({ season, season_from: "", season_to: "" });
   const closeOnly = q.close === "1" && !q.stage;
-  const opposition = q.opposition ?? "";
-  const archive = useAsync(signal => closeOnly ? closeArchive(params, opposition, signal)
-    : opposition ? rivalryArchive(params, opposition, signal) : api.matches(params, signal), JSON.stringify({ ...params, closeOnly, opposition }));
+  const archive = useAsync(signal => closeOnly ? closeArchive(params, opponent, signal)
+    : api.matches(params, signal), `match-archive:${JSON.stringify({ ...params, closeOnly })}`);
 
   return <div className="space-y-5">
     <PageHeader eyebrow="Match archive" title="Match scorecards" subtitle="IPL matches from 2008 to 2026, ball by ball." compact />
     <div className="flex flex-wrap gap-2" role="group" aria-label="Quick match filters">
-      {quickFilters.map(({ label, ...filter }) => <button type="button" key={label} onClick={() => update(filter)}
-        aria-pressed={(q.season ?? "") === filter.season && (q.stage ?? "") === filter.stage && (closeOnly ? "1" : "") === filter.close}
+      {quickFilters.map(({ label, ...filter }) => <button type="button" key={label} onClick={() => update({ ...filter, season_from: "", season_to: "" })}
+        aria-pressed={!range && (q.season ?? "") === filter.season && (q.stage ?? "") === filter.stage && (closeOnly ? "1" : "") === filter.close}
         className="rounded-full border border-hair bg-paper px-3 py-1.5 text-xs font-semibold text-ink-soft hover:border-turf aria-pressed:border-turf aria-pressed:bg-turf-soft aria-pressed:text-turf-strong">{label}</button>)}
     </div>
-    <Card><div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-[1.4fr_.7fr_1.1fr_1.15fr_1fr]">
+    <Card><div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-[1.4fr_.7fr_1.1fr_1.1fr_1.15fr_1fr]">
       <Field label="Search"><input type="search" className={inputCls} placeholder="Team, ground, award or date…" value={q.search ?? ""} onChange={e => update({ search: e.target.value })} /></Field>
-      <Field label="Season"><Select value={q.season ?? ""} options={[...(meta?.seasons ?? [])].sort((a, b) => b - a).map(String)} placeholder="All seasons" onChange={season => update({ season })} /></Field>
-      <Field label="Team"><Select value={q.team ?? ""} options={meta?.teams ?? []} placeholder="All teams" onChange={team => update({ team, opposition: "" })} /></Field>
+      <Field label="Season"><Select value={q.season || range} options={seasonOptions} placeholder="All seasons" onChange={season => { if (season !== range || !range) selectSeason(season); }} /></Field>
+      <Field label="Team"><Select value={q.team ?? ""} options={meta?.teams ?? []} placeholder="All teams" onChange={team => update({ team, ...(team === opponent ? { opponent: "", opposition: "" } : {}) })} /></Field>
+      <Field label="Opponent"><Select value={opponent} options={(meta?.teams ?? []).filter(team => team !== q.team)} placeholder="Any opponent" onChange={opponent => update({ opponent, opposition: "" })} /></Field>
       <Field label="Ground"><Select value={q.ground ?? ""} options={meta?.grounds ?? []} placeholder="All grounds" onChange={ground => update({ ground })} /></Field>
       <Field label="Stage"><Select value={q.stage ?? ""} options={STAGES} placeholder="All stages" onChange={stage => update({ stage, close: "" })} /></Field>
-    </div>{opposition && <button type="button" className="cc-action mt-3" onClick={() => update({ opposition: "" })}>vs {opposition} ×</button>}{favoriteTeam && <button className="cc-action mt-3" aria-pressed={q.team === favoriteTeam} onClick={() => update({ team: q.team === favoriteTeam ? "" : favoriteTeam, opposition: "" })}><Star size={13} />My Team · {favoriteTeam}</button>}</Card>
+    </div>
+      <div className="flex flex-wrap gap-2 empty:hidden">
+        {q.team && <button type="button" className="cc-action mt-3" aria-label={"Clear team " + q.team} onClick={() => update({ team: "" })}>{q.team} ×</button>}
+        {opponent && <button type="button" className="cc-action mt-3" aria-label={"Clear opponent " + opponent} onClick={() => update({ opponent: "", opposition: "" })}>vs {opponent} ×</button>}
+        {q.ground && <button type="button" className="cc-action mt-3" aria-label={"Clear ground " + q.ground} onClick={() => update({ ground: "" })}>{q.ground} ×</button>}
+        {favoriteTeam && <button className="cc-action mt-3" aria-pressed={q.team === favoriteTeam} onClick={() => update({ team: q.team === favoriteTeam ? "" : favoriteTeam, opponent: "", opposition: "" })}><Star size={13} />My Team · {favoriteTeam}</button>}
+      </div></Card>
     <AsyncBlock state={archive} skeleton={<SkeletonCard />}>{d => <>
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-        <span className="text-sm text-muted"><strong className="num text-ink">{fmtInt(d.total)}</strong> matches{d.matches.length > 0 && ` · ${d.offset + 1}–${d.offset + d.matches.length}`}</span>
+        <span className="text-sm text-muted"><strong className="num text-ink">{fmtCount(d.total, "matches")}</strong>{d.matches.length > 0 && ` · ${d.offset + 1}–${d.offset + d.matches.length}`}</span>
         <div className="flex gap-2"><button className="cc-action" disabled={archive.loading || d.offset <= 0} onClick={() => update({ offset: Math.max(0, d.offset - d.limit) })}><ArrowLeft size={13} />Previous</button>
         <button className="cc-action" disabled={archive.loading || d.offset + d.limit >= d.total} onClick={() => update({ offset: d.offset + d.limit })}>Next<ArrowRight size={13} /></button></div>
       </div>
@@ -128,11 +134,11 @@ function TeamScores({ m, innings }: { m: ArchiveMatch; innings?: ScoreInnings[] 
 }
 
 function Detail({ id, query }: { id: string; query: URLSearchParams }) {
-  const state = useAsync(s => api.matchScorecard(id, s), id);
+  const state = useAsync(s => api.matchScorecard(id, s), `scorecard:${id}`, true, 30 * 60_000);
   return <div className="space-y-4"><div className="flex flex-wrap items-center justify-between gap-2">
     <a className="cc-action" href={href("matches", [], Object.fromEntries(query))}><ArrowLeft size={14} />Back to archive</a>
     <a className="cc-action" href={href("win-prob", [], { match_id: id })}><ChartLine size={14} />Open Win Probability Replay</a>
-  </div><AsyncBlock state={state} skeleton={<SkeletonCard />}>{data => {
+  </div><AsyncBlock state={{ ...state, data: state.data?.match.match_id === id ? state.data : null }} skeleton={<SkeletonCard />}>{data => {
     const m = data.match;
     return <div className="space-y-5"><Card className="border-t-4 border-t-turf">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
@@ -148,7 +154,9 @@ function Detail({ id, query }: { id: string; query: URLSearchParams }) {
         {m.toss_winner && <span>Toss · {m.toss_winner}{m.toss_decision && ` elected to ${m.toss_decision}`}</span>}
         {m.player_of_match && <Pill tone="amber">Player of the Match · {m.player_of_match}</Pill>}</div>
     </Card>
-      {data.innings.length > 0 ? <><OverStudio data={data} matchId={id} /><InningsCards innings={data.innings} /></> : <EmptyState title="No regulation innings recorded" />}
+      {data.innings.length > 0 && <OverStudio data={data} matchId={id} />}
+      <MatchMvpCard key={id} matchId={id} superOver={data.has_super_over} />
+      {data.innings.length > 0 && <InningsCards innings={data.innings} />}
       {data.has_super_over && <Card><SectionTitle title="Super Over" subtitle={m.result_text} />
         {data.super_over_summary?.map(inn => <div key={inn.innings_num} className="flex justify-between border-t border-hair py-2 text-sm"><strong>{inn.batting_team}</strong><span className="num">{score(inn.runs, inn.wickets)} ({inn.overs} ov)</span></div>)}</Card>}
     </div>;
@@ -167,11 +175,11 @@ function OverStudio({ data, matchId }: { data: MatchScorecard; matchId: string }
   return <section className="space-y-3" aria-label="Over studio">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h2 className="font-editorial text-xl font-semibold">Over studio</h2>
-      <Segmented size="sm" value={mode} onChange={setMode} options={[
+      <Segmented ariaLabel="Match list view" size="sm" value={mode} onChange={setMode} options={[
         { value: "win", label: "Win prob & turning points" }, { value: "worm", label: "Run worm" }, { value: "manhattan", label: "Manhattan" },
       ]} />
     </div>
-    {mode === "win" ? <WinProbWormCard matchId={matchId} compact={false} showWarRoomLinks /> : <Card>
+    {mode === "win" ? <WinProbWormCard matchId={matchId} scorecard={data} compact={false} showWarRoomLinks /> : <Card>
     <p className="mb-3 text-xs text-muted">{worm ? "Cumulative runs by over. Dots mark overs with wickets." : "Runs scored in each over. Wicket counts appear above the bars."}</p>
     <ChartLegend items={data.innings.map((inn, i) => ({ label: inn.batting_team, color: colors[i] }))} />
     <ResponsiveContainer width="100%" height={270}><ComposedChart data={points} margin={{ left: -8, right: 12, top: 22 }}>
@@ -188,14 +196,14 @@ function OverStudio({ data, matchId }: { data: MatchScorecard; matchId: string }
       <h4 className="mb-2 text-sm font-semibold">{phase}</h4>{data.innings.map((inn, i) => {
         const p = inn.phases.find(p => p.phase === phase);
         return <div key={inn.innings_num} className="mt-1 flex items-baseline justify-between gap-2 text-xs"><span style={{ color: colors[i] }}>Inn {inn.innings_num}</span>
-          <span className="num">{p ? `${p.runs}/${p.wickets} · ${fmtNum(p.run_rate, 2)} RPO` : "—"}</span></div>;
+          <span className="num">{p ? `${cricketScore(p.runs, p.wickets)} · ${fmtNum(p.run_rate, 2)} RPO` : "—"}</span></div>;
       })}</div>)}</div>
   </Card>}
   </section>;
 }
 
-function playerName<T extends { player_id: string; full_name: string }>(role: "batting" | "bowling"): Column<T> {
-  return { key: "player", label: role === "batting" ? "Batter" : "Bowler", render: p => <a className="font-semibold text-turf hover:underline" href={href("players", [p.player_id], { role })}>{p.full_name}</a> };
+function playerName<T extends { player_id: string; display_name: string; full_name: string }>(role: "batting" | "bowling"): Column<T> {
+  return { key: "player", label: role === "batting" ? "Batter" : "Bowler", render: p => <a className="font-semibold text-turf hover:underline" href={href("players", [p.player_id], { role })}>{p.display_name || p.full_name}</a> };
 }
 function statColumns<T>(fields: [keyof T & string, string][]): Column<T>[] {
   return fields.map(([key, label]) => ({ key, label, align: "right", render: row => String(row[key] ?? "—") }));
@@ -210,15 +218,15 @@ function InningsCards({ innings }: { innings: ScoreInnings[] }) {
   const [number, setNumber] = useState(innings[0].innings_num);
   const inn = innings.find(i => i.innings_num === number) ?? innings[0];
   const e = inn.extras;
-  return <Card><SectionTitle title="Innings scorecards" right={<Segmented value={number} onChange={setNumber} options={innings.map(i => ({ value: i.innings_num, label: `${i.innings_num === 1 ? "1st" : "2nd"} · ${i.batting_team}` }))} />} />
+  return <Card><SectionTitle title="Innings scorecards" right={<Segmented ariaLabel="Scorecard innings" value={number} onChange={setNumber} options={innings.map(i => ({ value: i.innings_num, label: `${i.innings_num === 1 ? "1st" : "2nd"} · ${i.batting_team}` }))} />} />
     <h3 className="mb-3 font-editorial text-xl">{inn.batting_team} batting</h3>
     <DataTable rows={inn.batting} columns={batting} rowKey={p => p.player_id} />
     <div className="my-3 divide-y divide-hair rounded-lg border border-hair bg-chalk px-3 text-sm">
       <div className="flex items-center justify-between gap-3 py-2"><strong>Extras</strong><span className="num text-right">{e.total} (w {e.wides}, nb {e.noballs}, b {e.byes}, lb {e.legbyes}, p {e.penalty}{e.unclassified ? `, other ${e.unclassified}` : ""})</span></div>
       <div className="flex items-center justify-between gap-3 py-2"><strong>Total</strong><strong className="num">{score(inn.runs, inn.wickets)} · {inn.overs} ov · RR {fmtNum(inn.run_rate, 2)}</strong></div>
     </div>
-    <h4 className="mt-5 font-semibold">Fall of wickets</h4><div className="mt-2 flex gap-2 overflow-x-auto pb-2">
-      {inn.fall_of_wickets.length ? inn.fall_of_wickets.map(w => <span key={w.wicket_num} className="shrink-0 rounded-md border border-hair px-2.5 py-1.5 text-xs">
+    <h4 className="mt-5 font-semibold">Fall of wickets</h4><div className="mt-2 flex min-w-0 flex-wrap gap-2 pb-2">
+      {inn.fall_of_wickets.length ? inn.fall_of_wickets.map(w => <span key={w.wicket_num} className="max-w-full rounded-md border border-hair px-2.5 py-1.5 text-xs">
         <strong className="num">{w.wicket_num}-{w.score}</strong> ({w.batter_name}, {w.over} ov)</span>) : <span className="text-sm text-muted">No wickets fell.</span>}
     </div>
     <h3 className="mb-3 mt-6 font-editorial text-xl">{inn.bowling_team} bowling</h3>
@@ -226,7 +234,7 @@ function InningsCards({ innings }: { innings: ScoreInnings[] }) {
     <h3 className="mb-1 mt-6 font-editorial text-xl">Partnerships</h3>
     <p className="mb-3 text-xs text-muted">The pale segment shows the score at the start of each stand. The dark segment shows the runs added.</p>
     <div className="space-y-3">{inn.partnerships.map(p => <div key={p.wicket_num}>
-      <div className="mb-1 flex items-baseline justify-between gap-3 text-xs"><span><strong>{p.wicket_num}.</strong> {p.batter1_name} &amp; {p.batter2_name}</span><strong className="num shrink-0">{p.runs} ({p.balls} balls)</strong></div>
+      <div className="mb-1 flex items-baseline justify-between gap-3 text-xs"><span><strong>{p.wicket_num}.</strong> {p.batter1_name} &amp; {p.batter2_name}</span><strong className="num shrink-0">{p.runs} ({fmtCount(p.balls, "balls")})</strong></div>
       <div className="flex h-2 overflow-hidden rounded-full bg-chalk ring-1 ring-hair" title={`${p.start_score} to ${p.end_score}`}>
         <span className="bg-turf/25" style={{ width: `${100 * p.start_score / Math.max(1, inn.runs)}%` }} />
         <span className="bg-turf" style={{ width: `${100 * p.runs / Math.max(1, inn.runs)}%` }} />

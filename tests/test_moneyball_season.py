@@ -11,7 +11,7 @@ import pytest
 from models.ball_simulator import _sample_innings
 from models.common import DEFAULT_MODEL_DIR
 from models.ipl_moneyball import IPLMoneyballModel, _aging_deltas, _player_dobs
-from models.season_simulator import SeasonAndImpactSubModel, _draws, _runs_from_ball_tables
+from models.season_simulator import SeasonAndImpactSubModel, _draws, _runs_from_ball_tables, _save_awards, _super_over_probability
 
 MI = "Mumbai Indians"
 CSK = "Chennai Super Kings"
@@ -28,6 +28,8 @@ DHONI = "4a8a2e3b"
 KLAASEN = "235c2bb6"
 GILL = "b4b99816"
 ABHISHEK = "f29185a1"
+LIVINGSTONE = "50c6bc2b"
+SARFARAZ = "f088b960"
 ERA = "impact_sub"
 
 
@@ -36,9 +38,112 @@ def moneyball():
     return IPLMoneyballModel.load()
 
 
+def test_squad_gap_reasons_use_broadcast_names(moneyball):
+    venue = moneyball.get_default_squads()[CSK]["home_venue"]
+    result = moneyball.optimize_squad_gaps(CSK, [], venue, max_overseas_add=4, limit=1000)
+    by_id = {row["player_id"]: row for row in result["recommendations"]}
+    for player_id, name in ((BUMRAH, "Jasprit Bumrah"), (BHUVI, "Bhuvneshwar Kumar"),
+                            ("9d430b40", "Sunil Narine")):
+        row = by_id[player_id]
+        assert row["fit_reason"].startswith((f"{name} adds ", f"{name} offers "))
+        assert row["full_name"] not in row["fit_reason"]
+
+
+def test_2027_acquisition_paths_in_leaderboard_and_roster_candidates(moneyball):
+    squad = moneyball.get_default_squads()[MI]
+    venue = squad["home_venue"]
+    board = moneyball.get_war_leaderboard(limit=1000, min_balls=0)
+    teams = {row["player_id"]: row["retained_2027_team"] for row in board}
+    by_name = {row["display_name"]: row["retained_2027_team"] for row in board}
+    assert by_name["Lungi Ngidi"] == "Delhi Capitals"
+    assert by_name["Bhuvneshwar Kumar"] == RCB
+    assert by_name["Trent Boult"] is None
+    gaps = moneyball.optimize_squad_gaps(MI, [], venue, budget_cr=130, max_overseas_add=4, limit=1000)
+    swaps = moneyball.evaluate_roster(MI, squad["xi_ids"], venue, cap_cr=130, limit=1000)["suggested_swaps"]
+    for rows in (gaps["recommendations"], swaps):
+        assert any(row["retained_2027_team"] is None for row in rows)
+        assert any(row["retained_2027_team"] == RCB for row in rows)
+        assert all(row["retained_2027_team"] == teams[row["player_id"]] for row in rows)
+
+
+def test_csk_constrained_swaps_return_all_available_2027_candidates(moneyball):
+    squad = moneyball.get_default_squads()[CSK]
+    result = moneyball.evaluate_roster(
+        CSK, squad["xi_ids"], squad["home_venue"], limit=1000,
+        replacement={"remove_player_id": "59559bc2", "max_cr": 8, "nationality": "overseas",
+                     "role": "Bowler", "specialty": "death"},
+    )
+    assert result["swap_slot_player_id"] == "59559bc2"
+    swaps = result["suggested_swaps"]
+    assert len(swaps) == 9
+    inactive = {"bbd41817", "c0c411cb", "b0946605"}  # Andre Russell, Naveen-ul-Haq, Alzarri Joseph
+    assert inactive.isdisjoint(row["player_id"] for row in swaps)
+    assert all(row["is_overseas"] and row["recent_fair_cr"] <= 8 and row["primary_role"] in {"Bowler", "All-Rounder"}
+               and (row["in_2027_auction_pool"] or row["retained_2027_team"]) for row in swaps)
+
+
 @pytest.fixture(scope="module")
 def season():
     return SeasonAndImpactSubModel.load()
+
+
+def test_swapped_pacer_is_moved_from_number_three_to_the_tail(season):
+    xi = season.squads[CSK]["batting_order"][:-1].copy()
+    xi.insert(2, BHUVI)
+    squads, _ = season._apply_custom_xi(CSK, xi)
+    order = squads[CSK]["batting_order"]
+    assert set(order) == set(xi)
+    assert order.index(BHUVI) >= 7
+    save = season.init_season_save(overrides={"team": CSK, "custom_xi_ids": xi})
+    assert season._save_squads(save)[CSK]["batting_order"] == order
+    save.pop("batting_order_policy")
+    assert season._save_squads(save)[CSK]["batting_order"] == xi
+
+
+def test_default_franchise_orders_put_specialists_in_the_tail(moneyball, season):
+    defaults = moneyball.get_default_squads()
+    assert len(defaults) == len(season.squads) == 10
+    specialists = set()
+    for team, squad in defaults.items():
+        xi = squad["key_xi"]
+        order = squad["batting_order"]
+        assert order == squad["xi_ids"] == season.squads[team]["batting_order"]
+        assert order == [player["player_id"] for player in xi] == season._sort_batting_order(order)
+        assert set(order).isdisjoint(squad["reserves"])
+        for slot, player in enumerate(xi, start=1):
+            if player["role"] == "Bowler":
+                assert slot >= 8
+                specialists.add(player["full_name"])
+    assert {"Mohammed Siraj", "Josh Hazlewood", "Mukesh Choudhary", "Nathan Ellis",
+            "Jasprit Bumrah", "Arshdeep Singh"} <= specialists
+
+
+def test_seeded_season_tail_and_mvp_realism(season):
+    state = season.advance_season_save(season.init_season_save(3172151573, squad_season="2027"), 74)
+    totals = {player["player_id"]: player for player in state["player_totals"].values()}
+    for squad in season.squads.values():
+        for row in squad["key_xi"][8:]:
+            player = totals.get(row["player_id"])
+            if row["role"] == "Bowler" and player is not None:
+                assert player["runs"] < 180 or player["runs"] < 1.5 * player["balls_faced"]
+    roles = {totals[row["player_id"]]["role"] for row in state["awards"]["mvp"][:5]}
+    assert "Bowler" in roles and roles & {"Batter", "All-Rounder"}
+
+
+def test_mvp_accounts_for_economy_and_labels_average_match_rating():
+    common = {
+        "full_name": "", "team": MI, "role": "Bowler", "matches": 14, "rating_sum": 77,
+        "is_overseas": False, "can_bowl": True, "is_keeper": False, "batting_innings": 0,
+        "runs": 0, "bowling_innings": 14, "balls_bowled": 300, "best_wickets": 4, "best_runs": 30,
+    }
+    expensive = common | {"player_id": "expensive", "runs_conceded": 546, "wickets": 28, "total_wpa": 3.5}
+    economical = common | {"player_id": "economical", "runs_conceded": 400, "wickets": 21, "total_wpa": 3.0}
+    awards = _save_awards({"expensive": expensive, "economical": economical})
+    assert awards["purple_cap"][0]["player_id"] == "expensive"
+    assert awards["purple_cap"][0]["economy"] == pytest.approx(10.92)
+    assert awards["purple_cap"][0]["bowling_avg"] == 546 / 28
+    assert awards["mvp"][0]["player_id"] == "economical"
+    assert awards["mvp"][0]["avg_match_rating"] == 5.5
 
 
 def test_war_artifact_schema_calibration_and_auction_values(moneyball):
@@ -224,14 +329,17 @@ def test_squad_defaults_and_auction_constraints(moneyball):
     mi = squads[MI]
     assert mi["home_venue"] == "Wankhede Stadium, Mumbai"
     assert BUMRAH in mi["xi_ids"]
-    assert players.loc[mi["xi_ids"], "is_overseas"].sum() == 4
-    result = moneyball.optimize_squad_gaps(MI, mi["xi_ids"], mi["home_venue"], budget_cr=7,
+    rutherford, naman = "d014d5ac", "fffa744b"
+    assert rutherford in mi["reserves"] and naman in mi["xi_ids"]
+    cap_xi = [rutherford if pid == naman else pid for pid in mi["xi_ids"]]
+    assert players.loc[cap_xi, "is_overseas"].sum() == 4
+    result = moneyball.optimize_squad_gaps(MI, cap_xi, mi["home_venue"], budget_cr=7,
                                           role_filter="Bowler", limit=12)
     assert len(result["detected_gaps"]) == 3
     assert result["overseas_slots_available"] == 0
     assert len(result["recommendations"]) == 12
     for player in result["recommendations"]:
-        assert player["player_id"] not in mi["xi_ids"]
+        assert player["player_id"] not in cap_xi
         assert player["is_overseas"] is False
         assert player["primary_role"] == "Bowler"
         assert .30 <= player["fair_auction_cr"] <= 7
@@ -252,6 +360,8 @@ def test_squad_defaults_and_auction_constraints(moneyball):
 def test_csk_keeper_swap_preserves_xi_validity(moneyball, impact_sub_id):
     squad = moneyball.get_default_squads()[CSK]
     xi, venue = squad["xi_ids"], squad["home_venue"]
+    if impact_sub_id is not None:
+        xi = [SARFARAZ if pid == LIVINGSTONE else pid for pid in xi]
     result = moneyball.evaluate_roster(CSK, xi, venue, swap_slot_player_id=SAMSON, impact_sub_id=impact_sub_id)
     assert [player["player_id"] for player in result["xi_players"] if player["is_keeper"]] == [SAMSON]
     assert result["validity"]["has_keeper"] and result["validity"]["has_20_overs"]
@@ -267,10 +377,10 @@ def test_csk_keeper_swap_preserves_xi_validity(moneyball, impact_sub_id):
 
 def test_roster_swaps_preserve_bowling_coverage_and_prioritize_repairs(moneyball):
     squad = moneyball.get_default_squads()[CSK]
-    xi, venue = squad["xi_ids"], squad["home_venue"]
-    slot, first_bowler, second_bowler, third_bowler = squad["bowling_options"][:4]
-    batters = {first_bowler: KOHLI, second_bowler: GILL}
-    five_bowlers = [batters.get(player_id, player_id) for player_id in xi]
+    xi = [SARFARAZ if pid == LIVINGSTONE else pid for pid in squad["xi_ids"]]
+    venue = squad["home_venue"]
+    slot, first_bowler, second_bowler = [pid for pid in squad["bowling_options"] if pid != LIVINGSTONE][:3]
+    five_bowlers = [KOHLI if player_id == first_bowler else player_id for player_id in xi]
     valid = moneyball.evaluate_roster(CSK, five_bowlers, venue, swap_slot_player_id=slot)
     assert valid["validity"]["bowling_options_count"] == 5
     assert valid["suggested_swaps"]
@@ -280,7 +390,7 @@ def test_roster_swaps_preserve_bowling_coverage_and_prioritize_repairs(moneyball
         assert swapped["validity"]["has_20_overs"]
 
     for original_xi, outgoing, flag in (
-        (five_bowlers, third_bowler, "has_20_overs"),
+        (five_bowlers, second_bowler, "has_20_overs"),
         (xi, SAMSON, "has_keeper"),
     ):
         invalid_xi = [SURYAVANSHI if player_id == outgoing else player_id for player_id in original_xi]
@@ -290,6 +400,21 @@ def test_roster_swaps_preserve_bowling_coverage_and_prioritize_repairs(moneyball
         repaired_xi = [top_replacement if player_id == SURYAVANSHI else player_id for player_id in invalid_xi]
         repaired = moneyball.evaluate_roster(CSK, repaired_xi, venue)
         assert repaired["validity"][flag]
+
+
+def test_roster_upgrade_explains_boult_as_a_bowler_and_preserves_starting_overs(moneyball):
+    squad = moneyball.get_default_squads()[CSK]
+    bowlers = [pid for pid in squad["bowling_options"] if pid != LIVINGSTONE]
+    slot, other_bowler = bowlers[:2]
+    xi = [SARFARAZ if pid == LIVINGSTONE else KOHLI if pid == other_bowler else pid for pid in squad["xi_ids"]]
+    result = moneyball.evaluate_roster(CSK, xi, squad["home_venue"], swap_slot_player_id=slot,
+                                      impact_sub_id=BHUVI, limit=1000)
+    swaps = {row["display_name"]: row for row in result["suggested_swaps"]}
+    assert "Travis Head" not in swaps
+    assert swaps["Trent Boult"]["fit_reason"] in {
+        "Improves powerplay bowling at this venue.", "Improves middle-overs spin control at this venue.",
+        "Improves death bowling at this venue.", "Adds pace coverage.", "Adds death bowler coverage.",
+    }
 
 
 def test_historical_impact_player_audit(season):
@@ -343,17 +468,38 @@ def test_live_impact_candidates_ranked_and_fast(season):
         assert row["wp_gain_vs_no_sub"] == pytest.approx(row["expected_win_prob"] - baseline, abs=2e-6)
         assert row["projected_impact_runs_or_wkts"] >= 0
         assert row["tactical_rationale"].endswith(".")
-    again = season.recommend_impact_sub(batters, bowlers, candidates, "auto", venue, 2, 12.3, 114, 4, 204)
+    mixed = ["ipl2027:jack-edwards", "unknown-player", *candidates]
+    again = season.recommend_impact_sub(batters, bowlers, mixed, "auto", venue, 2, 12.3, 114, 4, 204)
     assert again["recommendations"] == result["recommendations"]
 
     first = season.recommend_impact_sub(batters, bowlers, batting, "batting", venue, 1, 13.3, 117, 4)
     assert 0 < first["no_sub_win_prob"] < 1
-    assert {r["replaced_player_id"] for r in first["recommendations"]} == {batters[-1]}
+    outgoing = {r["replaced_player_id"] for r in first["recommendations"]}
+    assert len(outgoing) == 1 and outgoing <= set(batters[6:])
     tied = season.recommend_impact_sub(batters, bowlers, candidates, "auto", venue, 2, 20, 203, 4, 204)
     assert tied["no_sub_win_prob"] == .5
     assert tied["recommendations"] == []
     with pytest.raises(ValueError, match="live state"):
         season.recommend_impact_sub(batters, bowlers, batting, "batting", venue, 2, 19.6, 180, 4, 190)
+
+
+@pytest.mark.parametrize("abandoned", [False, True])
+def test_league_projection_awards_one_point_only_for_weather(season, monkeypatch, abandoned):
+    monkeypatch.setattr(season, "no_result_rate", float(abandoned))
+    pairs = {key: np.broadcast_to([175, 175, 120, 120], pair.shape)
+             for key, pair in season.pairs[ERA].items()}
+    standings, _, _ = season._season_results(season.squads, pairs, n_seasons=100, seed=42)
+    assert sum(row["avg_wins"] for row in standings) == pytest.approx(0 if abandoned else 70)
+    for row in standings:
+        assert row["avg_points"] == pytest.approx(14 if abandoned else 2 * row["avg_wins"])
+        assert row["avg_nrr"] == pytest.approx(0)
+
+
+def test_super_over_favors_the_stronger_xi_without_making_the_result_certain():
+    stronger = _super_over_probability(10, 6)
+    assert _super_over_probability(6, 6) == 0.5
+    assert 0.5 < stronger < 0.6
+    assert _super_over_probability(6, 10) == pytest.approx(1 - stronger)
 
 
 def test_full_season_invariants_and_runtime(season):
@@ -382,7 +528,7 @@ def test_bumrah_injury_changes_only_mumbais_match_distributions(season, monkeypa
         return replay(keys, squads, era)
 
     monkeypatch.setattr(season, "_pair_samples", record)
-    result = season.simulate_season(n_seasons=300, overrides={"team": MI, "remove_player_id": BUMRAH})
+    result = season.simulate_season(n_seasons=300, squad_season="2027", overrides={"team": MI, "remove_player_id": BUMRAH})
     mumbai_index = season.teams.index(MI)
     assert computed and all(mumbai_index in key[:2] for key in computed)
     deltas = {row["team"]: row for row in result["baseline_comparison"]}
@@ -394,12 +540,97 @@ def test_bumrah_injury_changes_only_mumbais_match_distributions(season, monkeypa
     assert BUMRAH not in ids
     assert result["overrides_applied"]["replacement_player_id"] in ids
     assert result["overrides_applied"]["replacement_from_reserves"]
+    assert result["overrides_applied"]["removed_player_name"] == "Jasprit Bumrah"
+    replacement = next(row for row in injured_xi if row["player_id"] == result["overrides_applied"]["replacement_player_id"])
+    assert result["overrides_applied"]["replacement_player_name"] == replacement["full_name"]
     assert BUMRAH in season.squads[MI]["xi_ids"]
     calls = len(computed)
-    explicit = season.simulate_season(n_seasons=300, overrides={
+    explicit = season.simulate_season(n_seasons=300, squad_season="2027", overrides={
         "team": MI, "remove_player_id": BUMRAH,
         "replacement_player_id": result["overrides_applied"]["replacement_player_id"],
     })
     assert explicit["baseline_comparison"] == result["baseline_comparison"]
     assert not explicit["overrides_applied"]["replacement_from_reserves"]
     assert len(computed) == calls
+
+
+def test_custom_xi_transfer_rebuilds_the_donor_and_affected_pairs(season, monkeypatch):
+    custom = [*season.squads[CSK]["batting_order"][:-1], BUMRAH]
+    overrides = {"team": CSK, "custom_xi_ids": custom}
+    squads, applied = season._apply_override(overrides)
+    retired = season.squads[MI]
+    donor = squads[MI]
+    assert squads[CSK]["batting_order"].index(BUMRAH) >= 7
+    promoted = set(donor["batting_order"]) - set(retired["batting_order"])
+    assert len(promoted) == 1 and promoted <= set(retired["reserves"])
+    assert promoted.isdisjoint(donor["reserves"])
+    assert BUMRAH in squads[CSK]["bowling_options"] and BUMRAH not in donor["bowling_options"]
+    assert len(set(pid for squad in squads.values() for pid in squad["batting_order"])) == 110
+    assert sum(season.player_rows[pid]["is_overseas"] for pid in donor["batting_order"]) <= 4
+    assert len(donor["bowling_options"]) >= 5
+    assert all(season.player_rows[pid]["recent_bowling_balls"] >= 24 for pid in donor["bowling_options"])
+    save = season.init_season_save(overrides=overrides)
+    assert save["overrides_applied"] == applied
+    assert season._save_squads(save)[MI] == donor
+
+    computed = {}
+
+    def record(keys, reranked, era):
+        computed.update({key: season.pairs[era][key] for key in keys})
+        assert list(reranked[MI]["batting_order"]) == donor["batting_order"]
+        assert list(reranked[CSK]["batting_order"]) == squads[CSK]["batting_order"]
+        return computed
+
+    monkeypatch.setattr(season, "_pair_samples", record)
+    result = season.simulate_season(n_seasons=100, overrides=overrides)
+    mi, csk = (season.teams.index(team) for team in (MI, CSK))
+    assert any(mi in key[:2] and csk not in key[:2] for key in computed)
+    assert any(csk in key[:2] and mi not in key[:2] for key in computed)
+    assert all(mi in key[:2] or csk in key[:2] for key in computed)
+    assert result["league_matches"] + result["playoff_matches"] == 74
+    assert BUMRAH in season.squads[MI]["batting_order"]
+
+
+def test_bundles_exclude_unavailable_players_and_specialties_and_fit_reasons_match_stats(moneyball):
+    w = moneyball.war
+    # 1. No retired or out-of-pool players in any Style Twins aggregate bundle (standard or domestic-only).
+    for idx, is_target in enumerate(moneyball._scouting["target_pool"]):
+        if not is_target:
+            continue
+        pid = moneyball._scouting["players"][idx]["player_id"]
+        for domestic_only in (False, True):
+            res = moneyball.get_statistical_twins(pid, domestic_only=domestic_only)
+            for bundle in res.get("aggregate_bundles", []):
+                for member in bundle["players"]:
+                    assert not member["is_retired_2027"]
+                    assert member["retained_2027_team"] is not None or member["in_2027_auction_pool"]
+
+    # 2. Left-arm orthodox bowlers are Spin (not Finisher / Middle Order) and Finishers need >= 30 death balls.
+    bowlers = w[w.primary_role == "Bowler"]
+    assert set(bowlers["specialty"]).issubset({"Spin", "Pace", "Death Bowler", "Bowler"})
+    assert (w.loc[w.specialty == "Finisher", "death_bat_balls"] >= 30).all()
+    by_name = w.set_index("display_name")["specialty"]
+    for spinner in ("Mitchell Santner", "Sai Kishore", "Akeal Hosein", "Anukul Roy"):
+        assert by_name[spinner] == "Spin"
+
+    # 3. Roster upgrade fit_reason reflects the candidate's actual phase strengths, not just the team's gap.
+    squads = moneyball.get_default_squads()
+    mi = squads[MI]
+    mi_swaps = {}
+    for slot in mi["xi_ids"]:
+        for row in moneyball.evaluate_roster(MI, mi["xi_ids"], mi["home_venue"],
+                                             swap_slot_player_id=slot, limit=1000)["suggested_swaps"]:
+            mi_swaps.setdefault(row["display_name"], set()).add(row["fit_reason"])
+    assert all("powerplay" not in r.lower() for r in mi_swaps["Heinrich Klaasen"])
+    for spinner in ("Sai Kishore", "Akeal Hosein", "Anukul Roy"):
+        assert all("finisher" not in r.lower() for r in mi_swaps.get(spinner, set()))
+    for team in (CSK, "Gujarat Titans"):
+        sq = squads[team]
+        kohli_reasons = {
+            row["fit_reason"]
+            for slot in sq["xi_ids"]
+            for row in moneyball.evaluate_roster(team, sq["xi_ids"], sq["home_venue"],
+                                                 swap_slot_player_id=slot, limit=1000)["suggested_swaps"]
+            if row["display_name"] == "Virat Kohli"
+        }
+        assert kohli_reasons and all("death-overs" not in r.lower() for r in kohli_reasons)

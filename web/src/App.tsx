@@ -1,5 +1,5 @@
 import { PreferencesProvider } from "./lib/prefs";
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useEffect } from "react";
 import { SkeletonCard } from "./components/ui";
 import { Footer, TopBar } from "./components/TopBar";
 import { useRoute } from "./lib/router";
@@ -17,11 +17,20 @@ const WarRoomPage = lazy(() => import("./pages/WarRoomPage"));
 const MatchupPage = lazy(() => import("./pages/MatchupPage"));
 const GroundsPage = lazy(() => import("./pages/GroundsPage"));
 const WinProbPage = lazy(() => import("./pages/WinProbPage"));
-const SimulatorPage = lazy(() => import("./pages/SimulatorPage"));
+let simulatorModule: typeof import("./pages/SimulatorPage") | undefined;
+const loadSimulator = () => import("./pages/SimulatorPage").then(module => {
+  simulatorModule = module;
+  return module;
+});
+const LazySimulatorPage = lazy(loadSimulator);
 const MoneyballPage = lazy(() => import("./pages/MoneyballPage"));
 
 export default function App() {
   const route = useRoute();
+  const SimulatorPage = simulatorModule?.default ?? LazySimulatorPage;
+  useEffect(() => {
+    if (route.tab !== "simulator" && !simulatorModule) void loadSimulator().catch(() => undefined);
+  }, [route.tab]);
   return (
     <PreferencesProvider><div className="min-h-screen">
       <TopBar tab={route.tab} />
@@ -38,8 +47,7 @@ export default function App() {
           {route.tab === "teams" && <TeamsPage route={route} />}
           {route.tab === "impact" && <ImpactPage route={route} />}
           {route.tab === "war-room" && <WarRoomPage route={route} />}
-          {/* Keyed by query so a deep link from a player profile re-seeds the lab's pickers. */}
-          {route.tab === "matchup" && <MatchupPage key={route.query.toString()} route={route} />}
+          {route.tab === "matchup" && <MatchupPage route={route} />}
           {route.tab === "grounds" && <GroundsPage route={route} />}
           {route.tab === "win-prob" && <WinProbPage route={route} />}
           {/* Keyed by query so a deep link (e.g. "Optimize Entry Point" on a profile) re-seeds the lab. */}

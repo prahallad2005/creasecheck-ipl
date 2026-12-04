@@ -5,32 +5,41 @@ export function isNum(v: unknown): v is number {
 }
 
 export function fmtInt(v: number | null | undefined): string {
-  return isNum(v) ? Math.round(v).toLocaleString("en-IN") : DASH;
+  if (!isNum(v)) return DASH;
+  const rounded = Math.round(v);
+  return (rounded === 0 ? 0 : rounded).toLocaleString("en-IN");
+}
+
+export function fmtCount(count: number, plural: string): string {
+  const unit = count !== 1 || plural === "innings" ? plural : plural === "matches" ? "match" : plural.replace(/s$/, "");
+  return `${fmtInt(count)} ${unit}`;
 }
 
 export function fmtNum(v: number | null | undefined, digits = 1): string {
-  return isNum(v) ? v.toFixed(digits) : DASH;
+  if (!isNum(v)) return DASH;
+  const fixed = v.toFixed(digits);
+  return Number(fixed) === 0 ? fixed.replace(/^-/, "") : fixed;
 }
 
 export function fmtPct(v: number | null | undefined, digits = 1): string {
-  return isNum(v) ? `${v.toFixed(digits)}%` : DASH;
+  return isNum(v) ? `${fmtNum(v, digits)}%` : DASH;
 }
 
 /** For probabilities stored as 0..1. */
 export function fmtProb(v: number | null | undefined, digits = 1): string {
-  return isNum(v) ? `${(v * 100).toFixed(digits)}%` : DASH;
+  return isNum(v) ? fmtPct(v * 100, digits) : DASH;
 }
 
 export function fmtSigned(v: number | null | undefined, digits = 1, unit = ""): string {
   if (!isNum(v)) return DASH;
-  const s = v.toFixed(digits);
-  return `${v > 0 ? "+" : ""}${s}${unit}`;
+  const fixed = fmtNum(v, digits);
+  return `${Number(fixed) > 0 ? "+" : ""}${fixed}${unit}`;
 }
 
 export function fmtP(v: number | null | undefined): string {
   if (!isNum(v)) return DASH;
   if (v < 0.001) return "< 0.001";
-  return v.toFixed(3);
+  return fmtNum(v, 3);
 }
 
 export function fmtDate(v: string | null | undefined): string {
@@ -54,4 +63,14 @@ export function ballsToOvers(balls: number | null | undefined): string {
 
 export function sumBy<T>(rows: T[], f: (r: T) => number | null | undefined): number {
   return rows.reduce((acc, r) => acc + (f(r) ?? 0), 0);
+}
+
+export function cricketScore(runs: number, wickets: number): string {
+  return wickets === 10 ? runs + " all out" : runs + "/" + wickets;
+}
+
+export function formatInningsScore(score: string): string;
+export function formatInningsScore(score: string | null | undefined): string | null | undefined;
+export function formatInningsScore(score: string | null | undefined) {
+  return score?.replace(/^(\d+)\/10\b/, "$1 all out") ?? score;
 }

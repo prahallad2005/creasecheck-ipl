@@ -85,7 +85,7 @@ export function BowlerAnalyticsCard({ playerId }: { playerId: string }) {
             <ComposedChart data={spell} margin={{ top: 8, right: 12, bottom: 4, left: -12 }}>
               <CartesianGrid vertical={false} stroke={C.grid} />
               <XAxis dataKey="label" {...axisProps} />
-              <YAxis domain={["dataMin - 1", "dataMax + 1"]} tickFormatter={(v: number) => v.toFixed(0)} {...axisProps} />
+              <YAxis domain={["dataMin - 1", "dataMax + 1"]} tickFormatter={(v: number) => fmtNum(v, 0)} {...axisProps} />
               <Tooltip
                 {...tooltipProps}
                 labelFormatter={(_, pl) => {

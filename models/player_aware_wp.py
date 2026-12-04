@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from models.player_names import display_name
+
 import json
 from pathlib import Path
 from time import perf_counter
@@ -16,8 +18,8 @@ from sklearn.metrics import brier_score_loss, roc_auc_score
 from threadpoolctl import threadpool_limits
 
 from models.common import (
-    DEFAULT_DB, DEFAULT_MODEL_DIR, TRAIN_LAST_SEASON, clean_match_ids, load_deliveries,
-    overs_to_balls, player_lookup,
+    DEFAULT_DB, DEFAULT_MODEL_DIR, TRAIN_LAST_SEASON, clean_match_ids, connect, load_deliveries,
+    overs_to_balls, phase_for_over, player_lookup,
 )
 from models.impact_model import _wickets_bucket
 from models.win_probability import WinProbabilityModel
@@ -27,6 +29,7 @@ PRIOR_BALLS = 180
 SKILL_LIMIT = 0.35
 WICKET_VALUE = 10.0
 MIN_SKILL_COEF = 0.05
+NEXT_OVER_WEIGHT = 0.75  # The over's actual runs and wickets still vary around the rating.
 SKILL_FEATURES = ("crease_batting_skill", "remaining_batting_depth", "remaining_bowling_strength")
 
 
@@ -76,6 +79,21 @@ def _skill_history(d: pd.DataFrame) -> tuple[dict, dict]:
         totals = daily.groupby("player_id")[["residual", "balls"]].sum()
         latest[role] = (totals.residual / (totals.balls + PRIOR_BALLS)).clip(-SKILL_LIMIT, SKILL_LIMIT).to_dict()
     return history, latest
+
+
+def _phase_bowling_skills(d: pd.DataFrame, ratings: dict) -> dict:
+    """Runs saved per ball, including wickets, with sparse splits shrunk to career skill."""
+    keys = ["season", "innings", "phase"]
+    outcomes = d[[*keys, "bowler_id"]].assign(balls=d.is_legal_ball.astype(int),
+                                             cost=d.runs_conceded - WICKET_VALUE * d.is_bowler_wicket)
+    league = outcomes.groupby(keys, observed=True)[["cost", "balls"]].sum()
+    par = (league.cost / league.balls.clip(lower=1)).rename("par")
+    outcomes = outcomes.join(par, on=keys)
+    outcomes["saved"] = outcomes.par * outcomes.balls - outcomes.cost
+    totals = outcomes.groupby(["bowler_id", "phase"], observed=True)[["saved", "balls"]].sum()
+    return {(pid, phase): float(np.clip((row.saved + PRIOR_BALLS * ratings.get(pid, 0.0)) /
+                                        (row.balls + PRIOR_BALLS), -SKILL_LIMIT, SKILL_LIMIT))
+            for (pid, phase), row in totals.iterrows()}
 
 
 def _match_lineups(db_path: str | Path) -> dict:
@@ -216,6 +234,7 @@ class PlayerAwareWinProbModel:
     def train(self, db_path: str | Path = DEFAULT_DB, out_dir: str | Path = DEFAULT_MODEL_DIR) -> dict:
         d = load_deliveries(db_path)
         history, self.skills = _skill_history(d)
+        self.skills["bowl_phase"] = _phase_bowling_skills(d, self.skills["bowl"])
         self.players = player_lookup(db_path)
         lineups = _match_lineups(db_path)
         skills = _state_skills(d, history, lineups)
@@ -283,12 +302,19 @@ class PlayerAwareWinProbModel:
                                                         encoding="utf-8")
 
     @classmethod
-    def load(cls, model_dir: str | Path = DEFAULT_MODEL_DIR) -> PlayerAwareWinProbModel:
+    def load(cls, model_dir: str | Path = DEFAULT_MODEL_DIR, db_path: str | Path = DEFAULT_DB) -> PlayerAwareWinProbModel:
         path = Path(model_dir)
         model = cls()
         payload = joblib.load(path / "player_aware_wp.joblib")
         model.context, model.skills = payload["context"], payload["skills"]
         model.players, model.coefs = payload["players"], payload["coefs"]
+        if "bowl_phase" not in model.skills and Path(db_path).is_file():
+            with connect(db_path) as db:
+                deliveries = db.execute("""
+                    SELECT season, innings, phase, bowler_id, is_legal_ball, runs_conceded, is_bowler_wicket
+                    FROM deliveries WHERE innings IN (1, 2) AND NOT is_super_over
+                """).df()
+            model.skills["bowl_phase"] = _phase_bowling_skills(deliveries, model.skills["bowl"])
         model.metrics = json.loads((path / "player_aware_wp_metrics.json").read_text(encoding="utf-8"))
         return model
 
@@ -296,8 +322,9 @@ class PlayerAwareWinProbModel:
         self, innings: int, over: float, runs: int, wickets: int, venue_canonical: str,
         target: int | None = None, striker_id: str | None = None, non_striker_id: str | None = None,
         remaining_batter_ids: list[str] | None = None, remaining_bowler_ids: list[str] | None = None,
+        bowler_overs_left: dict[str, int] | None = None, next_bowler_id: str | None = None,
     ) -> dict:
-        """Use equal quotas for supplied eligible bowlers when their overs used are unavailable."""
+        """Adjust for the remaining attack and price the selected bowler for the imminent over."""
         state = self.context.predict_state(innings, over, runs, wickets, venue_canonical, target)
         base = state["batting_win_prob"]
         bat, bowl = self.skills["bat"], self.skills["bowl"]
@@ -307,18 +334,46 @@ class PlayerAwareWinProbModel:
                 return None
             info = self.players.get(pid, {})
             return {"player_id": pid, "full_name": info.get("full_name") or pid,
+                    "display_name": display_name(pid, info.get("full_name"), info.get("name")),
                     f"{role}_skill": scores.get(pid, 0.0)}
 
         batting = []
         if remaining_batter_ids is not None:
             batting = list(dict.fromkeys(pid for pid in [*remaining_batter_ids, striker_id, non_striker_id]
                                          if pid is not None))
-        attack = [person(pid, "bowl", bowl) for pid in dict.fromkeys(remaining_bowler_ids or []) if pid is not None]
+        bowling = dict.fromkeys(pid for pid in remaining_bowler_ids or [] if pid is not None)
+        if bowler_overs_left is not None:
+            bowling = {pid: quota for pid, quota in bowler_overs_left.items() if quota > 0}
+        if next_bowler_id in bowling:
+            bowling = {next_bowler_id: bowling[next_bowler_id], **bowling}
+        attack = [person(pid, "bowl", bowl) for pid in bowling]
         crease = 0.6 * bat.get(striker_id, 0.0) + 0.4 * bat.get(non_striker_id, 0.0)
-        depth = sum(bat.get(pid, 0.0) for pid in batting) / len(batting) if batting and wickets < 10 else 0.0
-        strength = sum(p["bowl_skill"] for p in attack) / len(attack) if attack else 0.0
-        remaining = 120 - overs_to_balls(over)
+        # As in training, depth describes the complete surviving batting side.
+        # The crease feature already weights the two active players separately.
+        depth = float(np.mean([bat.get(pid, 0.0) for pid in batting])) if batting and wickets < 10 else 0.0
+        bowled = overs_to_balls(over)
+        remaining = 120 - bowled
+        bowling_weights = [quota or 1 for quota in bowling.values()]
+        coverage = (remaining + 5) // 6 if bowler_overs_left is not None else 0
+        strength = sum(p["bowl_skill"] * weight for p, weight in zip(attack, bowling_weights)) / max(sum(bowling_weights), coverage, 1)
         shift = _design(np.array([crease, depth, strength]), remaining, wickets, innings) @ self.coefs[innings]
+        if next_bowler_id is not None and remaining > 0 and wickets < 10 and 0 < base < 1:
+            phase = phase_for_over(bowled // 6)
+            ratings = self.skills.get("bowl_phase", {})
+            next_skill = ratings.get((next_bowler_id, phase), bowl.get(next_bowler_id, 0.0))
+            # Replace the attack-average expectation for the balls left in this over.
+            # The win model's score sensitivity reflects the leverage of the live state.
+            runs_saved = (next_skill - strength) * (6 - bowled % 6)
+            live_target = state.get("target", target)
+            score = max(0, runs - runs_saved)
+            if live_target is not None and innings == 2:
+                score = min(score, live_target - 1)
+            ep, vp, vc = self.context._live_venue(venue_canonical)
+            actual, projected = self.context.batting_win_prob(
+                innings, [remaining, remaining], [runs, score], wickets, ep, vp, vc, live_target,
+            )
+            before, after = logit(np.clip([actual, projected], 0.002, 0.998))
+            shift += NEXT_OVER_WEIGHT * (after - before)
         prob = round(float(_adjust(np.asarray(base), shift, remaining > 0)), 4)
         if innings == 1 and prob < base:
             all_out = self.context.predict_state(1, over, runs, 10, venue_canonical)["batting_win_prob"]

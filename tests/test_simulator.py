@@ -104,6 +104,22 @@ def test_ball_probs_are_positive_and_change_with_context(model):
     assert np.diff(cdf[6, 0, 1, 1], prepend=0) == pytest.approx(list(predictions[1].values()), abs=1e-7)
 
 
+def test_sparse_tail_batter_uses_lower_scoring_prior_in_both_prediction_paths(model):
+    simulator, _ = model
+    hazlewood, kohli = "03806cf8", "ba607b88"
+    cdf, *_ = simulator._simulation_tables([hazlewood, kohli], [None], ["Right-arm Pace"], [0] * 20, None, 2)
+    rates = [simulator.predict_ball_probs(pid, phase="Death", innings=2, wickets_down=8)
+             for pid in (hazlewood, kohli)]
+    for slot, probs in enumerate(rates):
+        assert np.diff(cdf[16, slot, 0, 3], prepend=0) == pytest.approx(list(probs.values()), abs=1e-7)
+    tail, batter = rates
+    strike_rate = 100 * sum(int(outcome) * p for outcome, p in tail.items() if outcome != "W")
+    assert 95 <= strike_rate <= 112
+    assert tail["0"] > batter["0"]
+    assert tail["W"] > batter["W"]
+    assert tail["4"] + tail["6"] < batter["4"] + batter["6"]
+
+
 def test_pacing_artifact_and_kimber_stats(model):
     simulator, directory = model
     pacing = pd.read_parquet(directory / "batter_pacing.parquet").set_index("name")

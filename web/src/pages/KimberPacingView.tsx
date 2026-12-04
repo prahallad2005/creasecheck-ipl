@@ -1,3 +1,4 @@
+import { ScatterCallouts, spotlightPoints } from "../components/ScatterCallouts";
 import { useMemo, useState } from "react";
 import { CartesianGrid, Cell, ReferenceLine, ResponsiveContainer, Scatter, ScatterChart, Tooltip, XAxis, YAxis, ZAxis } from "recharts";
 import { Gauge } from "lucide-react";
@@ -20,14 +21,21 @@ const SORTS: { value: PacingSort; label: string }[] = [
 ];
 
 const MIN_BALLS = [100, 250, 500, 1000, 1500].map((n) => ({ value: String(n), label: `${n}+ balls` }));
+const SPOTLIGHT_BATTERS = [
+  "virat kohli", "vaibhav suryavanshi", "ms dhoni", "jos buttler", "suryakumar yadav", "ab de villiers", "chris gayle", "andre russell",
+];
+const DOT_AREA: [number, number] = [28, 220];
 
 export default function KimberPacingView() {
   const [quadrant, setQuadrant] = useState<KimberQuadrant | null>(null);
   const [sort, setSort] = useState<PacingSort>("true_sr_delta");
   const [minBalls, setMinBalls] = useState("250");
+  const [showAll, setShowAll] = useState(false);
   // The scatter always shows the whole field so the quadrants read correctly; the pills filter the table.
-  const params = { sort, min_balls: Number(minBalls), limit: 400 };
-  const board = useAsync((s) => api.pacingLeaderboard(params, s), JSON.stringify(params));
+  const params = { sort, min_balls: Number(minBalls), limit: 500 };
+  const defaultBoard = minBalls === "250" && sort === "true_sr_delta";
+  const board = useAsync((s) => api.pacingLeaderboard(params, s),
+    defaultBoard ? "savant-bat" : `savant-bat:${JSON.stringify(params)}`);
   const all = board.data?.players ?? [];
   const rows = useMemo(() => (quadrant ? all.filter((r) => r.kimber_quadrant === quadrant) : all), [all, quadrant]);
   const counts = useMemo(() => {
@@ -41,7 +49,7 @@ export default function KimberPacingView() {
       <PageHeader
         eyebrow="Kimber Pacing"
         title="How each batter scores, not just how fast"
-        subtitle="Every number here is measured against par: what an average batter would have scored facing the same overs, grounds, seasons and balls-into-innings. Two batters with the same strike rate can get there very differently, one through boundaries, the other by never letting a ball go to waste."
+        subtitle="Cricket analyst Jarrod Kimber’s approach pairs boundary hitting with strike rotation. Par is what an IPL batter would score in the same overs, grounds, seasons and at the same point in their innings."
       />
 
       <Card>
@@ -63,7 +71,7 @@ export default function KimberPacingView() {
       </Card>
 
       <Card className="mt-6">
-        <SectionTitle title="Pacing leaderboard" subtitle="True = actual minus par, in runs per 100 balls (SR), runs per dismissal (Avg) or percentage points (Bnd %, Dot %). NBSR is the strike rate off balls that weren't boundaries." />
+        <SectionTitle title="Pacing leaderboard" subtitle="True numbers show the gap to par. NBSR is runs per 100 balls on deliveries that weren’t hit for a boundary. BPB is balls per boundary." />
         <div className="mb-3 flex flex-wrap gap-1.5">
           <QuadrantPill active={quadrant === null} color={C.ink} label="All" count={all.length} onClick={() => setQuadrant(null)} />
           {QUADRANTS.map((q) => (
@@ -86,7 +94,9 @@ export default function KimberPacingView() {
           <EmptyState title="Nobody in that quadrant" hint="Pick another quadrant or lower the minimum balls." />
         ) : (
           <div className={cx(board.loading && "opacity-60 transition-opacity")}>
-            <DataTable key={sort} rows={rows} columns={COLUMNS} rowKey={(r) => r.player_id} initialSort={sort === "true_dot_delta" ? "dot" : SORT_TO_COL[sort]} initialDir={sort === "true_dot_delta" ? "asc" : "desc"} onRowClick={(r) => navigate("players", [r.player_id])} maxHeight="640px" dense />
+            {rows.length > 50 && <button className="cc-action mb-2" type="button" aria-expanded={showAll}
+              onClick={() => setShowAll(value => !value)}>{showAll ? "Show 50" : "Show all"}</button>}
+            <DataTable key={sort} rows={rows} rowLimit={showAll ? undefined : 50} columns={COLUMNS} rowKey={(r) => r.player_id} initialSort={sort === "true_dot_delta" ? "dot" : SORT_TO_COL[sort]} initialDir={sort === "true_dot_delta" ? "asc" : "desc"} onRowClick={(r) => navigate("players", [r.player_id])} maxHeight="640px" dense />
           </div>
         )}
       </Card>
@@ -134,7 +144,7 @@ function QuadrantTag({ q }: { q: KimberQuadrant }) {
 }
 
 const COLUMNS: Column<PacingRow>[] = [
-  { key: "p", label: "Player", sortValue: (r) => r.full_name, render: (r) => <span className="font-semibold text-ink">{r.full_name || r.name}</span> },
+  { key: "p", label: "Player", sortValue: (r) => r.display_name || r.full_name || r.name, render: (r) => <span className="font-semibold text-ink">{r.display_name || r.full_name || r.name}</span> },
   { key: "q", label: "Quadrant", sortValue: (r) => r.kimber_quadrant, render: (r) => <QuadrantTag q={r.kimber_quadrant} /> },
   { key: "balls", label: "Balls", align: "right", sortValue: (r) => r.balls, render: (r) => fmtInt(r.balls) },
   { key: "sr", label: "True SR", align: "right", sortValue: (r) => r.true_sr_delta, render: (r) => <span className={cx("font-semibold", signedTone(r.true_sr_delta))}>{fmtSigned(r.true_sr_delta, 1)}</span> },
@@ -153,6 +163,17 @@ function QuadrantScatter({ rows, highlight }: { rows: PacingRow[]; highlight: Ki
   // Symmetric domains keep the zero lines through the middle, so each quadrant gets a fair corner.
   const xMax = Math.ceil(Math.max(2, ...points.map((r) => Math.abs(r.true_dot_delta as number))) + 0.5);
   const yMax = Math.ceil(Math.max(2, ...points.map((r) => Math.abs(r.true_boundary_delta as number))) + 0.5);
+  const maxBalls = Math.max(1, ...points.map(row => row.balls));
+  const dots = points.map(row => ({
+    x: row.true_dot_delta as number,
+    y: row.true_boundary_delta as number,
+    label: row.display_name || row.full_name || row.name,
+    color: quadrantColor(row.kimber_quadrant),
+    quadrant: row.kimber_quadrant,
+    // Recharts interpolates symbol area on the Z axis. Include half the outline in the radius.
+    radius: Math.sqrt((DOT_AREA[0] + (DOT_AREA[1] - DOT_AREA[0]) * row.balls / maxBalls) / Math.PI) + 0.5,
+  }));
+  const callouts = spotlightPoints(dots.filter(dot => !highlight || dot.quadrant === highlight), SPOTLIGHT_BATTERS, dot => dot.label, dot => dot, 10);
   const corner = "pointer-events-none text-[10px] font-bold uppercase tracking-wide sm:text-[11px]";
   return (
     <div className="quadrant-plot">
@@ -182,7 +203,7 @@ function QuadrantScatter({ rows, highlight }: { rows: PacingRow[]; highlight: Ki
             {...axisProps}
             label={{ value: "True Boundary %", angle: -90, position: "insideLeft", offset: 6, fill: C.slate, fontSize: 11 }}
           />
-          <ZAxis type="number" dataKey="balls" range={[28, 220]} />
+          <ZAxis type="number" dataKey="balls" scale="linear" domain={[0, maxBalls]} range={DOT_AREA} />
           <ReferenceLine x={0} stroke={C.slate} strokeDasharray="5 4" />
           <ReferenceLine y={0} stroke={C.slate} strokeDasharray="5 4" />
           <Tooltip cursor={{ strokeDasharray: "3 3" }} content={<PacingTip />} />
@@ -197,6 +218,7 @@ function QuadrantScatter({ rows, highlight }: { rows: PacingRow[]; highlight: Ki
               />
             ))}
           </Scatter>
+          <ScatterCallouts points={callouts} obstacles={dots} />
         </ScatterChart>
       </ResponsiveContainer>
       <div className="quadrant-labels">
@@ -222,7 +244,7 @@ function PacingTip({ active, payload }: { active?: boolean; payload?: { payload:
   );
   return (
     <div className="min-w-[220px] rounded-lg border border-hair bg-paper px-3 py-2.5 text-[12px] shadow-lg">
-      <div className="text-[13px] font-bold text-ink">{r.full_name || r.name}</div>
+      <div className="text-[13px] font-bold text-ink">{r.display_name || r.full_name || r.name}</div>
       <div className="mb-1.5 mt-0.5">
         <QuadrantTag q={r.kimber_quadrant} />
         <span className="num ml-2 text-[11px] text-muted">{fmtInt(r.balls)} balls</span>

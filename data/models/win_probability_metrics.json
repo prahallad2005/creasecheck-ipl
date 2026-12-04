@@ -54,16 +54,16 @@
       "lower": 0.2,
       "upper": 0.3,
       "mean_predicted": 0.2533,
-      "actual_win_rate": 0.1447,
-      "count": 2557
+      "actual_win_rate": 0.145,
+      "count": 2558
     },
     {
       "bin": 3,
       "lower": 0.3,
       "upper": 0.4,
       "mean_predicted": 0.3511,
-      "actual_win_rate": 0.2928,
-      "count": 3890
+      "actual_win_rate": 0.2926,
+      "count": 3889
     },
     {
       "bin": 4,
@@ -78,16 +78,16 @@
       "lower": 0.5,
       "upper": 0.6,
       "mean_predicted": 0.5453,
-      "actual_win_rate": 0.5796,
-      "count": 5785
+      "actual_win_rate": 0.5795,
+      "count": 5786
     },
     {
       "bin": 6,
       "lower": 0.6,
       "upper": 0.7,
       "mean_predicted": 0.6449,
-      "actual_win_rate": 0.6781,
-      "count": 2964
+      "actual_win_rate": 0.6784,
+      "count": 2963
     },
     {
       "bin": 7,
@@ -114,88 +114,88 @@
       "count": 54
     }
   ],
-  "innings2_auc": 0.92,
-  "innings2_brier": 0.1215,
+  "innings2_auc": 0.9198,
+  "innings2_brier": 0.1277,
   "innings2_calibration_bins": [
     {
       "bin": 0,
       "lower": 0.0,
       "upper": 0.1,
-      "mean_predicted": 0.045,
-      "actual_win_rate": 0.033,
-      "count": 4242
+      "mean_predicted": 0.036,
+      "actual_win_rate": 0.0463,
+      "count": 5418
     },
     {
       "bin": 1,
       "lower": 0.1,
       "upper": 0.2,
-      "mean_predicted": 0.1496,
-      "actual_win_rate": 0.1391,
-      "count": 2668
+      "mean_predicted": 0.1449,
+      "actual_win_rate": 0.1891,
+      "count": 2543
     },
     {
       "bin": 2,
       "lower": 0.2,
       "upper": 0.3,
-      "mean_predicted": 0.2492,
-      "actual_win_rate": 0.2483,
-      "count": 2195
+      "mean_predicted": 0.2493,
+      "actual_win_rate": 0.3144,
+      "count": 2061
     },
     {
       "bin": 3,
       "lower": 0.3,
       "upper": 0.4,
-      "mean_predicted": 0.3517,
-      "actual_win_rate": 0.4204,
-      "count": 2041
+      "mean_predicted": 0.3505,
+      "actual_win_rate": 0.5068,
+      "count": 2066
     },
     {
       "bin": 4,
       "lower": 0.4,
       "upper": 0.5,
-      "mean_predicted": 0.4488,
-      "actual_win_rate": 0.5677,
-      "count": 1876
+      "mean_predicted": 0.4475,
+      "actual_win_rate": 0.626,
+      "count": 1687
     },
     {
       "bin": 5,
       "lower": 0.5,
       "upper": 0.6,
-      "mean_predicted": 0.5516,
-      "actual_win_rate": 0.6704,
-      "count": 1705
+      "mean_predicted": 0.5489,
+      "actual_win_rate": 0.7277,
+      "count": 1638
     },
     {
       "bin": 6,
       "lower": 0.6,
       "upper": 0.7,
-      "mean_predicted": 0.6503,
-      "actual_win_rate": 0.8336,
-      "count": 1677
+      "mean_predicted": 0.6511,
+      "actual_win_rate": 0.8909,
+      "count": 1678
     },
     {
       "bin": 7,
       "lower": 0.7,
       "upper": 0.8,
-      "mean_predicted": 0.7519,
-      "actual_win_rate": 0.9194,
-      "count": 1985
+      "mean_predicted": 0.7501,
+      "actual_win_rate": 0.927,
+      "count": 1932
     },
     {
       "bin": 8,
       "lower": 0.8,
       "upper": 0.9,
-      "mean_predicted": 0.8508,
-      "actual_win_rate": 0.9583,
-      "count": 2325
+      "mean_predicted": 0.8506,
+      "actual_win_rate": 0.9604,
+      "count": 1766
     },
     {
       "bin": 9,
       "lower": 0.9,
       "upper": 1.0,
-      "mean_predicted": 0.9531,
-      "actual_win_rate": 0.9825,
-      "count": 3308
+      "mean_predicted": 0.9642,
+      "actual_win_rate": 0.9793,
+      "count": 3233
     }
   ],
   "calibration_bins": [
@@ -203,81 +203,81 @@
       "bin": 0,
       "lower": 0.0,
       "upper": 0.1,
-      "mean_predicted": 0.0468,
-      "actual_win_rate": 0.0317,
-      "count": 4454
+      "mean_predicted": 0.0378,
+      "actual_win_rate": 0.0448,
+      "count": 5630
     },
     {
       "bin": 1,
       "lower": 0.1,
       "upper": 0.2,
-      "mean_predicted": 0.1536,
-      "actual_win_rate": 0.1153,
-      "count": 3798
+      "mean_predicted": 0.1505,
+      "actual_win_rate": 0.1492,
+      "count": 3673
     },
     {
       "bin": 2,
       "lower": 0.2,
       "upper": 0.3,
-      "mean_predicted": 0.2514,
-      "actual_win_rate": 0.1926,
-      "count": 4752
+      "mean_predicted": 0.2515,
+      "actual_win_rate": 0.2206,
+      "count": 4619
     },
     {
       "bin": 3,
       "lower": 0.3,
       "upper": 0.4,
-      "mean_predicted": 0.3513,
-      "actual_win_rate": 0.3367,
-      "count": 5931
+      "mean_predicted": 0.3509,
+      "actual_win_rate": 0.3669,
+      "count": 5955
     },
     {
       "bin": 4,
       "lower": 0.4,
       "upper": 0.5,
-      "mean_predicted": 0.4543,
-      "actual_win_rate": 0.4462,
-      "count": 9028
+      "mean_predicted": 0.4541,
+      "actual_win_rate": 0.4547,
+      "count": 8839
     },
     {
       "bin": 5,
       "lower": 0.5,
       "upper": 0.6,
-      "mean_predicted": 0.5467,
-      "actual_win_rate": 0.6003,
-      "count": 7490
+      "mean_predicted": 0.5461,
+      "actual_win_rate": 0.6122,
+      "count": 7424
     },
     {
       "bin": 6,
       "lower": 0.6,
       "upper": 0.7,
-      "mean_predicted": 0.6469,
-      "actual_win_rate": 0.7343,
+      "mean_predicted": 0.6472,
+      "actual_win_rate": 0.7552,
       "count": 4641
     },
     {
       "bin": 7,
       "lower": 0.7,
       "upper": 0.8,
-      "mean_predicted": 0.7494,
-      "actual_win_rate": 0.7872,
-      "count": 3638
+      "mean_predicted": 0.7484,
+      "actual_win_rate": 0.7894,
+      "count": 3585
     },
     {
       "bin": 8,
       "lower": 0.8,
       "upper": 0.9,
-      "mean_predicted": 0.8496,
-      "actual_win_rate": 0.9243,
-      "count": 3183
+      "mean_predicted": 0.8491,
+      "actual_win_rate": 0.9184,
+      "count": 2624
     },
     {
       "bin": 9,
       "lower": 0.9,
       "upper": 1.0,
-      "mean_predicted": 0.9523,
-      "actual_win_rate": 0.9827,
-      "count": 3362
+      "mean_predicted": 0.9632,
+      "actual_win_rate": 0.9796,
+      "count": 3287
     }
   ],
   "baseline_brier_coin_flip": 0.25,

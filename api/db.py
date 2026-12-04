@@ -78,6 +78,13 @@ def _connection() -> duckdb.DuckDBPyConnection:
     return _conn
 
 
+def read_cursor(db_path: str | Path) -> duckdb.DuckDBPyConnection:
+    """Reuse the serving database's page cache or open a separate training database."""
+    if Path(db_path).resolve() == DB_PATH.resolve():
+        return _connection().cursor()
+    return connect_read_only(db_path)
+
+
 def query(sql: str, params: Sequence[Any] | None = None) -> list[dict[str, Any]]:
     """Run ``sql`` on a fresh cursor and return rows as sanitized dicts."""
     cur = _connection().cursor()

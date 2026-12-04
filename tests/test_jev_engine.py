@@ -340,7 +340,7 @@ def test_live_transcript_batches_up_to_twenty_lines_in_one_call(monkeypatch, lin
     calls = mock_jev(monkeypatch, {"line_0_testable": 0.2, "line_0_sarcastic": 0.2,
                                    "line_1_testable": 0.55, "line_1_sarcastic": 0.65,
                                    "line_19_testable": 0.54, "line_19_sarcastic": 0.65})
-    lines = ["Welcome to the stadium!", "Great work, that went for six"]
+    lines = ["Welcome to the stadium!", "Great work by Bumrah, he conceded runs at the death."]
     lines.extend(f"Comment {i}" for i in range(2, line_count))
     result = jev.triage_transcript_with_jev(lines)
     assert len(calls) == 1
@@ -355,6 +355,36 @@ def test_live_transcript_batches_up_to_twenty_lines_in_one_call(monkeypatch, lin
     assert result["decision"]["source"] == "jev"
     assert result["decision"]["question_count"] == 40
     assert result["decision"]["applied_fields"] == ["is_testable", "is_sarcastic"]
+
+
+@pytest.mark.parametrize("season", [2008, 2016, 2026])
+def test_ipl_title_query_routes_to_final_even_with_jev(monkeypatch, season):
+    monkeypatch.setenv("JEV_API_KEY", "secret")
+    calls = mock_jev(monkeypatch)
+    result = jev.route_command(f"who won ipl {season}")
+    assert result["destination"] == "matches"
+    assert_hash(result["target_hash"], "matches", {"season": str(season), "stage": "Final"})
+    assert result["decision"]["elapsed_ms"] > 0
+    assert calls == []
+
+
+def test_live_transcript_filters_commentary_with_high_semantic_scores(monkeypatch):
+    from api.main import app
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setenv("JEV_API_KEY", "secret")
+    calls = mock_jev(monkeypatch, {"line_0_testable": .83, "line_1_testable": .86})
+    request = {"lines": ["What a noise from the crowd here!", "Expect an early change of bowling.",
+                         "Teams love chasing at the Chinnaswamy, so the toss could be crucial tonight."]}
+    client = TestClient(app)
+    first = client.post("/api/jev/triage-transcript", json=request).json()
+    cached = client.post("/api/jev/triage-transcript", json=request).json()
+    assert len(calls) == 1 and first["decision"]["source"] == "jev"
+    assert cached["decision"]["cache_hit"] and cached["decision"]["elapsed_ms"] > 0
+    assert [(line["text"], line["is_testable"]) for line in first["lines"]] == [
+        ("What a noise from the crowd here!", False), ("Expect an early change of bowling.", False),
+        ("Teams love chasing at the Chinnaswamy", True), ("the toss could be crucial tonight.", False),
+    ]
 
 
 @pytest.mark.parametrize(("text", "destination", "tab", "rest", "query"), [
@@ -387,6 +417,161 @@ def test_command_utterances(text, destination, tab, rest, query):
     else:
         assert result["target_hash"] == ""
     assert_rules(result["decision"], "exact_entity" if text in {"Bumrah", "MSD", "MI", "Wankhede"} else "no_api_key")
+
+
+@pytest.mark.parametrize(("text", "destination", "tab", "query"), [
+    ("Is Kohli slow in the middle overs?", "fact_check", "fact-check", {"claim": "Is Kohli slow in the middle overs?"}),
+    ("Who are the best death bowlers since 2023?", "fact_check", "fact-check",
+     {"claim": "Who are the best death bowlers since 2023?"}),
+    ("Best death bowlers at Wankhede since 2023", "fact_check", "fact-check",
+     {"claim": "Best death bowlers at Wankhede since 2023"}),
+    ("Find cheaper replacements for Jasprit Bumrah", "moneyball_twins", "moneyball",
+     {"tab": "twins", "player": BUMRAH, "twins": "cheaper"}),
+    ("CSK vs MI in Chennai", "matches", "matches", {"team": CSK, "opponent": MI, "ground": CHEPAUK}),
+    ("Virat Kohli struggles against left-arm spin", "fact_check", "fact-check",
+     {"claim": "Virat Kohli struggles against left-arm spin"}),
+    ("Compare Gill, Jaiswal and Abhishek", "compare", "compare", {"ids": "b4b99816,6c19c6e5,f29185a1"}),
+    ("Simulate MI vs RCB", "simulator_match", "simulator", {"mode": "match", "team1": MI, "team2": RCB}),
+])
+def test_curated_home_and_palette_commands(text, destination, tab, query):
+    result = jev.route_command(text)
+    assert result["status"] == "resolved"
+    assert result["destination"] == destination
+    assert_hash(result["target_hash"], tab, query)
+    reason = "leaderboard_question" if "best death bowlers" in text.lower() else "no_api_key"
+    assert_rules(result["decision"], reason)
+
+
+@pytest.mark.parametrize(("text", "action", "destination", "query"), [
+    ("Cheapest Bumrah replacement under 8 Cr", "find_twins", "moneyball_twins",
+     {"tab": "twins", "player": BUMRAH, "twins": "cheaper", "max_cr": 8}),
+    ("Bumrah replacement under 8 Cr", "find_twins", "moneyball_twins",
+     {"tab": "twins", "player": BUMRAH, "twins": "cheaper", "max_cr": 8}),
+    ("Who can replace Bumrah for less than 8 crore?", "find_twins", "moneyball_twins",
+     {"tab": "twins", "player": BUMRAH, "twins": "cheaper", "max_cr": 8}),
+    ("Cheaper alternative to Bumrah under 8 cr", "find_twins", "moneyball_twins",
+     {"tab": "twins", "player": BUMRAH, "twins": "cheaper", "max_cr": 8}),
+    ("Who can replace Klaasen for less than ₹7.5 crore?", "find_twins", "moneyball_twins",
+     {"tab": "twins", "player": "235c2bb6", "twins": "cheaper", "max_cr": 7.5}),
+    ("Replace CSK's overseas death bowler under 6 Cr", "roster_swap", "moneyball_roster",
+     {"tab": "roster", "team": CSK, "role": "Bowler", "nationality": "overseas", "specialty": "death", "max_cr": 6}),
+    ("Replace Jamie Overton at CSK under 6 Cr", "roster_swap", "moneyball_roster",
+     {"tab": "roster", "team": CSK, "remove_player_id": "59559bc2", "max_cr": 6}),
+])
+@pytest.mark.parametrize("mode", ["offline", "live", "timeout"])
+def test_budget_replacement_routes(text, action, destination, query, mode, monkeypatch):
+    if mode != "offline":
+        monkeypatch.setenv("TYPESAFE_API_KEY", "test-key")
+    if mode == "live":
+        calls = mock_jev(monkeypatch, {
+            "destination": destination, "lens": "unspecified", "is_question_or_claim": 0.98,
+            "action": action, "strategy": "budget_value",
+        })
+    elif mode == "timeout":
+        def timed_out(*args, **kwargs):
+            raise requests.Timeout
+        monkeypatch.setattr(requests.Session, "post", timed_out)
+    command, scenario = jev.route_command(text), jev.parse_scenario(text)
+    assert command["destination"] == destination
+    assert scenario["action"] == action
+    for result in (command, scenario):
+        assert result["status"] == "resolved"
+        assert_hash(result["target_hash"], "moneyball", query)
+        if mode == "live":
+            assert result["decision"]["source"] == "jev"
+        else:
+            assert_rules(result["decision"], "timeout_fallback" if mode == "timeout" else "no_api_key")
+    if mode == "live":
+        assert len(calls) == 2
+
+
+@pytest.mark.parametrize(("prompt", "context", "action"), [
+    ("Find cheaper replacements for Jasprit Bumrah", {"team": CSK}, "find_twins"),
+    ("Find a cheaper replacement for Jasprit Bumrah", {"team": CSK}, "find_twins"),
+    ("Find a cheaper replacement for Jasprit Bumrah", {"team": CSK, "xi_ids": [BUMRAH]}, "roster_swap"),
+    ("Replace Jamie Overton with an overseas death bowler under 8 Cr", {"team": CSK, "xi_ids": []}, "find_twins"),
+    ("Replace Jamie Overton with an overseas death bowler under 8 Cr", {"team": CSK}, "roster_swap"),
+])
+def test_roster_scenario_routes_replacement_by_xi_and_intent(prompt, context, action):
+    result = jev.parse_scenario(prompt, {**context, "page": "roster"})
+    assert result["status"] == "resolved"
+    assert result["action"] == action
+    if action == "find_twins" and "Bumrah" in prompt:
+        assert result["target_hash"] == f"#/moneyball?tab=twins&player={BUMRAH}&twins=cheaper"
+    assert_rules(result["decision"])
+
+
+@pytest.mark.parametrize("live", [False, True])
+@pytest.mark.parametrize(("query", "action", "player_id"), [
+    ("Who should MI sign to replace Hardik?", "find_twins", "dbe50b21"),
+    ("Find a replacement for Hardik at MI", "find_twins", "dbe50b21"),
+    ("Who should MI sign to replace Bumrah?", "roster_swap", BUMRAH),
+    ("Who should CSK sign to replace Jamie Overton?", "roster_swap", "59559bc2"),
+])
+def test_named_replacement_player_is_always_the_outgoing_subject(monkeypatch, live, query, action, player_id):
+    if live:
+        monkeypatch.setenv("TYPESAFE_API_KEY", "test-key")
+        calls = mock_jev(monkeypatch, {
+            "destination": "moneyball_roster", "lens": "unspecified",
+            "action": "roster_swap", "strategy": "balanced",
+        })
+    scenario = jev.parse_scenario(query)
+    command = jev.route_command(query)
+    assert scenario["action"] == action and scenario["status"] == "resolved"
+    assert command["status"] == "resolved"
+    assert "add_player_id" not in scenario["draft"] and "add_player_id" not in command["route_query"]
+    key, destination = ("player_id", "moneyball_twins") if action == "find_twins" else ("remove_player_id", "moneyball_roster")
+    assert scenario["draft"][key] == player_id
+    assert command["destination"] == destination and command["route_query"][key] == player_id
+    if live:
+        assert len(calls) == 2
+        assert all(result["decision"]["source"] == "jev" for result in (scenario, command))
+
+
+@pytest.mark.parametrize("context", [{"page": "roster", "team": CSK}, {"team": CSK}])
+def test_budget_replacement_preserves_contextual_roster_constraints(context, monkeypatch):
+    monkeypatch.setenv("TYPESAFE_API_KEY", "test-key")
+    calls = mock_jev(monkeypatch, {
+        "destination": "moneyball_roster", "lens": "unspecified", "is_question_or_claim": 0.99,
+        "action": "roster_swap", "strategy": "budget_value",
+    })
+    text = "Replace Jamie Overton with an overseas death bowler under 8 Cr"
+    draft = {"team": CSK, "remove_player_id": "59559bc2", "role": "Bowler",
+             "nationality": "overseas", "phase": "Death", "max_cr": 8}
+    query = draft | {"tab": "roster", "specialty": "death"}
+
+    scenario = jev.parse_scenario(text, context)
+    assert scenario["status"] == "resolved"
+    assert scenario["action"] == "roster_swap"
+    assert scenario["draft"].items() >= draft.items()
+    assert_hash(scenario["target_hash"], "moneyball", query)
+    assert scenario["decision"]["source"] == "jev"
+
+    command = jev.route_command(text, context)
+    assert command["status"] == "resolved"
+    assert command["destination"] == "moneyball_roster"
+    assert_hash(command["target_hash"], "moneyball", query)
+    assert command["decision"]["source"] == "jev"
+    assert len(calls) == 2
+    for _, _, request in calls:
+        state = json.loads(request["json"]["state"])
+        assert state["context"]["active_roster_player_membership"] == {"Jamie Overton": True}
+
+
+def test_live_replacement_keeps_ranked_alternatives(monkeypatch):
+    monkeypatch.setenv("TYPESAFE_API_KEY", "test-key")
+    probabilities = dict.fromkeys(jev.DESTINATIONS, 0.0)
+    probabilities.update(moneyball_twins=0.55, moneyball_roster=0.30, moneyball_board=0.15)
+    calls = mock_jev(monkeypatch, {"destination": ("moneyball_twins", 0.79, probabilities)})
+    result = jev.route_command("Find cheaper replacements for Jasprit Bumrah", {"page": "roster", "team": CSK})
+    assert result["decision"]["source"] == "jev"
+    assert result["status"] == "clarify"
+    assert result["destination"] == "moneyball_twins"
+    assert [(row["destination"], row["prob"]) for row in result["alternatives"]] == [
+        ("moneyball_roster", 0.30), ("moneyball_board", 0.15),
+    ]
+    state = json.loads(calls[0][2]["json"]["state"])
+    assert state["context"]["active_roster_player_membership"] == {"Jasprit Bumrah": False}
 
 
 @pytest.mark.parametrize(("text", "expected"), [
@@ -447,9 +632,6 @@ def test_statsguru_rejects_conflicting_constraints():
 
 
 @pytest.mark.parametrize(("text", "action", "tab", "draft"), [
-    ("Replace CSK's overseas death bowler under 6 Cr", "roster_swap", "moneyball",
-     {"team": CSK, "role": "Bowler", "phase": "Death", "nationality": "overseas", "max_cr": 6.0}),
-    ("Cheapest Bumrah twin under 8 Cr", "find_twins", "moneyball", {"player_id": BUMRAH, "max_cr": 8.0}),
     ("What if MI lose Bumrah this season?", "season_whatif", "simulator", {"team": MI, "remove_player_id": BUMRAH}),
     ("Simulate MI vs CSK at Wankhede", "match_sim", "simulator", {"teams": [MI, CSK], "ground": WANKHEDE}),
     ("Under-25 Indian hidden gems under 6 Cr", "shortlist", "moneyball", {"max_age": 25, "nationality": "india", "max_cr": 6.0}),
